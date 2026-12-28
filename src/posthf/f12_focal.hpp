@@ -92,6 +92,16 @@ struct F12FocalSmoothDlpnoOptions {
   bool use_local_delta_cv{false};
 };
 
+/** Reference geometry and independently recorded primary DF-UHF identity for a displacement. */
+struct F12FocalUhfReference {
+  std::vector<double> positions_bohr;
+  double df_hf_energy{0.0};
+  double homo_alpha{0.0};
+  double homo_beta{0.0};
+  double energy_tolerance{0.0};
+  double minimum_occupied_overlap{0.99};
+};
+
 /** Componentwise F12 focal-point transaction request (#3206).
  *
  * Supports single-cardinal or two-point CBS extrapolation for HF+CABS
@@ -152,8 +162,16 @@ struct F12FocalRequest {
   std::optional<F12AdditiveSlot> delta_sr_slot;
   /** Request analytic Cartesian nuclear forces alongside energies. */
   bool compute_forces{false};
+  /** When `compute_forces` is true, compute individual per-component forces in `result.components`.
+   * Set to false when only `result.total_forces` is needed so each slot executes a single fused
+   * RI-cotangent pullback instead of 3-5 separate CPHF + nuclear derivative pullbacks.
+   * Contract: when `compute_component_forces == false`, every `result.components[k].forces` is
+   * returned empty (`size() == 0`) and only `result.total_forces` is populated. */
+  bool compute_component_forces{true};
   /** Force open-shell UHF across all slots (auto-enabled when primary multiplicity != 1). */
   bool unrestricted{false};
+  /** Optional reference to follow in the canonical UHF energy-only transaction. */
+  std::optional<F12FocalUhfReference> uhf_reference;
   /** Number of frozen-core spatial orbitals propagated to valence MP2-F12, CC, and triples slots
    * (0 = all-active; must match `delta_cv_slot.options.n_frozen_valence` when ΔCV is enabled,
    * #3588). Overridden when `frozen_core_policy` is set. When `smooth_dlpno.enabled` is true,
@@ -358,6 +376,16 @@ struct CrossBasisProjectionResult {
   double projection_residual{0.0};
 };
 
+/** Reference SCF identity and occupied overlap with the converged displaced primary root. */
+struct F12FocalUhfReferenceResult {
+  double df_hf_energy{0.0};
+  double homo_alpha{0.0};
+  double homo_beta{0.0};
+  double s_squared{0.0};
+  double occupied_overlap_alpha{0.0};
+  double occupied_overlap_beta{0.0};
+};
+
 /** Complete result of a native componentwise F12 focal-point transaction (#3206, #3530). */
 struct F12FocalResult {
   double total_energy{0.0};
@@ -369,6 +397,7 @@ struct F12FocalResult {
   double delta_cv_energy{0.0};
   double delta_sr_energy{0.0};
   bool is_unrestricted{false};
+  std::optional<F12FocalUhfReferenceResult> uhf_reference;
   /** True when executed through the Smooth DLPNO focal provider (`request.smooth_dlpno.enabled`).
    */
   bool used_smooth_dlpno{false};

@@ -20,6 +20,7 @@
 #include "posthf/f12_runtime.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "runtime/cuda_stack_lease.hpp"
+#include "runtime/f12_profile.hpp"
 #include "tensor/cuda_contraction.cuh"
 #include "tensor/cuda_dense_operations.hpp"
 
@@ -678,8 +679,11 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
     const core::System& obs_system, const core::System& cabs_system,
     const core::System& df_aux_system, cublasHandle_t handle, cudaStream_t stream,
     const MolecularDfMp2F12Options& options) {
+  int cur_dev = 0;
+  check_cuda(cudaGetDevice(&cur_dev), "cudaGetDevice(uhf mp2-f12)");
   auto session = MolecularUhfF12ForceSession::prepare(obs_system, cabs_system, df_aux_system,
-                                                      options.compute_forces, options);
+                                                      options.compute_forces, options, cur_dev,
+                                                      /*build_obs_corr_df=*/false);
   const auto& st = session.state();
   const std::size_t na = st.n_occ_alpha;
   const std::size_t nb = st.n_occ_beta;
@@ -807,6 +811,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
   // destroying temporary std::vector<double> while async H2D DMA is still in flight).
   const std::vector<double> h_one{1.0};
   const std::vector<double> h_zero{0.0};
+  StreamSyncOnExit host_drain(stream);
   const auto d_one = upload_vec(h_one, stream);
   const auto d_zero = upload_vec(h_zero, stream);
 
@@ -1111,6 +1116,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
                "cudaMemcpyAsync nonfinite");
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize uhf final");
     sync_guard.disarm();
+    host_drain.disarm();
   }
   if (host_nonfinite != 0) {
     throw std::runtime_error(
@@ -1164,17 +1170,42 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
   result.mo_coefficients_obs = st.mo_coefficients_obs_alpha;
   result.mo_coefficients_obs_beta = st.mo_coefficients_obs_beta;
   result.obs_overlap = st.obs_overlap;
+  result.aux_tile_count_jk = st.aux_tile_count_jk;
+  result.aux_tile_count_corr = st.aux_tile_count_corr;
 
   if (options.compute_forces) {
-    result.hf_forces = session.hf_forces();
-    result.cabs_singles_forces = session.pullback_forces(*cabs_cot_opt, total_work);
-    result.mp2_ordinary_forces = session.pullback_forces(*mp2_cot_opt, total_work);
-    result.f12_correction_forces = session.pullback_forces(*f12_cot_opt, total_work);
     const std::size_t ncoord = session.ncoord();
-    result.total_forces.assign(ncoord, 0.0);
-    for (std::size_t c = 0; c < ncoord; ++c) {
-      result.total_forces[c] = result.hf_forces[c] + result.cabs_singles_forces[c] +
-                               result.mp2_ordinary_forces[c] + result.f12_correction_forces[c];
+    if (options.fused_force_weights.has_value()) {
+      const auto& fw = *options.fused_force_weights;
+      if (fw.w_hf != 0.0) {
+        result.hf_forces = session.hf_forces();
+      } else {
+        result.hf_forces.assign(ncoord, 0.0);
+      }
+      MolecularF12UhfRiCotangents fused_cot = std::move(*f12_cot_opt);
+      f12_cot_opt.reset();
+      scale_uhf_ri_cotangents(fused_cot, fw.w_mp2_f12);
+      if (fw.w_mp2_ord != 0.0) axpy_uhf_ri_cotangents(fused_cot, fw.w_mp2_ord, *mp2_cot_opt);
+      mp2_cot_opt.reset();
+      if (fw.w_cabs != 0.0) axpy_uhf_ri_cotangents(fused_cot, fw.w_cabs, *cabs_cot_opt);
+      cabs_cot_opt.reset();
+      const auto fused_corr_forces = is_zero_uhf_ri_cotangents(fused_cot)
+                                         ? std::vector<double>(ncoord, 0.0)
+                                         : session.pullback_subspace_forces(fused_cot, total_work);
+      result.cabs_singles_forces.assign(ncoord, 0.0);
+      result.mp2_ordinary_forces.assign(ncoord, 0.0);
+      result.f12_correction_forces.assign(ncoord, 0.0);
+      result.total_forces.assign(ncoord, 0.0);
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        result.total_forces[c] = fw.w_hf * result.hf_forces[c] + fused_corr_forces[c];
+      }
+    } else {
+      result.hf_forces = session.hf_forces();
+      result.cabs_singles_forces = session.pullback_subspace_forces(*cabs_cot_opt, total_work);
+      detail::finish_mp2_force_components(
+          result, ncoord, options.combine_correlation_forces, mp2_cot_opt, f12_cot_opt,
+          axpy_uhf_ri_cotangents,
+          [&](const auto& cot) { return session.pullback_subspace_forces(cot, total_work); });
     }
     result.execution_backends =
         F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend, core::kHybridCudaBackend,
@@ -1209,18 +1240,14 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
                                                  stream, options);
   }
 
+  int cur_dev = 0;
+  check_cuda(cudaGetDevice(&cur_dev), "cudaGetDevice(rhf mp2-f12)");
   std::optional<MolecularF12ForceSession> session_opt;
-  std::optional<PreparedMolecularF12State> owned_state;
-  if (options.compute_forces) {
-    session_opt.emplace(MolecularF12ForceSession::prepare(obs_system, cabs_system, df_aux_system,
-                                                          /*with_derivatives=*/true, options,
-                                                          /*build_obs_corr_df=*/false));
-  } else {
-    owned_state.emplace(
-        prepare_molecular_df_mp2_f12(obs_system, cabs_system, df_aux_system, options));
-  }
-  const PreparedMolecularF12State& state =
-      options.compute_forces ? session_opt->state() : *owned_state;
+  session_opt.emplace(MolecularF12ForceSession::prepare(
+      obs_system, cabs_system, df_aux_system,
+      /*with_derivatives=*/options.compute_forces, options, /*build_obs_corr_df=*/false,
+      /*retain_local_f12_domain_data=*/false, cur_dev));
+  const PreparedMolecularF12State& state = session_opt->state();
 
   const std::size_t n_occ = state.n_occ;
   const auto occ_space = resolve_molecular_occupied_space_cpu(
@@ -1244,10 +1271,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   const std::size_t aux_ri = n_aux * n_ri;
 
   if (options.device_memory_budget_bytes > 0) {
-    namespace cabs_aot_budget = generativeqc::f12::cabs_cuda_generated;
-    std::size_t req_elems =
-        cabs_aot_budget::extended_df_fock_arena_elements(n_occ, n_ext, n_aux_jk) + 3 * n_ri_sq +
-        4 * aux_sq + 6 * n_occ * aux_ri;
+    std::size_t req_elems = 2 * n_ri_sq + 4 * aux_sq + 6 * n_occ * aux_ri;
     if (options.compute_forces) {
       namespace pair_aot_b = generativeqc::f12::mp2_pair_cuda_generated;
       // DeviceRhfRiCotangents(false) + DeviceRhfRiCotangents(true) + d_bar_g + peak pair VJP arena.
@@ -1272,51 +1296,15 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   DeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
-  // 1. Extended DF Fock and exchange in RI space on GPU.
-  namespace cabs_aot = generativeqc::f12::cabs_cuda_generated;
-  DeviceBuffer<double> d_fock_arena(
-      cabs_aot::extended_df_fock_arena_elements(n_occ, n_ext, n_aux_jk));
-  const auto d_hcore = upload_vec(state.hcore_ri, stream);
-  const auto d_raw_all = upload_vec(state.raw_coulomb_all, stream);
-  const auto d_fit_occ = upload_vec(state.fit_occ, stream);
-
-  cabs_aot::extended_df_fock_Inputs fock_in{};
-  fock_in.fit = d_fit_occ.data();
-  fock_in.hcore = d_hcore.data();
-  fock_in.raw_coulomb_all = d_raw_all.data();
-  const auto fock_out =
-      cabs_aot::run_extended_df_fock_cuda(n_occ, n_ext, n_aux_jk, fock_in, d_fock_arena.data(),
-                                          d_fock_arena.size(), handle, stream, d_nonfinite.data());
-
-  DeviceBuffer<double> d_fock_ri(n_ri_sq);
-  DeviceBuffer<double> d_exchange_ri(n_ri_sq);
-  check_cuda(cudaMemcpyAsync(d_fock_ri.data(), fock_out.fock, n_ri_sq * sizeof(double),
-                             cudaMemcpyDeviceToDevice, stream),
-             "cudaMemcpyAsync fock D2D");
-  check_cuda(cudaMemcpyAsync(d_exchange_ri.data(), fock_out.exchange, n_ri_sq * sizeof(double),
-                             cudaMemcpyDeviceToDevice, stream),
-             "cudaMemcpyAsync exchange D2D");
-  std::vector<double> fock_ri_host(n_ri_sq, 0.0);
-  {
-    StreamSyncOnExit sync_guard(stream);
-    enqueue_download(fock_ri_host, d_fock_ri.data(), stream);
-    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize extended_df_fock");
-    sync_guard.disarm();
-  }
+  // 1. Extended DF Fock and exchange in RI space (already assembled without O(Q*N^3)
+  // raw_coulomb_all).
+  std::vector<double> fock_ri_host = state.fock_ri;
   validate_and_symmetrize_extended_df_fock_cpu(
       fock_ri_host, n_ri, n_occ, state.orbital_energies_obs, state.jk_metric_condition_number);
-  // Upload the validated, symmetrized extended DF Fock matrix back to the device so
-  // downstream CUDA pair contractions and pullbacks consume the exact same Fock as CABS singles.
-  {
-    StreamSyncOnExit sync_guard(stream);
-    check_cuda(cudaMemcpyAsync(d_fock_ri.data(), fock_ri_host.data(), n_ri_sq * sizeof(double),
-                               cudaMemcpyHostToDevice, stream),
-               "cudaMemcpyAsync symmetrized fock H2D");
-    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize symmetrized fock H2D");
-    sync_guard.disarm();
-  }
+  (void)n_ext;
+  (void)n_aux_jk;
 
-  std::size_t total_work = cabs_aot::extended_df_fock_contraction_work(n_occ, n_ext, n_aux_jk);
+  std::size_t total_work = 0;
 
   // 2. Solve CABS singles (and optional Fock VJP) on GPU (#3199, #3588 2.3).
   const auto cabs = solve_cabs_singles_cuda(n_occ, n_ri, fock_ri_host, handle, stream,
@@ -1335,275 +1323,295 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     cabs_cot_opt->bar_fock = cabs.bar_fock;
   }
 
-  // 3. Upload shared F12 metrics and per-occupied-orbital slices once, then run all i <= j pairs
-  //    on device with ZERO per-pair D2H downloads or cudaStreamSynchronize stalls (#3602 §4).
-  // Declare host staging buffers before DeviceBuffers and guard with StreamSyncOnExit so
-  // async H2D transfers complete before host memory is ever freed (normal or exception path).
-  const std::vector<double> h_bar_one{1.0};
-  std::vector<std::vector<double>> select_host(n_occ, std::vector<double>(n_occ, 0.0));
-  const auto d_metric_f12 = upload_vec(state.metric_f12, stream);
-  const auto d_metric_f12_sq = upload_vec(state.metric_f12_squared, stream);
-  const auto d_metric_f12_over_r = upload_vec(state.metric_f12_over_coulomb, stream);
-  const auto d_metric_comm = upload_vec(state.metric_double_commutator, stream);
-  const auto d_bar_one = upload_vec(h_bar_one, stream);
+  // 3. Evaluate all i <= j MP2-F12/3C(FIX) and ordinary DF-MP2 pair energies + optional VJPs.
+  //    Under ill-conditioned inverse-Cholesky correlation metrics (cond(J_corr) > 1e9), use
+  //    106-bit GPU double-double GEMM (dd_gemm_cuda) to eliminate O(1e-10 Eh) cancellation noise.
+  std::vector<double> mp2_e_host(1, 0.0), f12_e_host(1, 0.0);
+  std::vector<double> orbital_f12_energies(n_act, 0.0);
+  if (state.needs_compensated_corr_pairs()) {
+    F12ProfileScope prof_dd_pairs("mp2_f12_pairs_dd_cuda", /*gpu_sync=*/true);
+    int cur_dev_dd = 0;
+    check_cuda(cudaGetDevice(&cur_dev_dd), "cudaGetDevice mp2_f12_pairs_dd");
+    detail::eval_rhf_mp2_f12_pairs_dd_cuda(
+        cur_dev_dd, state, fock_ri_host, state.exchange_ri, active_occ, options.compute_forces,
+        mp2_e_host[0], f12_e_host[0], orbital_f12_energies,
+        options.compute_forces ? &(*mp2_cot_opt) : nullptr,
+        options.compute_forces ? &(*f12_cot_opt) : nullptr, options.linalg_plan, total_work);
+  } else {
+    // Upload shared F12 metrics and per-occupied-orbital slices once, then run all i <= j pairs
+    // on device with ZERO per-pair D2H downloads or cudaStreamSynchronize stalls (#3602 §4).
+    // Declare host staging buffers before DeviceBuffers and guard with StreamSyncOnExit so
+    // async H2D transfers complete before host memory is ever freed (normal or exception path).
+    const std::vector<double> h_bar_one{1.0};
+    std::vector<std::vector<double>> select_host(n_occ, std::vector<double>(n_occ, 0.0));
+    StreamSyncOnExit host_drain(stream);
+    const auto d_fock_ri = upload_vec(fock_ri_host, stream);
+    const auto d_exchange_ri = upload_vec(state.exchange_ri, stream);
+    const auto d_metric_f12 = upload_vec(state.metric_f12, stream);
+    const auto d_metric_f12_sq = upload_vec(state.metric_f12_squared, stream);
+    const auto d_metric_f12_over_r = upload_vec(state.metric_f12_over_coulomb, stream);
+    const auto d_metric_comm = upload_vec(state.metric_double_commutator, stream);
+    const auto d_bar_one = upload_vec(h_bar_one, stream);
 
-  std::vector<DeviceBuffer<double>> d_fit_by_occ;
-  std::vector<DeviceBuffer<double>> d_raw_coul_by_occ;
-  std::vector<DeviceBuffer<double>> d_raw_f12_by_occ;
-  std::vector<DeviceBuffer<double>> d_raw_f12_sq_by_occ;
-  std::vector<DeviceBuffer<double>> d_raw_f12_over_r_by_occ;
-  std::vector<DeviceBuffer<double>> d_raw_comm_by_occ;
-  std::vector<DeviceBuffer<double>> d_select;
-  d_fit_by_occ.reserve(n_occ);
-  d_raw_coul_by_occ.reserve(n_occ);
-  d_raw_f12_by_occ.reserve(n_occ);
-  d_raw_f12_sq_by_occ.reserve(n_occ);
-  d_raw_f12_over_r_by_occ.reserve(n_occ);
-  d_raw_comm_by_occ.reserve(n_occ);
-  d_select.reserve(n_occ);
-  for (std::size_t i = 0; i < n_occ; ++i) {
-    d_fit_by_occ.push_back(upload_vec(state.fit_by_occ[i], stream));
-    d_raw_coul_by_occ.push_back(upload_vec(state.raw_coulomb_by_occ[i], stream));
-    d_raw_f12_by_occ.push_back(upload_vec(state.raw_f12_by_occ[i], stream));
-    d_raw_f12_sq_by_occ.push_back(upload_vec(state.raw_f12_squared_by_occ[i], stream));
-    d_raw_f12_over_r_by_occ.push_back(upload_vec(state.raw_f12_over_coulomb_by_occ[i], stream));
-    d_raw_comm_by_occ.push_back(upload_vec(state.raw_double_commutator_by_occ[i], stream));
-    select_host[i][i] = 1.0;
-    d_select.push_back(upload_vec(select_host[i], stream));
-  }
+    std::vector<DeviceBuffer<double>> d_fit_by_occ;
+    std::vector<DeviceBuffer<double>> d_raw_coul_by_occ;
+    std::vector<DeviceBuffer<double>> d_raw_f12_by_occ;
+    std::vector<DeviceBuffer<double>> d_raw_f12_sq_by_occ;
+    std::vector<DeviceBuffer<double>> d_raw_f12_over_r_by_occ;
+    std::vector<DeviceBuffer<double>> d_raw_comm_by_occ;
+    std::vector<DeviceBuffer<double>> d_select;
+    d_fit_by_occ.reserve(n_occ);
+    d_raw_coul_by_occ.reserve(n_occ);
+    d_raw_f12_by_occ.reserve(n_occ);
+    d_raw_f12_sq_by_occ.reserve(n_occ);
+    d_raw_f12_over_r_by_occ.reserve(n_occ);
+    d_raw_comm_by_occ.reserve(n_occ);
+    d_select.reserve(n_occ);
+    for (std::size_t i = 0; i < n_occ; ++i) {
+      d_fit_by_occ.push_back(upload_vec(state.fit_by_occ[i], stream));
+      d_raw_coul_by_occ.push_back(upload_vec(state.raw_coulomb_by_occ[i], stream));
+      d_raw_f12_by_occ.push_back(upload_vec(state.raw_f12_by_occ[i], stream));
+      d_raw_f12_sq_by_occ.push_back(upload_vec(state.raw_f12_squared_by_occ[i], stream));
+      d_raw_f12_over_r_by_occ.push_back(upload_vec(state.raw_f12_over_coulomb_by_occ[i], stream));
+      d_raw_comm_by_occ.push_back(upload_vec(state.raw_double_commutator_by_occ[i], stream));
+      select_host[i][i] = 1.0;
+      d_select.push_back(upload_vec(select_host[i], stream));
+    }
 
-  namespace pair_aot = generativeqc::f12::mp2_pair_cuda_generated;
-  std::size_t pair_arena_sz = pair_aot::mp2_f12_diag_arena_elements(n_occ, n_vir, n_cabs, n_aux);
-  if (n_occ > 1) {
-    pair_arena_sz = std::max(pair_arena_sz,
-                             pair_aot::mp2_f12_offdiag_arena_elements(n_occ, n_vir, n_cabs, n_aux));
-  }
-  if (options.compute_forces) {
-    pair_arena_sz = std::max(
-        pair_arena_sz, pair_aot::mp2_f12_diag_vjp_arena_elements(n_occ, n_vir, n_cabs, n_aux));
+    namespace pair_aot = generativeqc::f12::mp2_pair_cuda_generated;
+    std::size_t pair_arena_sz = pair_aot::mp2_f12_diag_arena_elements(n_occ, n_vir, n_cabs, n_aux);
     if (n_occ > 1) {
       pair_arena_sz = std::max(
-          pair_arena_sz, pair_aot::mp2_f12_offdiag_vjp_arena_elements(n_occ, n_vir, n_cabs, n_aux));
+          pair_arena_sz, pair_aot::mp2_f12_offdiag_arena_elements(n_occ, n_vir, n_cabs, n_aux));
     }
-  }
-  DeviceBuffer<double> d_pair_arena(pair_arena_sz);
-
-  const std::size_t vir_sq = n_vir * n_vir;
-  auto d_mp2_energy = make_zero_device_buffer(1, stream);
-  auto d_f12_energy = make_zero_device_buffer(1, stream);
-  auto d_orb_f12_energies = make_zero_device_buffer(n_act, stream);
-  DeviceBuffer<double> d_bar_g(options.compute_forces ? vir_sq : 0);
-  std::optional<DeviceRhfRiCotangents> d_mp2_cot;
-  std::optional<DeviceRhfRiCotangents> d_f12_cot;
-  if (options.compute_forces) {
-    d_mp2_cot.emplace(n_occ, n_ri, n_aux, /*f12_fields=*/false, stream);
-    d_f12_cot.emplace(n_occ, n_ri, n_aux, /*f12_fields=*/true, stream);
-  }
-
-  // Device-side ordinary MP2 pair gradient pullback through CudaDenseOperations:
-  //   bar_fit_corr[p, i, n_occ+a]     += sum_b bar_g[a, b] * raw_j[p, n_occ+b]
-  //   bar_raw_coul_corr[p, j, n_occ+b] += sum_a fit_i[p, n_occ+a] * bar_g[a, b]
-  const double one = 1.0;
-  auto accum_rhf_mp2_ord_3c_grad_gpu = [&](std::size_t i, std::size_t j) {
-    if (n_vir == 0 || n_aux == 0) return;
-    tensor::CudaDenseOperations ops;
-    ops.attach_borrowed(handle);
-    const cublasStatus_t st_fit = ops.product(
-        true, false, static_cast<int>(n_vir), static_cast<int>(n_aux), static_cast<int>(n_vir),
-        &one, d_bar_g.data(), static_cast<int>(n_vir), d_raw_coul_by_occ[j].data() + n_occ,
-        static_cast<int>(n_ri), &one, d_mp2_cot->bar_fit_corr.data() + i * n_ri + n_occ,
-        static_cast<int>(n_occ * n_ri));
-    const cublasStatus_t st_raw = ops.product(
-        false, false, static_cast<int>(n_vir), static_cast<int>(n_aux), static_cast<int>(n_vir),
-        &one, d_bar_g.data(), static_cast<int>(n_vir), d_fit_by_occ[i].data() + n_occ,
-        static_cast<int>(n_ri), &one, d_mp2_cot->bar_raw_coul_corr.data() + j * n_ri + n_occ,
-        static_cast<int>(n_occ * n_ri));
-    ops.detach_borrowed();
-    check_cublas(st_fit, "CudaDenseOperations::product mp2_ord bar_fit_corr");
-    check_cublas(st_raw, "CudaDenseOperations::product mp2_ord bar_raw_coul_corr");
-  };
-
-  for (std::size_t ia = 0; ia < n_act; ++ia) {
-    const std::size_t i = active_occ[ia];
-    pair_aot::mp2_f12_diag_Inputs din{};
-    din.exchange = d_exchange_ri.data();
-    din.fit_i = d_fit_by_occ[i].data();
-    din.fock = d_fock_ri.data();
-    din.metric_double_commutator = d_metric_comm.data();
-    din.metric_f12 = d_metric_f12.data();
-    din.metric_f12_over_coulomb = d_metric_f12_over_r.data();
-    din.metric_f12_squared = d_metric_f12_sq.data();
-    din.raw_coulomb_i = d_raw_coul_by_occ[i].data();
-    din.raw_double_commutator_i = d_raw_comm_by_occ[i].data();
-    din.raw_f12_i = d_raw_f12_by_occ[i].data();
-    din.raw_f12_over_coulomb_i = d_raw_f12_over_r_by_occ[i].data();
-    din.raw_f12_squared_i = d_raw_f12_sq_by_occ[i].data();
-    din.select_i = d_select[i].data();
-
-    const auto dout =
-        pair_aot::run_mp2_f12_diag_cuda(n_occ, n_vir, n_cabs, n_aux, din, d_pair_arena.data(),
-                                        d_pair_arena.size(), handle, stream, d_nonfinite.data());
-    k_accum_f12_diag_energy<<<1, 1, 0, stream>>>(d_f12_energy.data(),
-                                                 d_orb_f12_energies.data() + ia, dout.pair_energy);
-    total_work += pair_aot::mp2_f12_diag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
-
-    launch_rhf_mp2_ord_pair_diag(
-        dout.g, dout.inverse_gap, n_vir, n_occ, n_ri, i, options.compute_forces,
-        d_mp2_energy.data(), options.compute_forces ? d_bar_g.data() : nullptr,
-        options.compute_forces ? d_mp2_cot->bar_fock.data() : nullptr, stream);
-
     if (options.compute_forces) {
-      accum_rhf_mp2_ord_3c_grad_gpu(i, i);
+      pair_arena_sz = std::max(
+          pair_arena_sz, pair_aot::mp2_f12_diag_vjp_arena_elements(n_occ, n_vir, n_cabs, n_aux));
+      if (n_occ > 1) {
+        pair_arena_sz = std::max(pair_arena_sz, pair_aot::mp2_f12_offdiag_vjp_arena_elements(
+                                                    n_occ, n_vir, n_cabs, n_aux));
+      }
+    }
+    DeviceBuffer<double> d_pair_arena(pair_arena_sz);
 
-      // Compiler-generated MP2-F12/3C(FIX) diagonal pair VJP on GPU (accumulated on device!).
-      pair_aot::mp2_f12_diag_vjp_Inputs dv{};
-      dv.bar_pair_energy = d_bar_one.data();
-      dv.exchange = din.exchange;
-      dv.fit_i = din.fit_i;
-      dv.fock = din.fock;
-      dv.metric_double_commutator = din.metric_double_commutator;
-      dv.metric_f12 = din.metric_f12;
-      dv.metric_f12_over_coulomb = din.metric_f12_over_coulomb;
-      dv.metric_f12_squared = din.metric_f12_squared;
-      dv.raw_coulomb_i = din.raw_coulomb_i;
-      dv.raw_double_commutator_i = din.raw_double_commutator_i;
-      dv.raw_f12_i = din.raw_f12_i;
-      dv.raw_f12_over_coulomb_i = din.raw_f12_over_coulomb_i;
-      dv.raw_f12_squared_i = din.raw_f12_squared_i;
-      dv.select_i = din.select_i;
-      const auto dv_out = pair_aot::run_mp2_f12_diag_vjp_cuda(
-          n_occ, n_vir, n_cabs, n_aux, dv, d_pair_arena.data(), d_pair_arena.size(), handle, stream,
-          d_nonfinite.data());
-      total_work += pair_aot::mp2_f12_diag_vjp_contraction_work(n_occ, n_vir, n_cabs, n_aux);
-
-      launch_accum_vec2(d_f12_cot->bar_fock.data(), dv_out.bar_fock, d_f12_cot->bar_exchange.data(),
-                        dv_out.bar_exchange, n_ri_sq, stream);
-      launch_accum_occ_slice6(d_f12_cot->bar_fit_corr.data(), dv_out.bar_fit_i,
-                              d_f12_cot->bar_raw_coul_corr.data(), dv_out.bar_raw_coulomb_i,
-                              d_f12_cot->bar_raw_f12.data(), dv_out.bar_raw_f12_i,
-                              d_f12_cot->bar_raw_f12_sq.data(), dv_out.bar_raw_f12_squared_i,
-                              d_f12_cot->bar_raw_f12_over_r.data(),
-                              dv_out.bar_raw_f12_over_coulomb_i, d_f12_cot->bar_raw_comm.data(),
-                              dv_out.bar_raw_double_commutator_i, n_aux, n_occ, n_ri, i, stream);
-      launch_accum_vec4(d_f12_cot->bar_metric_f12.data(), dv_out.bar_metric_f12,
-                        d_f12_cot->bar_metric_f12_sq.data(), dv_out.bar_metric_f12_squared,
-                        d_f12_cot->bar_metric_f12_over_r.data(), dv_out.bar_metric_f12_over_coulomb,
-                        d_f12_cot->bar_metric_comm.data(), dv_out.bar_metric_double_commutator,
-                        aux_sq, stream);
+    const std::size_t vir_sq = n_vir * n_vir;
+    auto d_mp2_energy = make_zero_device_buffer(1, stream);
+    auto d_f12_energy = make_zero_device_buffer(1, stream);
+    auto d_orb_f12_energies = make_zero_device_buffer(n_act, stream);
+    DeviceBuffer<double> d_bar_g(options.compute_forces ? vir_sq : 0);
+    std::optional<DeviceRhfRiCotangents> d_mp2_cot;
+    std::optional<DeviceRhfRiCotangents> d_f12_cot;
+    if (options.compute_forces) {
+      d_mp2_cot.emplace(n_occ, n_ri, n_aux, /*f12_fields=*/false, stream);
+      d_f12_cot.emplace(n_occ, n_ri, n_aux, /*f12_fields=*/true, stream);
     }
 
-    for (std::size_t ja = ia + 1; ja < n_act; ++ja) {
-      const std::size_t j = active_occ[ja];
-      pair_aot::mp2_f12_offdiag_Inputs oin{};
-      oin.exchange = d_exchange_ri.data();
-      oin.fit_i = d_fit_by_occ[i].data();
-      oin.fit_j = d_fit_by_occ[j].data();
-      oin.fock = d_fock_ri.data();
-      oin.metric_double_commutator = d_metric_comm.data();
-      oin.metric_f12 = d_metric_f12.data();
-      oin.metric_f12_over_coulomb = d_metric_f12_over_r.data();
-      oin.metric_f12_squared = d_metric_f12_sq.data();
-      oin.raw_coulomb_j = d_raw_coul_by_occ[j].data();
-      oin.raw_double_commutator_i = d_raw_comm_by_occ[i].data();
-      oin.raw_double_commutator_j = d_raw_comm_by_occ[j].data();
-      oin.raw_f12_i = d_raw_f12_by_occ[i].data();
-      oin.raw_f12_j = d_raw_f12_by_occ[j].data();
-      oin.raw_f12_over_coulomb_i = d_raw_f12_over_r_by_occ[i].data();
-      oin.raw_f12_over_coulomb_j = d_raw_f12_over_r_by_occ[j].data();
-      oin.raw_f12_squared_i = d_raw_f12_sq_by_occ[i].data();
-      oin.raw_f12_squared_j = d_raw_f12_sq_by_occ[j].data();
-      oin.select_i = d_select[i].data();
-      oin.select_j = d_select[j].data();
+    // Device-side ordinary MP2 pair gradient pullback through CudaDenseOperations:
+    //   bar_fit_corr[p, i, n_occ+a]     += sum_b bar_g[a, b] * raw_j[p, n_occ+b]
+    //   bar_raw_coul_corr[p, j, n_occ+b] += sum_a fit_i[p, n_occ+a] * bar_g[a, b]
+    const double one = 1.0;
+    auto accum_rhf_mp2_ord_3c_grad_gpu = [&](std::size_t i, std::size_t j) {
+      if (n_vir == 0 || n_aux == 0) return;
+      tensor::CudaDenseOperations ops;
+      ops.attach_borrowed(handle);
+      const cublasStatus_t st_fit = ops.product(
+          true, false, static_cast<int>(n_vir), static_cast<int>(n_aux), static_cast<int>(n_vir),
+          &one, d_bar_g.data(), static_cast<int>(n_vir), d_raw_coul_by_occ[j].data() + n_occ,
+          static_cast<int>(n_ri), &one, d_mp2_cot->bar_fit_corr.data() + i * n_ri + n_occ,
+          static_cast<int>(n_occ * n_ri));
+      const cublasStatus_t st_raw = ops.product(
+          false, false, static_cast<int>(n_vir), static_cast<int>(n_aux), static_cast<int>(n_vir),
+          &one, d_bar_g.data(), static_cast<int>(n_vir), d_fit_by_occ[i].data() + n_occ,
+          static_cast<int>(n_ri), &one, d_mp2_cot->bar_raw_coul_corr.data() + j * n_ri + n_occ,
+          static_cast<int>(n_occ * n_ri));
+      ops.detach_borrowed();
+      check_cublas(st_fit, "CudaDenseOperations::product mp2_ord bar_fit_corr");
+      check_cublas(st_raw, "CudaDenseOperations::product mp2_ord bar_raw_coul_corr");
+    };
 
-      const auto oout = pair_aot::run_mp2_f12_offdiag_cuda(n_occ, n_vir, n_cabs, n_aux, oin,
-                                                           d_pair_arena.data(), d_pair_arena.size(),
-                                                           handle, stream, d_nonfinite.data());
-      k_accum_f12_offdiag_energy<<<1, 1, 0, stream>>>(
-          d_f12_energy.data(), d_orb_f12_energies.data() + ia, d_orb_f12_energies.data() + ja,
-          oout.pair_energy);
-      total_work += pair_aot::mp2_f12_offdiag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
+    for (std::size_t ia = 0; ia < n_act; ++ia) {
+      const std::size_t i = active_occ[ia];
+      pair_aot::mp2_f12_diag_Inputs din{};
+      din.exchange = d_exchange_ri.data();
+      din.fit_i = d_fit_by_occ[i].data();
+      din.fock = d_fock_ri.data();
+      din.metric_double_commutator = d_metric_comm.data();
+      din.metric_f12 = d_metric_f12.data();
+      din.metric_f12_over_coulomb = d_metric_f12_over_r.data();
+      din.metric_f12_squared = d_metric_f12_sq.data();
+      din.raw_coulomb_i = d_raw_coul_by_occ[i].data();
+      din.raw_double_commutator_i = d_raw_comm_by_occ[i].data();
+      din.raw_f12_i = d_raw_f12_by_occ[i].data();
+      din.raw_f12_over_coulomb_i = d_raw_f12_over_r_by_occ[i].data();
+      din.raw_f12_squared_i = d_raw_f12_sq_by_occ[i].data();
+      din.select_i = d_select[i].data();
 
-      launch_rhf_mp2_ord_pair_offdiag(
-          oout.g, oout.inverse_gap, n_vir, n_occ, n_ri, i, j, options.compute_forces,
+      const auto dout =
+          pair_aot::run_mp2_f12_diag_cuda(n_occ, n_vir, n_cabs, n_aux, din, d_pair_arena.data(),
+                                          d_pair_arena.size(), handle, stream, d_nonfinite.data());
+      k_accum_f12_diag_energy<<<1, 1, 0, stream>>>(
+          d_f12_energy.data(), d_orb_f12_energies.data() + ia, dout.pair_energy);
+      total_work += pair_aot::mp2_f12_diag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
+
+      launch_rhf_mp2_ord_pair_diag(
+          dout.g, dout.inverse_gap, n_vir, n_occ, n_ri, i, options.compute_forces,
           d_mp2_energy.data(), options.compute_forces ? d_bar_g.data() : nullptr,
           options.compute_forces ? d_mp2_cot->bar_fock.data() : nullptr, stream);
 
       if (options.compute_forces) {
-        accum_rhf_mp2_ord_3c_grad_gpu(i, j);
+        accum_rhf_mp2_ord_3c_grad_gpu(i, i);
 
-        // Compiler-generated MP2-F12/3C(FIX) off-diagonal pair VJP on GPU (accumulated on device!).
-        pair_aot::mp2_f12_offdiag_vjp_Inputs ov{};
-        ov.bar_pair_energy = d_bar_one.data();
-        ov.exchange = oin.exchange;
-        ov.fit_i = oin.fit_i;
-        ov.fit_j = oin.fit_j;
-        ov.fock = oin.fock;
-        ov.metric_double_commutator = oin.metric_double_commutator;
-        ov.metric_f12 = oin.metric_f12;
-        ov.metric_f12_over_coulomb = oin.metric_f12_over_coulomb;
-        ov.metric_f12_squared = oin.metric_f12_squared;
-        ov.raw_coulomb_j = oin.raw_coulomb_j;
-        ov.raw_double_commutator_i = oin.raw_double_commutator_i;
-        ov.raw_double_commutator_j = oin.raw_double_commutator_j;
-        ov.raw_f12_i = oin.raw_f12_i;
-        ov.raw_f12_j = oin.raw_f12_j;
-        ov.raw_f12_over_coulomb_i = oin.raw_f12_over_coulomb_i;
-        ov.raw_f12_over_coulomb_j = oin.raw_f12_over_coulomb_j;
-        ov.raw_f12_squared_i = oin.raw_f12_squared_i;
-        ov.raw_f12_squared_j = oin.raw_f12_squared_j;
-        ov.select_i = oin.select_i;
-        ov.select_j = oin.select_j;
-        const auto ov_out = pair_aot::run_mp2_f12_offdiag_vjp_cuda(
-            n_occ, n_vir, n_cabs, n_aux, ov, d_pair_arena.data(), d_pair_arena.size(), handle,
+        // Compiler-generated MP2-F12/3C(FIX) diagonal pair VJP on GPU (accumulated on device!).
+        pair_aot::mp2_f12_diag_vjp_Inputs dv{};
+        dv.bar_pair_energy = d_bar_one.data();
+        dv.exchange = din.exchange;
+        dv.fit_i = din.fit_i;
+        dv.fock = din.fock;
+        dv.metric_double_commutator = din.metric_double_commutator;
+        dv.metric_f12 = din.metric_f12;
+        dv.metric_f12_over_coulomb = din.metric_f12_over_coulomb;
+        dv.metric_f12_squared = din.metric_f12_squared;
+        dv.raw_coulomb_i = din.raw_coulomb_i;
+        dv.raw_double_commutator_i = din.raw_double_commutator_i;
+        dv.raw_f12_i = din.raw_f12_i;
+        dv.raw_f12_over_coulomb_i = din.raw_f12_over_coulomb_i;
+        dv.raw_f12_squared_i = din.raw_f12_squared_i;
+        dv.select_i = din.select_i;
+        const auto dv_out = pair_aot::run_mp2_f12_diag_vjp_cuda(
+            n_occ, n_vir, n_cabs, n_aux, dv, d_pair_arena.data(), d_pair_arena.size(), handle,
             stream, d_nonfinite.data());
-        total_work += pair_aot::mp2_f12_offdiag_vjp_contraction_work(n_occ, n_vir, n_cabs, n_aux);
+        total_work += pair_aot::mp2_f12_diag_vjp_contraction_work(n_occ, n_vir, n_cabs, n_aux);
 
-        launch_accum_vec2(d_f12_cot->bar_fock.data(), ov_out.bar_fock,
-                          d_f12_cot->bar_exchange.data(), ov_out.bar_exchange, n_ri_sq, stream);
-        launch_accum_occ_slice5(d_f12_cot->bar_fit_corr.data(), ov_out.bar_fit_i,
-                                d_f12_cot->bar_raw_f12.data(), ov_out.bar_raw_f12_i,
-                                d_f12_cot->bar_raw_f12_sq.data(), ov_out.bar_raw_f12_squared_i,
+        launch_accum_vec2(d_f12_cot->bar_fock.data(), dv_out.bar_fock,
+                          d_f12_cot->bar_exchange.data(), dv_out.bar_exchange, n_ri_sq, stream);
+        launch_accum_occ_slice6(d_f12_cot->bar_fit_corr.data(), dv_out.bar_fit_i,
+                                d_f12_cot->bar_raw_coul_corr.data(), dv_out.bar_raw_coulomb_i,
+                                d_f12_cot->bar_raw_f12.data(), dv_out.bar_raw_f12_i,
+                                d_f12_cot->bar_raw_f12_sq.data(), dv_out.bar_raw_f12_squared_i,
                                 d_f12_cot->bar_raw_f12_over_r.data(),
-                                ov_out.bar_raw_f12_over_coulomb_i, d_f12_cot->bar_raw_comm.data(),
-                                ov_out.bar_raw_double_commutator_i, n_aux, n_occ, n_ri, i, stream);
-        launch_accum_occ_slice6(d_f12_cot->bar_fit_corr.data(), ov_out.bar_fit_j,
-                                d_f12_cot->bar_raw_coul_corr.data(), ov_out.bar_raw_coulomb_j,
-                                d_f12_cot->bar_raw_f12.data(), ov_out.bar_raw_f12_j,
-                                d_f12_cot->bar_raw_f12_sq.data(), ov_out.bar_raw_f12_squared_j,
-                                d_f12_cot->bar_raw_f12_over_r.data(),
-                                ov_out.bar_raw_f12_over_coulomb_j, d_f12_cot->bar_raw_comm.data(),
-                                ov_out.bar_raw_double_commutator_j, n_aux, n_occ, n_ri, j, stream);
-        launch_accum_vec4(d_f12_cot->bar_metric_f12.data(), ov_out.bar_metric_f12,
-                          d_f12_cot->bar_metric_f12_sq.data(), ov_out.bar_metric_f12_squared,
+                                dv_out.bar_raw_f12_over_coulomb_i, d_f12_cot->bar_raw_comm.data(),
+                                dv_out.bar_raw_double_commutator_i, n_aux, n_occ, n_ri, i, stream);
+        launch_accum_vec4(d_f12_cot->bar_metric_f12.data(), dv_out.bar_metric_f12,
+                          d_f12_cot->bar_metric_f12_sq.data(), dv_out.bar_metric_f12_squared,
                           d_f12_cot->bar_metric_f12_over_r.data(),
-                          ov_out.bar_metric_f12_over_coulomb, d_f12_cot->bar_metric_comm.data(),
-                          ov_out.bar_metric_double_commutator, aux_sq, stream);
+                          dv_out.bar_metric_f12_over_coulomb, d_f12_cot->bar_metric_comm.data(),
+                          dv_out.bar_metric_double_commutator, aux_sq, stream);
+      }
+
+      for (std::size_t ja = ia + 1; ja < n_act; ++ja) {
+        const std::size_t j = active_occ[ja];
+        pair_aot::mp2_f12_offdiag_Inputs oin{};
+        oin.exchange = d_exchange_ri.data();
+        oin.fit_i = d_fit_by_occ[i].data();
+        oin.fit_j = d_fit_by_occ[j].data();
+        oin.fock = d_fock_ri.data();
+        oin.metric_double_commutator = d_metric_comm.data();
+        oin.metric_f12 = d_metric_f12.data();
+        oin.metric_f12_over_coulomb = d_metric_f12_over_r.data();
+        oin.metric_f12_squared = d_metric_f12_sq.data();
+        oin.raw_coulomb_j = d_raw_coul_by_occ[j].data();
+        oin.raw_double_commutator_i = d_raw_comm_by_occ[i].data();
+        oin.raw_double_commutator_j = d_raw_comm_by_occ[j].data();
+        oin.raw_f12_i = d_raw_f12_by_occ[i].data();
+        oin.raw_f12_j = d_raw_f12_by_occ[j].data();
+        oin.raw_f12_over_coulomb_i = d_raw_f12_over_r_by_occ[i].data();
+        oin.raw_f12_over_coulomb_j = d_raw_f12_over_r_by_occ[j].data();
+        oin.raw_f12_squared_i = d_raw_f12_sq_by_occ[i].data();
+        oin.raw_f12_squared_j = d_raw_f12_sq_by_occ[j].data();
+        oin.select_i = d_select[i].data();
+        oin.select_j = d_select[j].data();
+
+        const auto oout = pair_aot::run_mp2_f12_offdiag_cuda(
+            n_occ, n_vir, n_cabs, n_aux, oin, d_pair_arena.data(), d_pair_arena.size(), handle,
+            stream, d_nonfinite.data());
+        k_accum_f12_offdiag_energy<<<1, 1, 0, stream>>>(
+            d_f12_energy.data(), d_orb_f12_energies.data() + ia, d_orb_f12_energies.data() + ja,
+            oout.pair_energy);
+        total_work += pair_aot::mp2_f12_offdiag_contraction_work(n_occ, n_vir, n_cabs, n_aux);
+
+        launch_rhf_mp2_ord_pair_offdiag(
+            oout.g, oout.inverse_gap, n_vir, n_occ, n_ri, i, j, options.compute_forces,
+            d_mp2_energy.data(), options.compute_forces ? d_bar_g.data() : nullptr,
+            options.compute_forces ? d_mp2_cot->bar_fock.data() : nullptr, stream);
+
+        if (options.compute_forces) {
+          accum_rhf_mp2_ord_3c_grad_gpu(i, j);
+
+          // Compiler-generated MP2-F12/3C(FIX) off-diagonal pair VJP on GPU (accumulated on
+          // device!).
+          pair_aot::mp2_f12_offdiag_vjp_Inputs ov{};
+          ov.bar_pair_energy = d_bar_one.data();
+          ov.exchange = oin.exchange;
+          ov.fit_i = oin.fit_i;
+          ov.fit_j = oin.fit_j;
+          ov.fock = oin.fock;
+          ov.metric_double_commutator = oin.metric_double_commutator;
+          ov.metric_f12 = oin.metric_f12;
+          ov.metric_f12_over_coulomb = oin.metric_f12_over_coulomb;
+          ov.metric_f12_squared = oin.metric_f12_squared;
+          ov.raw_coulomb_j = oin.raw_coulomb_j;
+          ov.raw_double_commutator_i = oin.raw_double_commutator_i;
+          ov.raw_double_commutator_j = oin.raw_double_commutator_j;
+          ov.raw_f12_i = oin.raw_f12_i;
+          ov.raw_f12_j = oin.raw_f12_j;
+          ov.raw_f12_over_coulomb_i = oin.raw_f12_over_coulomb_i;
+          ov.raw_f12_over_coulomb_j = oin.raw_f12_over_coulomb_j;
+          ov.raw_f12_squared_i = oin.raw_f12_squared_i;
+          ov.raw_f12_squared_j = oin.raw_f12_squared_j;
+          ov.select_i = oin.select_i;
+          ov.select_j = oin.select_j;
+          const auto ov_out = pair_aot::run_mp2_f12_offdiag_vjp_cuda(
+              n_occ, n_vir, n_cabs, n_aux, ov, d_pair_arena.data(), d_pair_arena.size(), handle,
+              stream, d_nonfinite.data());
+          total_work += pair_aot::mp2_f12_offdiag_vjp_contraction_work(n_occ, n_vir, n_cabs, n_aux);
+
+          launch_accum_vec2(d_f12_cot->bar_fock.data(), ov_out.bar_fock,
+                            d_f12_cot->bar_exchange.data(), ov_out.bar_exchange, n_ri_sq, stream);
+          launch_accum_occ_slice5(
+              d_f12_cot->bar_fit_corr.data(), ov_out.bar_fit_i, d_f12_cot->bar_raw_f12.data(),
+              ov_out.bar_raw_f12_i, d_f12_cot->bar_raw_f12_sq.data(), ov_out.bar_raw_f12_squared_i,
+              d_f12_cot->bar_raw_f12_over_r.data(), ov_out.bar_raw_f12_over_coulomb_i,
+              d_f12_cot->bar_raw_comm.data(), ov_out.bar_raw_double_commutator_i, n_aux, n_occ,
+              n_ri, i, stream);
+          launch_accum_occ_slice6(
+              d_f12_cot->bar_fit_corr.data(), ov_out.bar_fit_j, d_f12_cot->bar_raw_coul_corr.data(),
+              ov_out.bar_raw_coulomb_j, d_f12_cot->bar_raw_f12.data(), ov_out.bar_raw_f12_j,
+              d_f12_cot->bar_raw_f12_sq.data(), ov_out.bar_raw_f12_squared_j,
+              d_f12_cot->bar_raw_f12_over_r.data(), ov_out.bar_raw_f12_over_coulomb_j,
+              d_f12_cot->bar_raw_comm.data(), ov_out.bar_raw_double_commutator_j, n_aux, n_occ,
+              n_ri, j, stream);
+          launch_accum_vec4(d_f12_cot->bar_metric_f12.data(), ov_out.bar_metric_f12,
+                            d_f12_cot->bar_metric_f12_sq.data(), ov_out.bar_metric_f12_squared,
+                            d_f12_cot->bar_metric_f12_over_r.data(),
+                            ov_out.bar_metric_f12_over_coulomb, d_f12_cot->bar_metric_comm.data(),
+                            ov_out.bar_metric_double_commutator, aux_sq, stream);
+        }
       }
     }
-  }
 
-  // Single D2H batch + single stream synchronization after all RHF pairs complete!
-  std::vector<double> mp2_e_host(1, 0.0), f12_e_host(1, 0.0);
-  std::vector<double> orbital_f12_energies(n_act, 0.0);
-  int host_nonfinite = 0;
-  {
-    StreamSyncOnExit sync_guard(stream);
-    enqueue_download(mp2_e_host, d_mp2_energy.data(), stream);
-    enqueue_download(f12_e_host, d_f12_energy.data(), stream);
-    enqueue_download(orbital_f12_energies, d_orb_f12_energies.data(), stream);
-    if (options.compute_forces) {
-      d_mp2_cot->enqueue_download_into(*mp2_cot_opt, /*f12_fields=*/false, stream);
-      d_f12_cot->enqueue_download_into(*f12_cot_opt, /*f12_fields=*/true, stream);
+    // Single D2H batch + single stream synchronization after all RHF pairs complete!
+    int host_nonfinite = 0;
+    {
+      StreamSyncOnExit sync_guard(stream);
+      enqueue_download(mp2_e_host, d_mp2_energy.data(), stream);
+      enqueue_download(f12_e_host, d_f12_energy.data(), stream);
+      enqueue_download(orbital_f12_energies, d_orb_f12_energies.data(), stream);
+      if (options.compute_forces) {
+        d_mp2_cot->enqueue_download_into(*mp2_cot_opt, /*f12_fields=*/false, stream);
+        d_f12_cot->enqueue_download_into(*f12_cot_opt, /*f12_fields=*/true, stream);
+      }
+      check_cuda(cudaMemcpyAsync(&host_nonfinite, d_nonfinite.data(), sizeof(int),
+                                 cudaMemcpyDeviceToHost, stream),
+                 "cudaMemcpyAsync nonfinite");
+      check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize final");
+      sync_guard.disarm();
+      host_drain.disarm();
     }
-    check_cuda(cudaMemcpyAsync(&host_nonfinite, d_nonfinite.data(), sizeof(int),
-                               cudaMemcpyDeviceToHost, stream),
-               "cudaMemcpyAsync nonfinite");
-    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize final");
-    sync_guard.disarm();
-  }
-  if (host_nonfinite != 0) {
-    throw std::runtime_error("compute_molecular_df_mp2_f12_cuda produced non-finite device values");
-  }
+    if (host_nonfinite != 0) {
+      throw std::runtime_error(
+          "compute_molecular_df_mp2_f12_cuda produced non-finite device values");
+    }
+  }  // end else (!state.corr_used_inverse_cholesky)
 
   MolecularDfMp2F12Result result;
   result.hf_energy = state.hf_energy;
@@ -1641,19 +1649,43 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   result.external_stability = state.external_stability;
   if (options.compute_forces) {
     bool used_ozaki = false;
-    result.hf_forces = session_opt->hf_forces();
-    result.cabs_singles_forces =
-        session_opt->pullback_forces(*cabs_cot_opt, total_work, &used_ozaki);
-    result.mp2_ordinary_forces =
-        session_opt->pullback_forces(*mp2_cot_opt, total_work, &used_ozaki);
-    result.f12_correction_forces =
-        session_opt->pullback_forces(*f12_cot_opt, total_work, &used_ozaki);
-    result.used_ozaki_cabs_cotangent = used_ozaki;
     const std::size_t ncoord = session_opt->ncoord();
-    result.total_forces.assign(ncoord, 0.0);
-    for (std::size_t c = 0; c < ncoord; ++c) {
-      result.total_forces[c] = result.hf_forces[c] + result.cabs_singles_forces[c] +
-                               result.mp2_ordinary_forces[c] + result.f12_correction_forces[c];
+    if (options.fused_force_weights.has_value()) {
+      const auto& fw = *options.fused_force_weights;
+      if (fw.w_hf != 0.0) {
+        result.hf_forces = session_opt->hf_forces();
+      } else {
+        result.hf_forces.assign(ncoord, 0.0);
+      }
+      MolecularF12RiCotangents fused_cot = std::move(*f12_cot_opt);
+      f12_cot_opt.reset();
+      scale_ri_cotangents(fused_cot, fw.w_mp2_f12);
+      if (fw.w_mp2_ord != 0.0) axpy_ri_cotangents(fused_cot, fw.w_mp2_ord, *mp2_cot_opt);
+      mp2_cot_opt.reset();
+      if (fw.w_cabs != 0.0) axpy_ri_cotangents(fused_cot, fw.w_cabs, *cabs_cot_opt);
+      cabs_cot_opt.reset();
+      const auto fused_corr_forces =
+          is_zero_ri_cotangents(fused_cot)
+              ? std::vector<double>(ncoord, 0.0)
+              : session_opt->pullback_subspace_forces(fused_cot, total_work, &used_ozaki);
+      result.used_ozaki_cabs_cotangent = used_ozaki;
+      result.cabs_singles_forces.assign(ncoord, 0.0);
+      result.mp2_ordinary_forces.assign(ncoord, 0.0);
+      result.f12_correction_forces.assign(ncoord, 0.0);
+      result.total_forces.assign(ncoord, 0.0);
+      for (std::size_t c = 0; c < ncoord; ++c) {
+        result.total_forces[c] = fw.w_hf * result.hf_forces[c] + fused_corr_forces[c];
+      }
+    } else {
+      result.hf_forces = session_opt->hf_forces();
+      result.cabs_singles_forces =
+          session_opt->pullback_subspace_forces(*cabs_cot_opt, total_work, &used_ozaki);
+      detail::finish_mp2_force_components(
+          result, ncoord, options.combine_correlation_forces, mp2_cot_opt, f12_cot_opt,
+          axpy_ri_cotangents, [&](const auto& cot) {
+            return session_opt->pullback_subspace_forces(cot, total_work, &used_ozaki);
+          });
+      result.used_ozaki_cabs_cotangent = used_ozaki;
     }
     result.execution_backends =
         F12ExecutionBackends{core::kHybridCudaBackend, core::kCudaBackend, core::kHybridCudaBackend,
@@ -1671,6 +1703,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda_device(
     const core::System& df_aux_system, int device_id, const MolecularDfMp2F12Options& options) {
   auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CUDA device scope"); };
   runtime::CudaDeviceScope device_scope(device_id, cuda_throw);
+  if (F12Profiler::enabled()) {
+    F12Profiler::instance().set_sync_fn([]() { static_cast<void>(cudaDeviceSynchronize()); });
+  }
   // Reclaim any launch-time per-thread CUDA stack growth above entry/lease floors
   // after all F12 device work drains on this device (#3531).
   runtime::CudaStackGrowthScope stack_growth;

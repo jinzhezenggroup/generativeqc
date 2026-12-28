@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -11,6 +13,9 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "api/error.hpp"
 #include "api/handles.hpp"
@@ -20,6 +25,11 @@
 #include "posthf/f12_runtime.hpp"
 
 struct generativeqc_f12_focal_report_v1 {
+  // Private to this diagnostic build. Never borrows SCF or caller storage.
+  struct RhfOccupied {
+    std::size_t nao, nmo, nocc, ncabs;
+    std::vector<double> columns;
+  };
   generativeqc::f12::F12FocalSanityGateReport sanity_report;
   generativeqc::f12::F12FocalDiagnostics diagnostics;
   generativeqc::f12::F12EffectiveTriplesModel effective_triples_model{
@@ -59,9 +69,87 @@ struct generativeqc_f12_focal_report_v1 {
   std::size_t smooth_cuda_d2h_bytes{0};
   std::size_t smooth_cuda_sync_count{0};
   std::size_t smooth_cuda_peak_device_bytes{0};
+  std::size_t external_audit_budget{};
+  std::vector<RhfOccupied> rhf_occupied;
 };
 
 namespace {
+
+// Only the unbudgeted C request can opt into a separate host workspace.
+// Zero, absent reports, UHF, and explicitly capped requests keep the old path.
+std::size_t rhf_audit_budget(const generativeqc::f12::F12FocalRequest& req, bool wants_report,
+                             const char* flag) noexcept {
+  if (!wants_report || !req.check_external_stability || req.unrestricted ||
+      req.host_memory_budget_bytes || !flag || std::string_view(flag) != "1")
+    return 0;
+  return std::size_t{1} << 30;
+}
+
+// Only an explicit diagnostic request may retain extra, unbudgeted host data.
+// Capture after the entire solve, before publishing any part of the report.
+void capture_rhf_occupied(const generativeqc::f12::F12FocalRequest& req,
+                          const generativeqc::f12::F12FocalResult& res,
+                          generativeqc_f12_focal_report_v1& report) {
+  const char* flag = std::getenv("GQC_RHF_AUDIT_OCCUPIED");
+  if (!flag || std::string_view(flag) != "1" || res.is_unrestricted || res.used_smooth_dlpno ||
+      req.host_memory_budget_bytes != 0) {
+    return;
+  }
+  std::vector<std::pair<std::string_view, int>> expected{{"primary", req.primary_slot.cardinal}};
+  if (req.high_cardinal_slot) {
+    expected.emplace_back("high_cardinal", req.high_cardinal_slot->cardinal);
+  }
+  if (req.ccsd_slot) expected.emplace_back("ccsd", req.ccsd_slot->cardinal);
+  if (req.high_ccsd_slot) expected.emplace_back("high_ccsd", req.high_ccsd_slot->cardinal);
+  if (req.triples_slot) expected.emplace_back("triples", req.triples_slot->cardinal);
+  if (req.high_triples_slot) expected.emplace_back("high_triples", req.high_triples_slot->cardinal);
+  if (req.delta_cv_slot) expected.emplace_back("delta_cv", 0);
+  if (req.delta_sr_slot) {
+    expected.emplace_back("delta_sr_nr", 0);
+    expected.emplace_back("delta_sr_x2c", 0);
+  }
+  const auto& states = res.slot_continuity_states;
+  const auto& slots = report.diagnostics.slot_stability_reports;
+  if (states.size() != expected.size() || slots.size() != expected.size()) {
+    throw std::runtime_error("RHF diagnostic slot coverage mismatch");
+  }
+  std::size_t remaining = (64u << 20) / sizeof(double);
+  std::vector<generativeqc_f12_focal_report_v1::RhfOccupied> snapshot;
+  snapshot.reserve(expected.size());
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    const auto& s = states[i];
+    const auto& d = slots[i];
+    const auto& c = s.mo_coefficients_obs;
+    const auto nao = s.n_obs_ao, nocc = s.n_occ;
+    const auto [name, cardinal] = expected[i];
+    if (s.slot_name != name || d.slot_name != name || d.cardinal != cardinal || d.is_unrestricted ||
+        s.n_occ_beta || !s.mo_coefficients_obs_beta.empty() ||
+        !d.frozen_occupied_indices_beta.empty() || !nao || !nocc || c.size() % nao ||
+        nocc > remaining / nao) {
+      throw std::runtime_error("RHF diagnostic slot identity or capacity mismatch");
+    }
+    const auto nmo = c.size() / nao;
+    if (nmo < nocc || nmo > nao ||
+        !std::all_of(c.begin(), c.end(), [](double v) { return std::isfinite(v); })) {
+      throw std::runtime_error("Invalid RHF diagnostic MO dimensions or coefficients");
+    }
+    if (i == 0 && (nao != res.primary_n_obs_ao || nocc != res.primary_n_occ ||
+                   s.n_cabs != res.primary_n_cabs || c != res.primary_mo_coefficients_obs)) {
+      throw std::runtime_error("RHF diagnostic primary state mismatch");
+    }
+    std::vector<bool> frozen(nocc, false);
+    for (const auto j : d.frozen_occupied_indices) {
+      if (j >= nocc || frozen[j]) throw std::runtime_error("Invalid RHF frozen index");
+      frozen[j] = true;
+    }
+    remaining -= nao * nocc;
+    snapshot.push_back({nao, nmo, nocc, s.n_cabs, std::vector<double>(nao * nocc)});
+    for (std::size_t mu = 0; mu < nao; ++mu) {
+      std::copy_n(c.data() + mu * nmo, nocc, snapshot.back().columns.data() + mu * nocc);
+    }
+  }
+  report.rhf_occupied = std::move(snapshot);
+}
 
 generativeqc_f12_stability_status to_c_stability_status(
     const std::optional<generativeqc::scf::UhfStabilityResult>& st) noexcept {
@@ -949,7 +1037,9 @@ generativeqc_status execute_f12_focal_common(
     const generativeqc_f12_focal_smooth_dlpno_options_v1* smooth_dlpno,
     generativeqc_f12_focal_result_v1* output, size_t component_capacity,
     generativeqc_f12_focal_component_v1* components, size_t force_count, double* total_forces,
-    double* component_forces, generativeqc_f12_focal_report_v1** out_report) {
+    double* component_forces, generativeqc_f12_focal_report_v1** out_report,
+    const generativeqc_f12_focal_uhf_reference_v1* reference = nullptr,
+    generativeqc_f12_focal_uhf_reference_result_v1* reference_result = nullptr) {
   if (out_report != nullptr) {
     *out_report = nullptr;
   }
@@ -1027,6 +1117,21 @@ generativeqc_status execute_f12_focal_common(
     }
 
     const std::size_t expected_coords = cpp_req.primary_slot.obs_system.atoms.size() * 3;
+    if (reference != nullptr) {
+      if (reference->positions_bohr == nullptr || reference->position_count != expected_coords) {
+        generativeqc::api::set_detail_nothrow(
+            &context->last_detail, "F12 focal UHF reference needs 3 * natoms coordinates");
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+      auto& ref = cpp_req.uhf_reference.emplace();
+      ref.positions_bohr.assign(reference->positions_bohr,
+                                reference->positions_bohr + expected_coords);
+      ref.df_hf_energy = reference->df_hf_energy;
+      ref.homo_alpha = reference->homo_alpha;
+      ref.homo_beta = reference->homo_beta;
+      ref.energy_tolerance = reference->energy_tolerance;
+      ref.minimum_occupied_overlap = reference->minimum_occupied_overlap;
+    }
     if (compute_forces) {
       if (total_forces == nullptr || force_count != expected_coords || expected_coords == 0) {
         generativeqc::api::set_detail_nothrow(&context->last_detail,
@@ -1156,6 +1261,7 @@ generativeqc_status execute_f12_focal_common(
     }
 
     cpp_req.compute_forces = compute_forces;
+    cpp_req.compute_component_forces = (component_forces != nullptr);
     cpp_req.unrestricted = (request->flags & GENERATIVEQC_F12_FOCAL_UNRESTRICTED) != 0u;
     cpp_req.ccsd_enable_f12 = ccsd_enable_f12;
     cpp_req.triples_enable_f12 = triples_enable_f12;
@@ -1181,6 +1287,9 @@ generativeqc_status execute_f12_focal_common(
           "requests");
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
+
+    cpp_req.stability_options.external_bound_bytes =
+        rhf_audit_budget(cpp_req, out_report != nullptr, std::getenv("GQC_RHF_AUDIT_BOUND"));
 
     if (!std::isfinite(request->hf_cbs_alpha) || !std::isfinite(request->hf_cbs_exponent) ||
         !std::isfinite(request->corr_cbs_exponent) || !std::isfinite(request->ccsd_cbs_exponent) ||
@@ -1289,12 +1398,19 @@ generativeqc_status execute_f12_focal_common(
           "F12 focal component_capacity insufficient for emitted components");
       return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
     }
+    if (reference_result != nullptr && !res.uhf_reference) {
+      generativeqc::api::set_detail_nothrow(
+          &context->last_detail, "F12 focal UHF reference diagnostics were not returned");
+      return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+    }
 
     std::unique_ptr<generativeqc_f12_focal_report_v1> report;
     if (out_report != nullptr) {
       report = std::make_unique<generativeqc_f12_focal_report_v1>();
       report->sanity_report = res.sanity_report;
       report->diagnostics = res.diagnostics;
+      report->external_audit_budget = cpp_req.stability_options.external_bound_bytes;
+      capture_rhf_occupied(cpp_req, res, *report);
       report->effective_triples_model = res.effective_triples_model;
       report->kohn_tf12_truncation = res.kohn_tf12_truncation;
       report->tplus_decomposition_slot = res.tplus_decomposition_slot;
@@ -1402,6 +1518,15 @@ generativeqc_status execute_f12_focal_common(
     if (out_report != nullptr) {
       *out_report = report.release();
     }
+    if (reference_result != nullptr) {
+      const auto& ref = *res.uhf_reference;
+      reference_result->df_hf_energy = ref.df_hf_energy;
+      reference_result->homo_alpha = ref.homo_alpha;
+      reference_result->homo_beta = ref.homo_beta;
+      reference_result->s_squared = ref.s_squared;
+      reference_result->occupied_overlap_alpha = ref.occupied_overlap_alpha;
+      reference_result->occupied_overlap_beta = ref.occupied_overlap_beta;
+    }
     context->last_detail.clear();
     return GENERATIVEQC_STATUS_SUCCESS;
   } catch (...) {
@@ -1481,6 +1606,39 @@ generativeqc_status generativeqc_f12_focal_execute_v3(
       context, &request->base.base, request->base.host_memory_budget_bytes,
       request->base.device_memory_budget_bytes, request->smooth_dlpno, output, component_capacity,
       components, force_count, total_forces, component_forces, out_report);
+}
+
+generativeqc_status generativeqc_f12_focal_execute_with_uhf_reference_v1(
+    generativeqc_context* context, const generativeqc_f12_focal_request_v2* request,
+    const generativeqc_f12_focal_uhf_reference_v1* reference,
+    generativeqc_f12_focal_result_v1* output, size_t component_capacity,
+    generativeqc_f12_focal_component_v1* components,
+    generativeqc_f12_focal_uhf_reference_result_v1* reference_result,
+    generativeqc_f12_focal_report_v1** out_report) {
+  if (out_report != nullptr) {
+    *out_report = nullptr;
+  }
+  if (context == nullptr) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::recursive_mutex> lock(context->mutex);
+  if (request == nullptr || reference == nullptr || output == nullptr ||
+      reference_result == nullptr) {
+    generativeqc::api::set_detail_nothrow(
+        &context->last_detail, "F12 focal UHF reference request and outputs must be non-null");
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (!generativeqc::api::valid_descriptor(request) ||
+      !generativeqc::api::valid_descriptor(reference) ||
+      !generativeqc::api::valid_descriptor(reference_result)) {
+    generativeqc::api::set_detail_nothrow(&context->last_detail,
+                                          "F12 focal UHF reference ABI mismatch");
+    return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  }
+  return execute_f12_focal_common(context, &request->base, request->host_memory_budget_bytes,
+                                  request->device_memory_budget_bytes, nullptr, output,
+                                  component_capacity, components, 0, nullptr, nullptr, out_report,
+                                  reference, reference_result);
 }
 
 void generativeqc_f12_focal_report_destroy_v1(generativeqc_f12_focal_report_v1* report) {
@@ -1674,6 +1832,90 @@ generativeqc_status generativeqc_f12_focal_report_get_slot_frozen_indices_v1(
   } else if (capacity > 0) {
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+// Read only the evidence retained by this report. No state is shared between
+// requests, and the original Davidson verdict remains separately observable.
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_report_get_rhf_bound_v1(
+    const generativeqc_f12_focal_report_v1* report, size_t capacity, double* dst) noexcept {
+  using Bound = generativeqc::scf::RhfExternalBound;
+  using Status = generativeqc::scf::OrbitalStabilityStatus;
+  if (!report || !dst || capacity < 15) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  const auto& ext = report->diagnostics.primary_external_stability;
+  if (!report->external_audit_budget || !ext ||
+      ext->external_bound.outcome == Bound::Outcome::Disabled)
+    return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  const auto& b = ext->external_bound;
+  const auto& s = *ext;
+  const std::array<double, 15> record{static_cast<double>(b.outcome),
+                                      static_cast<double>(b.dimension),
+                                      static_cast<double>(b.workspace_bytes),
+                                      static_cast<double>(report->external_audit_budget),
+                                      static_cast<double>(b.pivot),
+                                      b.skew,
+                                      b.reconstruction,
+                                      b.rounding,
+                                      b.lower,
+                                      static_cast<double>(s.total_rotation_dim),
+                                      static_cast<double>(s.searched_subspace_dim),
+                                      static_cast<double>(s.hessian_actions),
+                                      s.lowest_eigenvalue,
+                                      s.residual_norm,
+                                      static_cast<double>(to_c_stability_status(ext))};
+  if (!std::all_of(record.begin(), record.end(), [](double v) { return std::isfinite(v); }))
+    return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+  if (b.outcome == Bound::Outcome::Positive &&
+      (s.status != Status::InconclusiveSubspaceLimit || s.full_space_certified || !b.dimension ||
+       b.dimension != s.total_rotation_dim || !s.searched_subspace_dim ||
+       s.searched_subspace_dim > s.total_rotation_dim || !s.hessian_actions ||
+       s.lowest_eigenvalue <= 0. || s.residual_norm < 0. || b.pivot || !b.workspace_bytes ||
+       b.workspace_bytes > report->external_audit_budget || b.skew < 0. || b.skew > 1e-9 ||
+       b.reconstruction < 0. || b.rounding < 0. || b.lower <= 0. ||
+       b.lower != 1e-4 - b.rounding - b.reconstruction ||
+       b.lower > s.lowest_eigenvalue + s.residual_norm))
+    return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+  std::copy(record.begin(), record.end(), dst);
+  return GENERATIVEQC_STATUS_SUCCESS;
+}
+
+// Private diagnostic C entry point. Query with (0, nullptr), then copy AO-major
+// FP64 occupied columns. All five metadata outputs must be present and distinct.
+// No outputs are written on failure. Frozen indices use the existing slot getter.
+GENERATIVEQC_API generativeqc_status generativeqc_f12_focal_report_get_rhf_occupied_diag_v1(
+    const generativeqc_f12_focal_report_v1* report, size_t slot_index, size_t capacity,
+    double* values, size_t* n_obs_ao, size_t* n_mo, size_t* n_occ, size_t* n_cabs,
+    size_t* count) noexcept {
+  if (!report || slot_index >= report->diagnostics.slot_stability_reports.size()) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  if (report->rhf_occupied.empty()) return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+  if (slot_index >= report->rhf_occupied.size()) return GENERATIVEQC_STATUS_INTERNAL_ERROR;
+  const auto& s = report->rhf_occupied[slot_index];
+  if (values ? capacity < s.columns.size() : capacity != 0) {
+    return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  }
+  const std::array<size_t*, 5> fields{n_obs_ao, n_mo, n_occ, n_cabs, count};
+  for (size_t i = 0; i < fields.size(); ++i) {
+    if (!fields[i]) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    if (values) {
+      const auto data = reinterpret_cast<std::uintptr_t>(values);
+      const auto field = reinterpret_cast<std::uintptr_t>(fields[i]);
+      if (field >= data ? field - data < s.columns.size() * sizeof(double)
+                        : data - field < sizeof(size_t)) {
+        return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+      }
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (fields[i] == fields[j]) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+    }
+  }
+  if (values) std::copy(s.columns.begin(), s.columns.end(), values);
+  *n_obs_ao = s.nao;
+  *n_mo = s.nmo;
+  *n_occ = s.nocc;
+  *n_cabs = s.ncabs;
+  *count = s.columns.size();
   return GENERATIVEQC_STATUS_SUCCESS;
 }
 

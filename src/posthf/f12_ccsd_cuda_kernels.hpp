@@ -109,7 +109,8 @@ struct DenseCcsdCudaTelemetry {
  */
 class RhfCcsdCudaEngine {
  public:
-  RhfCcsdCudaEngine(int device_id, const RccsdDfIntegralsView& g);
+  RhfCcsdCudaEngine(int device_id, const RccsdDfIntegralsView& g,
+                    std::size_t device_memory_budget_bytes = 0);
   ~RhfCcsdCudaEngine() noexcept;
 
   RhfCcsdCudaEngine(const RhfCcsdCudaEngine&) = delete;

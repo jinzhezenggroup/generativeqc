@@ -1,8 +1,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -10,6 +13,7 @@
 
 #include "molecule/basis.hpp"
 #include "posthf/f12_ccsd.hpp"
+#include "posthf/f12_focal.hpp"
 #include "posthf/f12_linear_solver_utils.hpp"
 #include "response/linear_problem.hpp"
 #include "response/native_gmres.hpp"
@@ -48,7 +52,8 @@ struct CompactWaterFixture {
   core::System df_aux;
 };
 
-CompactWaterFixture make_water_fixture(double oh_scale, int charge, int multiplicity) {
+CompactWaterFixture make_water_fixture(double oh_scale, int charge, int multiplicity,
+                                       bool extra_triples_pol = false) {
   CompactWaterFixture fx;
   const std::vector<core::Atom> atoms = {
       {8, {0.0, 0.0, 0.0}},
@@ -88,6 +93,19 @@ CompactWaterFixture make_water_fixture(double oh_scale, int charge, int multipli
     add_shell(fx.obs, h, 0,
               {{3.42525091, 0.15432897}, {0.62391373, 0.53532814}, {0.16885540, 0.44463454}});
     add_shell(fx.obs, h, 1, {{0.75, 1.0}});
+    if (extra_triples_pol) {
+      add_shell(fx.obs, h, 1, {{2.10, 1.0}});
+      add_shell(fx.obs, h, 2, {{1.00, 1.0}});
+    }
+  }
+  if (extra_triples_pol) {
+    add_shell(fx.obs, 0, 2, {{2.30, 1.0}});
+    add_shell(fx.obs, 0, 2, {{0.30, 1.0}});
+    add_shell(fx.obs, 0, 3, {{2.60, 1.0}});
+    add_shell(fx.obs, 0, 3, {{1.40, 1.0}});
+    add_shell(fx.obs, 0, 3, {{0.70, 1.0}});
+    add_shell(fx.obs, 0, 3, {{0.35, 1.0}});
+    add_shell(fx.obs, 0, 3, {{0.16, 1.0}});
   }
 
   add_shell(fx.cabs, 0, 0, {{1.8, 1.0}});
@@ -375,14 +393,272 @@ void test_zero_ovvv_rhf_uhf_force_fd() {
   check_case(1, 2, f12::F12TriplesModel::TPlus, "UHF H2O+ UCCSD-F12b+(T+)");
 }
 
+#if GENERATIVEQC_HAS_CUDA
+std::size_t parse_required_bytes_from_oom(const std::string& msg) {
+  const std::string key = "required ";
+  const std::size_t pos = msg.find(key);
+  require(pos != std::string::npos, "OOM error missing 'required <bytes>': " + msg);
+  const std::size_t start = pos + key.size();
+  const std::size_t end = msg.find(' ', start);
+  require(end != std::string::npos, "OOM error malformed required bytes: " + msg);
+  return std::stoull(msg.substr(start, end - start));
+}
+
+// 5. RHF (T) CUDA device_memory_budget_bytes preflight enforcement on primal & VJP.
+void test_rhf_triples_cuda_device_memory_budget() {
+  // Construct a larger virtual-space OBS for the (T) slot so 3*V^3 and 6*V^3 + AOT arena
+  // cleanly dominate CCSD and low-order allocations.
+  auto fx_small = make_water_fixture(1.0, 0, 1, false);
+  auto fx_triples = make_water_fixture(1.0, 0, 1, true);
+
+  auto make_focal_req = [&](bool compute_forces, std::size_t dev_budget_bytes,
+                            f12::F12TriplesModel triples_model) {
+    f12::F12FocalRequest req{};
+    req.primary_slot =
+        f12::F12BasisSlot{fx_small.obs, fx_small.cabs, fx_small.df_aux, std::nullopt, 2, 1.0};
+    if (triples_model != f12::F12TriplesModel::None) {
+      req.triples_slot = f12::F12BasisSlot{
+          fx_triples.obs, fx_triples.cabs, fx_triples.df_aux, std::nullopt, 2, 1.0};
+    }
+    req.triples_enable_f12 = false;
+    req.triples_model = triples_model;
+    req.n_frozen_core = 1;
+    req.compute_forces = compute_forces;
+    req.device_memory_budget_bytes = dev_budget_bytes;
+    return req;
+  };
+
+  // Unlimited-budget reference for E and E+F.
+  const auto ref_e = f12::execute_f12_focal_cuda_device(
+      make_focal_req(false, 0, f12::F12TriplesModel::ConventionalT), 0);
+  const auto ref_ef = f12::execute_f12_focal_cuda_device(
+      make_focal_req(true, 0, f12::F12TriplesModel::ConventionalT), 0);
+
+  // Step A: Discover exact CCSD-without-(T) peak requirement via a 1-byte probe on the triples
+  // basis, then verify low-order + CCSD pass at that budget while RHF (T) primal rejects cleanly.
+  const std::size_t v_big = molecule::ao_count(fx_triples.obs) - 5;  // 5 occupied MOs in H2O
+  std::size_t ccsd_req_bytes = 0;
+  {
+    f12::MolecularDfCcsdF12Options probe_opts{};
+    probe_opts.enable_f12 = false;
+    probe_opts.triples_model = f12::F12TriplesModel::None;
+    probe_opts.mp2_f12.n_frozen_core = 1;
+    probe_opts.mp2_f12.compute_forces = false;
+    probe_opts.mp2_f12.device_memory_budget_bytes = 1;
+    // Grow iteratively from resident -> residuals peak (at most 2 probes).
+    std::size_t probe_budget = 1;
+    for (int step = 0; step < 4; ++step) {
+      try {
+        probe_opts.mp2_f12.device_memory_budget_bytes = probe_budget;
+        static_cast<void>(f12::compute_molecular_df_ccsd_f12b_cuda_device(
+            fx_triples.obs, fx_triples.cabs, fx_triples.df_aux, probe_opts, 0));
+        ccsd_req_bytes = probe_budget;
+        break;
+      } catch (const generativeqc::Error& err) {
+        require(
+            err.status() == GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+            "expected OUT_OF_MEMORY during CCSD budget calibration: " + std::string(err.what()));
+        probe_budget = parse_required_bytes_from_oom(err.what());
+      }
+    }
+    require(ccsd_req_bytes > 0, "failed to calibrate CCSD device memory requirement");
+  }
+  const std::size_t tight_primal_budget = ccsd_req_bytes;
+
+  // Low-order focal without triples AND direct CCSD without triples must pass at
+  // tight_primal_budget.
+  const auto lo_ok = f12::execute_f12_focal_cuda_device(
+      make_focal_req(false, tight_primal_budget, f12::F12TriplesModel::None), 0);
+  require(std::isfinite(lo_ok.total_energy), "low-order slot must pass under tight triples budget");
+  {
+    f12::MolecularDfCcsdF12Options cc_opts{};
+    cc_opts.enable_f12 = false;
+    cc_opts.triples_model = f12::F12TriplesModel::None;
+    cc_opts.mp2_f12.n_frozen_core = 1;
+    cc_opts.mp2_f12.compute_forces = false;
+    cc_opts.mp2_f12.device_memory_budget_bytes = tight_primal_budget;
+    const auto cc_ok = f12::compute_molecular_df_ccsd_f12b_cuda_device(
+        fx_triples.obs, fx_triples.cabs, fx_triples.df_aux, cc_opts, 0);
+    require(std::isfinite(cc_ok.total_energy),
+            "CCSD without (T) must pass under tight triples budget");
+  }
+
+  // Same request with (T) enabled must fail with structured OUT_OF_MEMORY before blind OOM.
+  std::size_t primal_req_bytes = 0;
+  {
+    bool caught_oom = false;
+    try {
+      static_cast<void>(f12::execute_f12_focal_cuda_device(
+          make_focal_req(false, tight_primal_budget, f12::F12TriplesModel::ConventionalT), 0));
+    } catch (const generativeqc::Error& err) {
+      caught_oom = (err.status() == GENERATIVEQC_STATUS_OUT_OF_MEMORY) &&
+                   (std::string(err.what()).find("RHF (T) primal") != std::string::npos);
+      if (caught_oom) {
+        primal_req_bytes = parse_required_bytes_from_oom(err.what());
+      }
+    }
+    require(caught_oom && primal_req_bytes > tight_primal_budget,
+            "tight budget must reject RHF (T) primal with structured OUT_OF_MEMORY");
+  }
+
+  // Step B: Calibrate exact CCSD E+F (no triples) requirement so E+F reaches eval_triples_vjp,
+  // then verify E-only succeeds at tight_vjp_budget while E+F rejects cleanly in RHF (T) VJP.
+  std::size_t ccsd_ef_req_bytes = primal_req_bytes;
+  {
+    f12::MolecularDfCcsdF12Options probe_opts{};
+    probe_opts.enable_f12 = false;
+    probe_opts.triples_model = f12::F12TriplesModel::None;
+    probe_opts.mp2_f12.n_frozen_core = 1;
+    probe_opts.mp2_f12.compute_forces = true;
+    std::size_t probe_budget = primal_req_bytes;
+    for (int step = 0; step < 4; ++step) {
+      try {
+        probe_opts.mp2_f12.device_memory_budget_bytes = probe_budget;
+        static_cast<void>(f12::compute_molecular_df_ccsd_f12b_cuda_device(
+            fx_triples.obs, fx_triples.cabs, fx_triples.df_aux, probe_opts, 0));
+        ccsd_ef_req_bytes = probe_budget;
+        break;
+      } catch (const generativeqc::Error& err) {
+        require(err.status() == GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                "expected OUT_OF_MEMORY during CCSD E+F calibration: " + std::string(err.what()));
+        probe_budget = parse_required_bytes_from_oom(err.what());
+      }
+    }
+  }
+  // Allow headroom for d_bar_r1/d_bar_r2 allocated by eval_residual_vjp prior to
+  // eval_triples_primal in E+F, while staying strictly below the 6*V^3 + VJP arena requirement of
+  // RHF (T) VJP.
+  const std::size_t tight_vjp_budget = std::max(primal_req_bytes, ccsd_ef_req_bytes) + (2ULL << 20);
+
+  const auto exact_primal_e = f12::execute_f12_focal_cuda_device(
+      make_focal_req(false, tight_vjp_budget, f12::F12TriplesModel::ConventionalT), 0);
+  require_close(exact_primal_e.total_energy, ref_e.total_energy, 1.0e-12,
+                "exact primal budget E parity");
+  require_close(exact_primal_e.triples_energy, ref_e.triples_energy, 1.0e-12,
+                "exact primal budget (T) E parity");
+
+  std::size_t vjp_req_bytes = 0;
+  std::string vjp_err_msg;
+  {
+    bool caught_oom = false;
+    try {
+      static_cast<void>(f12::execute_f12_focal_cuda_device(
+          make_focal_req(true, tight_vjp_budget, f12::F12TriplesModel::ConventionalT), 0));
+    } catch (const generativeqc::Error& err) {
+      vjp_err_msg = err.what();
+      caught_oom = (err.status() == GENERATIVEQC_STATUS_OUT_OF_MEMORY) &&
+                   (vjp_err_msg.find("RHF (T) VJP") != std::string::npos);
+      if (caught_oom) {
+        vjp_req_bytes = parse_required_bytes_from_oom(vjp_err_msg);
+      }
+    }
+    require(caught_oom && vjp_req_bytes > tight_vjp_budget,
+            "budget between primal and VJP peak must reject RHF (T) VJP with OUT_OF_MEMORY (got: " +
+                vjp_err_msg + ")");
+  }
+
+  // Step C: At ample budget >= vjp_req_bytes, E+F succeeds and matches unlimited budget exactly.
+  const auto ample_ef = f12::execute_f12_focal_cuda_device(
+      make_focal_req(true, vjp_req_bytes, f12::F12TriplesModel::ConventionalT), 0);
+  require_close(ample_ef.total_energy, ref_ef.total_energy, 1.0e-12, "ample budget E+F energy");
+  require(ample_ef.total_forces.size() == ref_ef.total_forces.size(), "force length mismatch");
+  for (std::size_t c = 0; c < ref_ef.total_forces.size(); ++c) {
+    require_close(ample_ef.total_forces[c], ref_ef.total_forces[c], 1.0e-12,
+                  "ample budget force[" + std::to_string(c) + "]");
+  }
+  std::cout << "[PASS] RHF (T) CUDA device_memory_budget_bytes preflight (v=" << v_big
+            << ", primal_req=" << primal_req_bytes << " B, vjp_req=" << vjp_req_bytes
+            << " B, exact E & E+F parity)\n";
+}
+#endif
+
+void test_cgroup_memory_probe_and_budgeted_diis() {
+  namespace fs = std::filesystem;
+  const fs::path base =
+      fs::temp_directory_path() / ("gqc_cg_probe_" + std::to_string(std::size_t(::getpid())));
+  const fs::path v2 = base / "v2";
+  const fs::path v1 = base / "v1";
+  const fs::path empty = base / "empty";
+  fs::create_directories(v2);
+  fs::create_directories(v1);
+  fs::create_directories(empty);
+  struct Cleanup {
+    fs::path p;
+    ~Cleanup() {
+      std::error_code ec;
+      fs::remove_all(p, ec);
+    }
+  } cleanup{base};
+
+  auto write_file = [](const fs::path& p, const std::string& content) {
+    std::ofstream ofs(p, std::ios::out | std::ios::trunc);
+    ofs << content;
+  };
+
+  // cgroup v2 finite ceiling: 61 GiB max, 49 GiB current -> 12 GiB available.
+  const std::size_t lim61 = 61ULL << 30;
+  const std::size_t cur49 = 49ULL << 30;
+  write_file(v2 / "memory.max", std::to_string(lim61) + "\n");
+  write_file(v2 / "memory.current", std::to_string(cur49) + "\n");
+  require(f12::detail::query_cgroup_available_memory_bytes(v2.string(), empty.string()) ==
+              (12ULL << 30),
+          "cgroup v2 finite headroom mismatch");
+
+  // cgroup v2 current >= limit saturates to 0 (no underflow).
+  write_file(v2 / "memory.current", std::to_string(lim61 + (1ULL << 20)) + "\n");
+  require(f12::detail::query_cgroup_available_memory_bytes(v2.string(), empty.string()) == 0ULL,
+          "cgroup v2 saturated headroom must clamp to 0");
+
+  // cgroup v2 unlimited ("max") falls through to cgroup v1.
+  write_file(v2 / "memory.max", "max\n");
+  write_file(v1 / "memory.limit_in_bytes", std::to_string(61ULL << 30) + "\n");
+  write_file(v1 / "memory.usage_in_bytes", std::to_string(53ULL << 30) + "\n");
+  require(
+      f12::detail::query_cgroup_available_memory_bytes(v2.string(), v1.string()) == (8ULL << 30),
+      "cgroup v1 fallback headroom mismatch");
+
+  // cgroup v1 sentinel (>= 2^60) treated as unlimited.
+  write_file(v1 / "memory.limit_in_bytes", "9223372036854771712\n");
+  require(f12::detail::query_cgroup_available_memory_bytes(v2.string(), v1.string()) ==
+              std::numeric_limits<std::size_t>::max(),
+          "cgroup v1 unlimited sentinel must return max size_t");
+
+  // Budgeted DIIS capacity scales gracefully for ~0.9 GiB multi-H UHF amplitude vectors while
+  // preserving full DiisGram::capacity when budget/headroom is ample.
+  const std::size_t rss = f12::detail::query_process_rss_bytes();
+  const std::size_t vec_bytes = 900ULL << 20;  // 900 MiB per state/error vector (1.8 GiB/pair)
+  const std::size_t tight_budget = rss + (4ULL << 30);  // ~4 GiB remaining -> 2 pairs
+  const std::size_t cap_tight =
+      f12::detail::compute_budgeted_diis_capacity(vec_bytes, tight_budget, 8, 0, 0);
+  require(
+      cap_tight >= 2 && cap_tight <= 3,
+      "tight budget should scale 900 MiB DIIS down to 2-3 pairs, got " + std::to_string(cap_tight));
+  const std::size_t tiny_budget = rss + (1ULL << 30);  // < 2 pairs -> disable new DIIS
+  require(f12::detail::compute_budgeted_diis_capacity(vec_bytes, tiny_budget, 8, 0, 0) == 0,
+          "sub-2-pair budget must disable DIIS cleanly");
+  // Already-held slots are preserved for in-place ring reuse without growing RAM.
+  require(f12::detail::compute_budgeted_diis_capacity(vec_bytes, tiny_budget, 8, 3, 0) == 3,
+          "already-held DIIS slots must stay reusable in-place when extra headroom is 0");
+  // Small vectors (1 MiB) keep full capacity even under modest explicit budget.
+  require(
+      f12::detail::compute_budgeted_diis_capacity(1ULL << 20, rss + (512ULL << 20), 8, 0, 0) == 8,
+      "normal-sized vectors must retain full DIIS capacity");
+
+  std::cout << "[PASS] Linux cgroup v1/v2 memory probe & live-RSS budgeted DIIS scaling\n";
+}
+
 }  // namespace
 
 int main() {
   try {
     test_cphf_64mib_boundary_lifted();
     test_lambda_1gib_ceiling_lifted();
+    test_cgroup_memory_probe_and_budgeted_diis();
     test_tiled_ccsd_triples_parity();
     test_zero_ovvv_rhf_uhf_force_fd();
+#if GENERATIVEQC_HAS_CUDA
+    test_rhf_triples_cuda_device_memory_budget();
+#endif
     std::cout << "All test_f12_3602_part4_scaling tests PASSED.\n";
     return 0;
   } catch (const std::exception& ex) {

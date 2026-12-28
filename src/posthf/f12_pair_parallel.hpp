@@ -1,11 +1,13 @@
 #pragma once
 
 #include <algorithm>
-#include <condition_variable>
 #include <cstddef>
 #include <exception>
+#ifndef __EMSCRIPTEN__
+#include <condition_variable>
 #include <mutex>
 #include <thread>
+#endif
 #include <vector>
 
 namespace generativeqc::f12::detail {
@@ -22,6 +24,12 @@ template <typename WorkerFn>
 inline void run_ordered_parallel_pairs(std::size_t n_items, std::size_t max_workers,
                                        WorkerFn&& worker_fn) {
   if (n_items == 0) return;
+#ifdef __EMSCRIPTEN__
+  (void)max_workers;
+  auto commit_serial = [](std::size_t, auto&& fn) { fn(); };
+  worker_fn(std::size_t{0}, std::size_t{1}, commit_serial);
+  return;
+#else
   const std::size_t n_workers = std::min(std::max<std::size_t>(1, max_workers), n_items);
   if (n_workers <= 1) {
     auto commit_serial = [](std::size_t, auto&& fn) { fn(); };
@@ -85,6 +93,7 @@ inline void run_ordered_parallel_pairs(std::size_t n_items, std::size_t max_work
   join_guard.launching = false;
   for (auto& th : threads) th.join();
   if (first_err) std::rethrow_exception(first_err);
+#endif
 }
 
 }  // namespace generativeqc::f12::detail

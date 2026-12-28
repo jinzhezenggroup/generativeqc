@@ -1130,6 +1130,113 @@ void test_section6_c_abi_v2_diagnostics_and_lifetime() {
                "consecutive & concurrent handle lifetimes)\n";
 }
 
+void test_reference_geometry_uhf_continuity() {
+  const auto water = build_water(1, 2);
+  ScopedContext ctx;
+  constexpr std::size_t displaced_coord = 4;
+  std::array<double, 9> positions{};
+  for (std::size_t atom = 0; atom < water.obs_t.atoms.size(); ++atom) {
+    std::copy_n(water.obs_t.atoms[atom].position.begin(), 3, positions.begin() + 3 * atom);
+  }
+  generativeqc_f12_focal_uhf_reference_v1 reference{sizeof(reference),
+                                                    GENERATIVEQC_ABI_VERSION,
+                                                    positions.data(),
+                                                    positions.size(),
+                                                    0.0,
+                                                    0.0,
+                                                    0.0,
+                                                    1.0e-8,
+                                                    0.99};
+  std::array<double, 9> center_force{};
+  const auto evaluate = [&](double shift, bool center,
+                            generativeqc_status expected = GENERATIVEQC_STATUS_SUCCESS,
+                            uint64_t host_budget = 0, uint64_t device_budget = 0) {
+    ScopedSystem obs_d(ctx.ptr, shift_coord(water.obs_d, displaced_coord, shift));
+    ScopedSystem obs_t(ctx.ptr, shift_coord(water.obs_t, displaced_coord, shift));
+    ScopedSystem cabs_d(ctx.ptr, shift_coord(water.cabs_d, displaced_coord, shift));
+    ScopedSystem cabs_t(ctx.ptr, shift_coord(water.cabs_t, displaced_coord, shift));
+    ScopedSystem aux(ctx.ptr, shift_coord(water.ri_aux, displaced_coord, shift));
+    ScopedSystem jk(ctx.ptr, shift_coord(water.jk_aux, displaced_coord, shift));
+    const auto primary = make_c_basis_slot(obs_t.ptr, cabs_t.ptr, aux.ptr, jk.ptr, 3, 1.0);
+    const auto low_ccsd = make_c_basis_slot(obs_d.ptr, cabs_d.ptr, aux.ptr, jk.ptr, 2, 0.9);
+    auto req = make_c_request_v2();
+    req.base.primary_slot = &primary;
+    req.base.ccsd_slot = &low_ccsd;
+    req.base.high_ccsd_slot = &primary;
+    req.base.flags = GENERATIVEQC_F12_FOCAL_UNRESTRICTED;
+    req.host_memory_budget_bytes = host_budget;
+    req.device_memory_budget_bytes = device_budget;
+    auto out = make_c_result_v1();
+    ScopedReport report;
+    if (center) {
+      req.base.flags |= GENERATIVEQC_F12_FOCAL_COMPUTE_FORCES;
+      require(generativeqc_f12_focal_execute_v2(ctx.ptr, &req, &out, 0, nullptr,
+                                                center_force.size(), center_force.data(), nullptr,
+                                                &report.ptr) == GENERATIVEQC_STATUS_SUCCESS,
+              "cold analytic UHF center failed");
+    } else {
+      generativeqc_f12_focal_uhf_reference_result_v1 tracked{};
+      tracked.struct_size = sizeof(tracked);
+      tracked.abi_version = GENERATIVEQC_ABI_VERSION;
+      tracked.df_hf_energy = 123.0;
+      const auto status = generativeqc_f12_focal_execute_with_uhf_reference_v1(
+          ctx.ptr, &req, &reference, &out, 0, nullptr, &tracked, &report.ptr);
+      if (expected != GENERATIVEQC_STATUS_SUCCESS) {
+        require(status == expected && report.ptr == nullptr && tracked.df_hf_energy == 123.0 &&
+                    out.component_count == 0,
+                "rejected focal reference request had an unexpected status or published an output");
+        return 0.0;
+      }
+      require(status == GENERATIVEQC_STATUS_SUCCESS,
+              std::string("seeded UHF displacement failed: ") +
+                  generativeqc_context_last_error(ctx.ptr));
+      require_near(tracked.df_hf_energy, reference.df_hf_energy, 1e-8, "replayed DF-UHF energy");
+      require_near(tracked.homo_alpha, reference.homo_alpha, 1e-8, "replayed alpha HOMO");
+      require_near(tracked.homo_beta, reference.homo_beta, 1e-8, "replayed beta HOMO");
+      require(tracked.occupied_overlap_alpha >= 0.99 && tracked.occupied_overlap_beta >= 0.99,
+              "converged UHF displacement must retain both occupied spaces");
+    }
+    generativeqc_f12_focal_slot_report_v1 slot{};
+    slot.struct_size = sizeof(slot);
+    slot.abi_version = GENERATIVEQC_ABI_VERSION;
+    require(generativeqc_f12_focal_report_get_slot_v1(report.ptr, 0, &slot) ==
+                    GENERATIVEQC_STATUS_SUCCESS &&
+                std::string(slot.slot_name) == "primary" && slot.warm_started == (center ? 0u : 1u),
+            "primary F12 warm start telemetry differs");
+    if (center) {
+      const auto summary = read_summary(report.ptr);
+      reference.df_hf_energy = slot.df_hf_energy;
+      reference.homo_alpha = summary.homo_alpha;
+      reference.homo_beta = summary.homo_beta;
+    } else {
+      const auto summary = read_summary(report.ptr);
+      require(generativeqc_f12_focal_report_get_slot_v1(report.ptr, summary.slot_count - 1,
+                                                        &slot) == GENERATIVEQC_STATUS_SUCCESS &&
+                  std::string(slot.slot_name) == "high_ccsd" && slot.warm_started == 1,
+              "the fused primary/high CCSD slot must report the same reference projection");
+    }
+    return out.total_energy;
+  };
+  evaluate(0.0, true);
+  const auto force = [&](double step) {
+    const double plus = evaluate(step, false);
+    const double minus = evaluate(-step, false);
+    return -(plus - minus) / (2.0 * step);
+  };
+  const double coarse = force(0.0016);
+  const double fine = force(0.0008);
+  require(std::abs((4.0 * fine - coarse) / 3.0 - center_force[displaced_coord]) < 1e-8,
+          "projected UHF focal Richardson force differs from its analytic center");
+  reference.df_hf_energy += 1e-3;
+  evaluate(0.0008, false, GENERATIVEQC_STATUS_NUMERICAL_FAILURE);
+  reference.df_hf_energy -= 1e-3;
+  reference.minimum_occupied_overlap = 1.0;
+  evaluate(0.0008, false, GENERATIVEQC_STATUS_NUMERICAL_FAILURE);
+  evaluate(0.0008, false, GENERATIVEQC_STATUS_INVALID_ARGUMENT, 1, 0);
+  evaluate(0.0008, false, GENERATIVEQC_STATUS_INVALID_ARGUMENT, 0, 1);
+  std::cout << "[PASS] UHF focal reference projection, rejection, and Richardson forces\n";
+}
+
 }  // namespace
 
 int main() {
@@ -1137,6 +1244,7 @@ int main() {
     test_section2_frozen_core_contract_and_null_cabs();
     test_section3a_tplus_conventional_amplitudes_and_zero_denom();
     test_section6_c_abi_v2_diagnostics_and_lifetime();
+    test_reference_geometry_uhf_continuity();
     std::cout << "All #3602 PR 1 (§2 frozen-core, §3a Kállay (T+), §6 C ABI v2) tests passed!\n";
     return 0;
   } catch (const std::exception& ex) {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -16,6 +17,7 @@
 #include <unistd.h>
 #endif
 
+#include "posthf/f12_diis_gram.hpp"
 #include "response/linear_problem.hpp"
 #include "response/native_gmres.hpp"
 #include "response/resident_minres.hpp"
@@ -25,11 +27,81 @@
 namespace generativeqc::f12::detail {
 
 /**
- * Query available physical host RAM in bytes for auto-sizing iterative linear solvers
- * when the caller passes an explicit budget of `0` (auto-size). Falls back to 4 GiB
- * if OS memory probes are unavailable.
+ * Query remaining container cgroup memory headroom in bytes (cgroup v2 then v1).
+ * Returns `std::numeric_limits<std::size_t>::max()` when no finite cgroup limit is configured.
+ */
+inline std::size_t query_cgroup_available_memory_bytes(
+    const std::string& cgroup_v2_dir = "/sys/fs/cgroup",
+    const std::string& cgroup_v1_dir = "/sys/fs/cgroup/memory") {
+  constexpr std::size_t kUnlimited = std::numeric_limits<std::size_t>::max();
+  auto read_u64 = [](const std::string& path, std::uint64_t& out) -> bool {
+    std::ifstream ifs(path);
+    std::string tok;
+    if (!(ifs >> tok) || tok == "max") return false;
+    try {
+      std::size_t pos = 0;
+      const unsigned long long v = std::stoull(tok, &pos, 10);
+      if (pos != tok.size()) return false;
+      out = static_cast<std::uint64_t>(v);
+      return true;
+    } catch (...) {
+      return false;
+    }
+  };
+  auto clamp_to_size_t = [kUnlimited](std::uint64_t rem) noexcept -> std::size_t {
+    const auto max_sz = static_cast<std::uint64_t>(kUnlimited);
+    return static_cast<std::size_t>(std::min<std::uint64_t>(rem, max_sz));
+  };
+  // cgroup v2: memory.max & memory.current
+  {
+    std::uint64_t max_b = 0, cur_b = 0;
+    if (read_u64(cgroup_v2_dir + "/memory.max", max_b) && max_b > 0 &&
+        max_b < (std::uint64_t{1} << 60) && read_u64(cgroup_v2_dir + "/memory.current", cur_b)) {
+      return clamp_to_size_t((max_b > cur_b) ? (max_b - cur_b) : 0ULL);
+    }
+  }
+  // cgroup v1: memory.limit_in_bytes & memory.usage_in_bytes
+  {
+    std::uint64_t lim_b = 0, use_b = 0;
+    if (read_u64(cgroup_v1_dir + "/memory.limit_in_bytes", lim_b) && lim_b > 0 &&
+        lim_b < (std::uint64_t{1} << 60) &&
+        read_u64(cgroup_v1_dir + "/memory.usage_in_bytes", use_b)) {
+      return clamp_to_size_t((lim_b > use_b) ? (lim_b - use_b) : 0ULL);
+    }
+  }
+  return kUnlimited;
+}
+
+inline constexpr std::size_t kDefaultHostSolverReserveBytes =
+    sizeof(std::size_t) >= 8 ? static_cast<std::size_t>(4ULL << 30)
+                             : (static_cast<std::size_t>(1) << 30);
+
+/** Query current process resident set size (RSS) in bytes via /proc/self/statm on Linux. */
+inline std::size_t query_process_rss_bytes() {
+#if defined(__linux__) && defined(_SC_PAGESIZE)
+  std::ifstream ifs("/proc/self/statm");
+  std::size_t size_pages = 0, rss_pages = 0;
+  if (ifs >> size_pages >> rss_pages) {
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size > 0) {
+      const auto ps = static_cast<std::size_t>(page_size);
+      if (rss_pages <= std::numeric_limits<std::size_t>::max() / ps) {
+        return rss_pages * ps;
+      }
+    }
+  }
+#endif
+  return 0ULL;
+}
+
+/**
+ * Query available host RAM in bytes for auto-sizing iterative linear solvers when the caller
+ * passes an explicit budget of `0`. Clamps `/proc/meminfo` `MemAvailable` against any active
+ * Linux cgroup v2/v1 memory ceiling so containers never oversize DIIS/GMRES histories to the
+ * underlying physical host's RAM. Falls back to 4 GiB if OS memory probes are unavailable.
  */
 inline std::size_t query_available_host_memory_bytes() {
+  std::size_t avail = 0ULL;
 #if defined(__linux__)
   {
     std::ifstream meminfo("/proc/meminfo");
@@ -38,10 +110,8 @@ inline std::size_t query_available_host_memory_bytes() {
       if (line.rfind("MemAvailable:", 0) == 0) {
         std::istringstream iss(line.substr(13));
         std::size_t kb = 0;
-        if (iss >> kb && kb > 0) {
-          if (kb <= std::numeric_limits<std::size_t>::max() / 1024ULL) {
-            return kb * 1024ULL;
-          }
+        if (iss >> kb && kb > 0 && kb <= std::numeric_limits<std::size_t>::max() / 1024ULL) {
+          avail = kb * 1024ULL;
         }
         break;
       }
@@ -49,26 +119,31 @@ inline std::size_t query_available_host_memory_bytes() {
   }
 #endif
 #if defined(_SC_AVPHYS_PAGES) && defined(_SC_PAGESIZE)
-  {
+  if (avail == 0ULL) {
     const long pages = sysconf(_SC_AVPHYS_PAGES);
     const long page_size = sysconf(_SC_PAGESIZE);
     if (pages > 0 && page_size > 0) {
       const auto upages = static_cast<std::size_t>(pages);
       const auto upsize = static_cast<std::size_t>(page_size);
       if (upages <= std::numeric_limits<std::size_t>::max() / upsize) {
-        return upages * upsize;
+        avail = upages * upsize;
       }
     }
   }
 #endif
-  return 4ULL << 30;
+  if (avail == 0ULL) avail = kDefaultHostSolverReserveBytes;
+#if defined(__linux__)
+  const std::size_t cg_avail = query_cgroup_available_memory_bytes();
+  if (cg_avail < avail) avail = cg_avail;
+#endif
+  return avail;
 }
 
 /**
  * Resolve host iterative-solver workspace limit in bytes.
  *
  * When `explicit_host_budget_bytes > 0`, the caller's exact budget is enforced.
- * When `0`, auto-size to half of available physical host memory (minimum 256 MiB)
+ * When `0`, auto-size to half of available cgroup/host memory (minimum 256 MiB)
  * instead of falling back to hardcoded `64 MiB` or `1 GiB` solver caps (#3602 §5.1–§5.2).
  */
 inline std::size_t resolve_host_solver_workspace_bytes(std::size_t explicit_host_budget_bytes) {
@@ -77,6 +152,47 @@ inline std::size_t resolve_host_solver_workspace_bytes(std::size_t explicit_host
   }
   const std::size_t avail = query_available_host_memory_bytes();
   return std::max<std::size_t>(256ULL << 20, avail / 2);
+}
+
+/**
+ * Compute remaining host solver headroom in bytes given an optional process-wide budget
+ * (`explicit_host_budget_bytes`), the live process RSS, and live cgroup/OS available memory,
+ * preserving `reserve_bytes` of safety cushion below the cgroup/OS ceiling.
+ */
+inline std::size_t resolve_live_host_solver_budget_bytes(
+    std::size_t explicit_host_budget_bytes,
+    std::size_t reserve_bytes = kDefaultHostSolverReserveBytes) {
+  const std::size_t avail = query_available_host_memory_bytes();
+  const std::size_t os_headroom =
+      (avail > reserve_bytes) ? std::min((avail * 3) / 4, avail - reserve_bytes) : (avail / 2);
+  if (explicit_host_budget_bytes > 0) {
+    const std::size_t rss = query_process_rss_bytes();
+    const std::size_t budget_rem =
+        (explicit_host_budget_bytes > rss) ? (explicit_host_budget_bytes - rss) : 0ULL;
+    return std::min(budget_rem, os_headroom);
+  }
+  return os_headroom;
+}
+
+/**
+ * Compute Pulay DIIS history depth (each entry holds one state + one error vector = `2 *
+ * vec_bytes`) that stays inside live host/cgroup headroom without slowing down normal-sized frames.
+ */
+inline std::size_t compute_budgeted_diis_capacity(
+    std::size_t vec_bytes, std::size_t explicit_host_budget_bytes,
+    std::size_t max_cap = DiisGram::capacity, std::size_t already_held_slots = 0,
+    std::size_t reserve_bytes = kDefaultHostSolverReserveBytes) {
+  if (vec_bytes == 0 || max_cap < 2) return max_cap;
+  const std::size_t headroom =
+      resolve_live_host_solver_budget_bytes(explicit_host_budget_bytes, reserve_bytes);
+  const std::size_t extra_slots = headroom / (2ULL * vec_bytes);
+  const std::size_t capped_extra = std::min(extra_slots, max_cap);
+  const std::size_t total_slots =
+      (already_held_slots >= max_cap || capped_extra >= max_cap - already_held_slots)
+          ? max_cap
+          : (already_held_slots + capped_extra);
+  if (total_slots < 2) return 0;
+  return total_slots;
 }
 
 /**
@@ -154,11 +270,16 @@ inline response::GmresResult solve_budgeted_gmres(
       (max_iterations > 0) ? max_iterations : std::max<std::size_t>(256, 4 * dim);
   std::size_t restart = std::min<std::size_t>(std::max<std::size_t>(dim, 1), max_restart);
   gmres_opts.restart = restart;
+  // Avoid replaying a second full physical operator action on every Arnoldi step;
+  // native_gmres still forces an exact true residual on convergence, restart, breakdown,
+  // and exhaustion.
+  gmres_opts.true_residual_every = std::max<std::size_t>(1, std::min<std::size_t>(restart, 8));
 
   auto plan = response::prepare_response(problem, gmres_opts);
   while (plan.workspace_bytes > gmres_opts.max_workspace_bytes && restart > 2) {
     restart = std::max<std::size_t>(2, restart / 2);
     gmres_opts.restart = restart;
+    gmres_opts.true_residual_every = std::max<std::size_t>(1, std::min<std::size_t>(restart, 8));
     plan = response::prepare_response(problem, gmres_opts);
   }
   return response::solve_response(plan, problem, rhs, {}, diag_precond);
@@ -236,6 +357,9 @@ struct LambdaSolveResult {
   double true_residual_norm{0.0};
   std::size_t diis_history_depth{0};
   bool used_gmres_fallback{false};
+  bool used_mixed_precision_ir{false};
+  std::size_t outer_ir_rounds{0};
+  std::size_t inner_approx_evals{0};
   std::string status_detail{};
 };
 
@@ -263,7 +387,8 @@ inline bool solve_small_diis_system(std::vector<double> mat, std::vector<double>
 inline LambdaSolveResult solve_lambda_budgeted_diis_or_gmres(
     const response::LinearResponseProblem& problem, std::span<const double> rhs,
     std::span<const double> diag_precond, std::size_t explicit_host_budget_bytes,
-    std::size_t max_diis_iterations = 100, double rel_tol = 1.0e-12, double abs_tol = 1.0e-14) {
+    std::size_t max_diis_iterations = 100, double rel_tol = 1.0e-12, double abs_tol = 1.0e-14,
+    std::span<const double> initial_guess = {}) {
   LambdaSolveResult out{};
   const std::size_t dim = problem.dimension();
   if (dim == 0) {
@@ -283,7 +408,8 @@ inline LambdaSolveResult solve_lambda_budgeted_diis_or_gmres(
 
   std::size_t max_diis = 0;
   if (budget_bytes > 4ULL * vec_bytes && vec_bytes > 0) {
-    max_diis = std::min<std::size_t>(8, (budget_bytes - 4ULL * vec_bytes) / (2ULL * vec_bytes));
+    max_diis = std::min<std::size_t>(DiisGram::capacity,
+                                     (budget_bytes - 4ULL * vec_bytes) / (2ULL * vec_bytes));
     if (max_diis < 2) max_diis = 0;  // DIIS needs at least 2 history states; otherwise disable.
   }
   out.diis_history_depth = max_diis;
@@ -300,15 +426,22 @@ inline LambdaSolveResult solve_lambda_budgeted_diis_or_gmres(
     return out;
   }
 
-  // Initial guess: x_0 = D^{-1} rhs.
+  // Initial guess: optional finite warm start, otherwise x_0 = D^{-1} rhs.
   std::vector<double> x(dim, 0.0);
   std::vector<double> r(dim, 0.0);
   std::vector<double> delta(dim, 0.0);
-  for (std::size_t k = 0; k < dim; ++k) {
-    const double d = (std::isfinite(diag_precond[k]) && std::abs(diag_precond[k]) >= 1.0e-12)
-                         ? diag_precond[k]
-                         : 1.0;
-    x[k] = rhs[k] / d;
+  const bool use_warm =
+      initial_guess.size() == dim && std::all_of(initial_guess.begin(), initial_guess.end(),
+                                                 [](double v) { return std::isfinite(v); });
+  if (use_warm) {
+    std::copy(initial_guess.begin(), initial_guess.end(), x.begin());
+  } else {
+    for (std::size_t k = 0; k < dim; ++k) {
+      const double d = (std::isfinite(diag_precond[k]) && std::abs(diag_precond[k]) >= 1.0e-12)
+                           ? diag_precond[k]
+                           : 1.0;
+      x[k] = rhs[k] / d;
+    }
   }
 
   std::vector<std::vector<double>> hist_x;
@@ -317,6 +450,7 @@ inline LambdaSolveResult solve_lambda_budgeted_diis_or_gmres(
     hist_x.reserve(max_diis);
     hist_e.reserve(max_diis);
   }
+  DiisGram gram;
   std::size_t ring_pos = 0;
   double last_res = std::numeric_limits<double>::infinity();
 
@@ -358,6 +492,7 @@ inline LambdaSolveResult solve_lambda_budgeted_diis_or_gmres(
     }
 
     if (max_diis >= 2) {
+      const auto slot = hist_x.size() < max_diis ? hist_x.size() : ring_pos;
       if (hist_x.size() < max_diis) {
         hist_x.push_back(x);
         hist_e.push_back(delta);
@@ -367,25 +502,13 @@ inline LambdaSolveResult solve_lambda_budgeted_diis_or_gmres(
         ring_pos = (ring_pos + 1) % max_diis;
       }
 
+      gram.update(hist_e, slot);
       const std::size_t m = hist_x.size();
       if (m >= 2) {
         const std::size_t nsys = m + 1;
         std::vector<double> bmat(nsys * nsys, 0.0);
         std::vector<double> brhs(nsys, 0.0);
-        double max_diag = 0.0;
-        for (std::size_t i = 0; i < m; ++i) {
-          for (std::size_t j = i; j < m; ++j) {
-            double dot = 0.0;
-            const auto& ei = hist_e[i];
-            const auto& ej = hist_e[j];
-            for (std::size_t k = 0; k < dim; ++k) dot += ei[k] * ej[k];
-            bmat[i * nsys + j] = dot;
-            bmat[j * nsys + i] = dot;
-          }
-          max_diag = std::max(max_diag, std::abs(bmat[i * nsys + i]));
-          bmat[i * nsys + m] = -1.0;
-          bmat[m * nsys + i] = -1.0;
-        }
+        const double max_diag = gram.fill_augmented(bmat);
         brhs[m] = -1.0;
         if (max_diag > 0.0 && std::isfinite(max_diag)) {
           const double inv_scale = 1.0 / max_diag;
@@ -446,6 +569,375 @@ inline LambdaSolveResult solve_lambda_budgeted_diis_or_gmres(
     out.solution.assign(gmres_res.solution.begin(), gmres_res.solution.end());
   }
   return out;
+}
+
+/**
+ * Mixed-precision iterative refinement (defect-correction) driver for linear coupled-cluster
+ * Lambda equations `A^T λ = rhs`:
+ *
+ * - Outer loop maintains FP64 solution `λ_k` and exact FP64 residual `r_k = rhs - A^T_{FP64} λ_k`
+ *   (starting from `λ_0 = 0`, `r_0 = rhs` so zero initial FP64 action is spent).
+ * - Before each inner solve, `r_k` is normalized by `s_k = ||r_k||_2` into unit-norm `r_hat`
+ *   so tiny outer residuals (`1e-10`..`1e-30`) never underflow or enter subnormals in FP32.
+ * - Inner solve approximates `A^T_{FP32} δλ_hat = r_hat` via preconditioned DIIS (with bounded
+ *   FP32 GMRES fallback if inner DIIS stalls on strongly coupled / near-indefinite systems).
+ * - Every candidate update `λ_{k+1} = λ_k + s_k * δλ_hat` is certified against the exact FP64
+ *   operator `A^T_{FP64}` with the exact original tolerance `abs_tol + rel_tol * ||rhs||_2`.
+ * - Any inner refusal, non-finite value, slow outer contraction (`||r_{k+1}|| >= 0.5 ||r_k||`),
+ *   or outer round exhaustion seamlessly hands the best FP64 iterate to the original pure-FP64
+ *   `solve_lambda_budgeted_diis_or_gmres` solver without losing progress or relaxing precision.
+ */
+inline LambdaSolveResult solve_lambda_mixed_precision_ir(
+    const response::LinearResponseProblem& exact_problem,
+    const std::function<bool(std::span<const double>, std::span<double>)>& approx_apply,
+    std::span<const double> rhs, std::span<const double> diag_precond,
+    std::size_t explicit_host_budget_bytes, std::size_t max_diis_iterations = 100,
+    double rel_tol = 1.0e-12, double abs_tol = 1.0e-14, std::size_t max_outer_rounds = 6,
+    std::size_t max_inner_diis_iters = 32, double inner_rel_tol = 1.5e-6) {
+  const std::size_t dim = exact_problem.dimension();
+  if (dim == 0 || !approx_apply) {
+    return solve_lambda_budgeted_diis_or_gmres(exact_problem, rhs, diag_precond,
+                                               explicit_host_budget_bytes, max_diis_iterations,
+                                               rel_tol, abs_tol);
+  }
+
+  const std::size_t vec_bytes = dim * sizeof(double);
+  const std::size_t core_ir_bytes = 8ULL * vec_bytes;
+  const std::size_t budget_bytes = resolve_host_solver_workspace_bytes(explicit_host_budget_bytes);
+  if (explicit_host_budget_bytes > 0 && core_ir_bytes > explicit_host_budget_bytes) {
+    return solve_lambda_budgeted_diis_or_gmres(exact_problem, rhs, diag_precond,
+                                               explicit_host_budget_bytes, max_diis_iterations,
+                                               rel_tol, abs_tol);
+  }
+
+  constexpr std::size_t kParMinChunk = 32768;
+  const double rhs_norm_sq =
+      host_parallel_reduce_sum(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+        double s = 0.0;
+        for (std::size_t k = b; k < e; ++k) s += rhs[k] * rhs[k];
+        return s;
+      });
+  const double rhs_norm = std::sqrt(rhs_norm_sq);
+  if (!std::isfinite(rhs_norm)) {
+    return solve_lambda_budgeted_diis_or_gmres(exact_problem, rhs, diag_precond,
+                                               explicit_host_budget_bytes, max_diis_iterations,
+                                               rel_tol, abs_tol);
+  }
+  const double target_tol = abs_tol + rel_tol * rhs_norm;
+  if (rhs_norm <= abs_tol) {
+    LambdaSolveResult out{};
+    out.solution.assign(dim, 0.0);
+    out.converged = true;
+    out.true_residual_norm = rhs_norm;
+    out.status_detail = "converged";
+    return out;
+  }
+
+  std::size_t inner_max_diis = 0;
+  if (budget_bytes > core_ir_bytes && vec_bytes > 0) {
+    inner_max_diis = std::min<std::size_t>(LambdaIrDiisGram::capacity,
+                                           (budget_bytes - core_ir_bytes) / (2ULL * vec_bytes));
+    if (inner_max_diis < 2) inner_max_diis = 0;
+  }
+
+  std::vector<double> x(dim, 0.0);
+  std::vector<double> r(rhs.begin(), rhs.end());
+  std::vector<double> x_best(dim, 0.0);
+  std::vector<double> r_hat(dim, 0.0);
+  std::vector<double> dx(dim, 0.0);
+  std::vector<double> dr(dim, 0.0);
+  std::vector<double> delta(dim, 0.0);
+  std::vector<double> best_dx(dim, 0.0);
+
+  // Reusable DIIS history buffers across outer rounds to avoid repeated large allocations.
+  std::vector<std::vector<double>> hist_x;
+  std::vector<std::vector<double>> hist_e;
+  if (inner_max_diis >= 2) {
+    hist_x.reserve(inner_max_diis);
+    hist_e.reserve(inner_max_diis);
+  }
+
+  double res_norm = rhs_norm;
+  double best_res = rhs_norm;
+  bool have_improved_best = false;
+  std::size_t exact_evals = 0;
+  std::size_t outer_rounds = 0;
+  std::size_t total_approx_evals = 0;
+
+  for (std::size_t round = 0; round < max_outer_rounds; ++round) {
+    const double s_k = res_norm;
+    if (!(s_k > 0.0) || !std::isfinite(s_k)) break;
+    const double inv_s = 1.0 / s_k;
+    if (!std::isfinite(inv_s)) break;
+    host_parallel_for_chunks(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+      for (std::size_t k = b; k < e; ++k) {
+        r_hat[k] = r[k] * inv_s;
+        const double d = (std::isfinite(diag_precond[k]) && std::abs(diag_precond[k]) >= 1.0e-12)
+                             ? diag_precond[k]
+                             : 1.0;
+        dx[k] = r_hat[k] / d;
+      }
+    });
+
+    const double needed_factor = target_tol / res_norm;
+    const double inner_target =
+        std::clamp(std::max(inner_rel_tol, 0.25 * needed_factor), 1.0e-6, 0.1);
+
+    bool approx_ok = true;
+    double best_inner_res = std::numeric_limits<double>::infinity();
+    std::size_t stall_count = 0;
+    {
+      // Reset logical history depth while keeping backing capacities warm across outer rounds.
+      std::size_t active_hist = 0;
+      std::vector<std::vector<double>> round_x;
+      std::vector<std::vector<double>> round_e;
+      LambdaIrDiisGram gram;
+      std::size_t ring_pos = 0;
+
+      for (std::size_t iter = 0; iter < max_inner_diis_iters; ++iter) {
+        if (!approx_apply(dx, dr)) {
+          approx_ok = false;
+          break;
+        }
+        ++total_approx_evals;
+        const double res_sq =
+            host_parallel_reduce_sum(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+              double s = 0.0;
+              for (std::size_t k = b; k < e; ++k) {
+                const double v = dr[k] - r_hat[k];
+                dr[k] = v;
+                s += v * v;
+              }
+              return s;
+            });
+        const double inner_res = std::sqrt(res_sq);
+        if (!std::isfinite(inner_res)) {
+          approx_ok = false;
+          break;
+        }
+        if (inner_res < best_inner_res) {
+          if (inner_res < 0.98 * best_inner_res) {
+            stall_count = 0;
+          } else {
+            ++stall_count;
+          }
+          best_inner_res = inner_res;
+          host_parallel_for_chunks(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+            std::copy(dx.begin() + static_cast<std::ptrdiff_t>(b),
+                      dx.begin() + static_cast<std::ptrdiff_t>(e),
+                      best_dx.begin() + static_cast<std::ptrdiff_t>(b));
+          });
+        } else {
+          ++stall_count;
+        }
+        if (inner_res <= inner_target) break;
+        if (inner_res > 1.0e4) break;
+        if (best_inner_res < 3.0e-5 && stall_count >= 2) break;
+        if (best_inner_res < 5.0e-3 && stall_count >= 4) break;
+        if (stall_count >= 8) break;
+
+        const double dx_next_norm_sq =
+            host_parallel_reduce_sum(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+              double s = 0.0;
+              for (std::size_t k = b; k < e; ++k) {
+                const double d =
+                    (std::isfinite(diag_precond[k]) && std::abs(diag_precond[k]) >= 1.0e-12)
+                        ? diag_precond[k]
+                        : 1.0;
+                const double step = -dr[k] / d;
+                delta[k] = step;
+                const double nx = dx[k] + step;
+                dx[k] = nx;
+                s += nx * nx;
+              }
+              return s;
+            });
+
+        if (inner_max_diis >= 2) {
+          const auto slot = active_hist < inner_max_diis ? active_hist : ring_pos;
+          if (active_hist < inner_max_diis) {
+            if (active_hist < hist_x.size()) {
+              round_x.push_back(std::move(hist_x[active_hist]));
+              round_e.push_back(std::move(hist_e[active_hist]));
+            } else {
+              round_x.emplace_back(dim, 0.0);
+              round_e.emplace_back(dim, 0.0);
+            }
+            ++active_hist;
+          } else {
+            ring_pos = (ring_pos + 1) % inner_max_diis;
+          }
+          host_parallel_for_chunks(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+            std::copy(dx.begin() + static_cast<std::ptrdiff_t>(b),
+                      dx.begin() + static_cast<std::ptrdiff_t>(e),
+                      round_x[slot].begin() + static_cast<std::ptrdiff_t>(b));
+            std::copy(delta.begin() + static_cast<std::ptrdiff_t>(b),
+                      delta.begin() + static_cast<std::ptrdiff_t>(e),
+                      round_e[slot].begin() + static_cast<std::ptrdiff_t>(b));
+          });
+
+          gram.update(round_e, slot);
+          const std::size_t m = round_x.size();
+          if (m >= 2) {
+            const std::size_t nsys = m + 1;
+            std::vector<double> bmat(nsys * nsys, 0.0);
+            std::vector<double> brhs(nsys, 0.0);
+            const double max_diag = gram.fill_augmented(bmat);
+            brhs[m] = -1.0;
+            if (max_diag > 0.0 && std::isfinite(max_diag)) {
+              const double inv_scale = 1.0 / max_diag;
+              for (std::size_t i = 0; i < m; ++i) {
+                for (std::size_t j = 0; j < m; ++j) bmat[i * nsys + j] *= inv_scale;
+                bmat[i * nsys + i] += 1.0e-14;
+              }
+              if (solve_small_diis_system(bmat, brhs, nsys)) {
+                bool coeffs_ok = true;
+                double coeff_l1 = 0.0;
+                for (std::size_t i = 0; i < m; ++i) {
+                  if (!std::isfinite(brhs[i])) coeffs_ok = false;
+                  coeff_l1 += std::abs(brhs[i]);
+                }
+                if (coeffs_ok && coeff_l1 <= 1.0e4) {
+                  const double ext_norm_sq = host_parallel_reduce_sum(
+                      dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+                        double s = 0.0;
+                        for (std::size_t k = b; k < e; ++k) {
+                          double acc = 0.0;
+                          for (std::size_t i = 0; i < m; ++i) acc += brhs[i] * round_x[i][k];
+                          delta[k] = acc;
+                          s += acc * acc;
+                        }
+                        return s;
+                      });
+                  if (std::isfinite(ext_norm_sq) &&
+                      ext_norm_sq <= 100.0 * std::max(1.0, dx_next_norm_sq)) {
+                    dx.swap(delta);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      // Return allocated DIIS vectors to the persistent outer pool for the next IR round.
+      for (std::size_t i = 0; i < round_x.size(); ++i) {
+        if (i < hist_x.size()) {
+          hist_x[i] = std::move(round_x[i]);
+          hist_e[i] = std::move(round_e[i]);
+        } else {
+          hist_x.push_back(std::move(round_x[i]));
+          hist_e.push_back(std::move(round_e[i]));
+        }
+      }
+    }
+
+    // If inner FP32 DIIS stalled (e.g. near-indefinite RHF frame), try bounded inner FP32 GMRES
+    // before falling back to expensive FP64 solves.
+    if (approx_ok && (!std::isfinite(best_inner_res) || best_inner_res > 0.1)) {
+      hist_x.clear();
+      hist_e.clear();
+      bool gmres_approx_ok = true;
+      const response::LinearResponseProblem approx_problem(
+          dim, [&](std::span<const double> vx, std::span<double> vy) {
+            if (!gmres_approx_ok || !approx_apply(vx, vy)) {
+              gmres_approx_ok = false;
+              std::fill(vy.begin(), vy.end(), std::numeric_limits<double>::quiet_NaN());
+              return;
+            }
+            ++total_approx_evals;
+          });
+      const std::size_t gmres_budget = explicit_host_budget_bytes > core_ir_bytes
+                                           ? (explicit_host_budget_bytes - core_ir_bytes)
+                                           : (explicit_host_budget_bytes == 0 ? 0 : 1);
+      if (gmres_budget == 0 || gmres_budget > 6ULL * vec_bytes) {
+        const auto gres = solve_budgeted_gmres(approx_problem, r_hat, diag_precond, gmres_budget,
+                                               32, inner_target, 1.0e-7, 48);
+        if (gmres_approx_ok && std::isfinite(gres.residual_norm) &&
+            gres.residual_norm < best_inner_res && gres.solution.size() == dim) {
+          best_inner_res = gres.residual_norm;
+          std::copy(gres.solution.begin(), gres.solution.end(), best_dx.begin());
+        } else if (!gmres_approx_ok) {
+          approx_ok = false;
+        }
+      }
+    }
+
+    if (!approx_ok || !std::isfinite(best_inner_res) || best_inner_res >= 0.8) {
+      break;
+    }
+
+    // Form candidate FP64 iterate and certify with a full exact FP64 residual evaluation.
+    host_parallel_for_chunks(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+      for (std::size_t k = b; k < e; ++k) dx[k] = x[k] + s_k * best_dx[k];
+    });
+    exact_problem.apply()(dx, dr);
+    ++exact_evals;
+    const double new_res_sq =
+        host_parallel_reduce_sum(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+          double s = 0.0;
+          for (std::size_t k = b; k < e; ++k) {
+            const double v = rhs[k] - dr[k];
+            dr[k] = v;
+            s += v * v;
+          }
+          return s;
+        });
+    const double new_res_norm = std::sqrt(new_res_sq);
+    if (!std::isfinite(new_res_norm)) break;
+    ++outer_rounds;
+
+    if (new_res_norm < best_res) {
+      best_res = new_res_norm;
+      host_parallel_for_chunks(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
+        std::copy(dx.begin() + static_cast<std::ptrdiff_t>(b),
+                  dx.begin() + static_cast<std::ptrdiff_t>(e),
+                  x_best.begin() + static_cast<std::ptrdiff_t>(b));
+      });
+      have_improved_best = true;
+    }
+
+    if (new_res_norm <= target_tol) {
+      LambdaSolveResult out{};
+      out.solution = std::move(dx);
+      out.converged = true;
+      out.iterations = exact_evals;
+      out.true_residual_norm = new_res_norm;
+      out.diis_history_depth = inner_max_diis;
+      out.used_mixed_precision_ir = true;
+      out.outer_ir_rounds = outer_rounds;
+      out.inner_approx_evals = total_approx_evals;
+      out.status_detail = "converged_ir_fp32";
+      return out;
+    }
+
+    if (new_res_norm >= 0.5 * res_norm) {
+      break;
+    }
+
+    x.swap(dx);
+    r.swap(dr);
+    res_norm = new_res_norm;
+  }
+
+  // Release IR working buffers prior to exact FP64 fallback so peak host memory stays bounded.
+  std::vector<std::vector<double>>().swap(hist_x);
+  std::vector<std::vector<double>>().swap(hist_e);
+  std::vector<double>().swap(x);
+  std::vector<double>().swap(r);
+  std::vector<double>().swap(r_hat);
+  std::vector<double>().swap(dx);
+  std::vector<double>().swap(dr);
+  std::vector<double>().swap(delta);
+  std::vector<double>().swap(best_dx);
+
+  auto fb = solve_lambda_budgeted_diis_or_gmres(
+      exact_problem, rhs, diag_precond, explicit_host_budget_bytes, max_diis_iterations, rel_tol,
+      abs_tol, have_improved_best ? std::span<const double>(x_best) : std::span<const double>{});
+  fb.iterations += exact_evals;
+  fb.used_mixed_precision_ir = (outer_rounds > 0);
+  fb.outer_ir_rounds = outer_rounds;
+  fb.inner_approx_evals = total_approx_evals;
+  return fb;
 }
 
 }  // namespace generativeqc::f12::detail

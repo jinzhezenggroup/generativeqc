@@ -156,9 +156,32 @@ struct MolecularDfMp2F12Options {
    *  (#3621 §5). */
   bool use_cuda{false};
   int cuda_device_id{0};
+  /** Optional linear weights for fused single-pullback force evaluation (`total_forces` only).
+   * When set, `cabs_singles`, `mp2_ordinary`, and `f12_correction` RI cotangents are linearly
+   * combined before pullback so only 1 CPHF solve and 1 nuclear derivative contraction run.
+   * All fields have no default values and must be explicitly specified by the caller. */
+  struct FusedForceWeights {
+    double w_hf;
+    double w_cabs;
+    double w_mp2_ord;
+    double w_mp2_f12;
+  };
+  std::optional<FusedForceWeights> fused_force_weights{};
+  /** Internal MP2-only focal slots need HF+CABS and the sum of both correlation terms.
+   * Standalone callers keep separate forces by default. Total-only weights take precedence. */
+  bool combine_correlation_forces{false};
   /** Host linear algebra plan (OpenBLAS / scalar) for CPU contractions & eigensolves. */
   tensor::CpuLinalgPlan linalg_plan{};
 };
+
+namespace detail {
+
+/** Solve the DF-UHF reference with the molecular F12 solver controls and JK basis. */
+[[nodiscard]] scf::DfUhfStabilitySolveResult solve_f12_df_uhf(
+    const core::System& obs_system, const core::System& jk_aux_system,
+    const MolecularDfMp2F12Options& options, int cuda_device_id);
+
+}  // namespace detail
 
 /** Complete energy breakdown, optional analytic nuclear forces, and diagnostics of a native
  * DF-MP2-F12/3C(FIX) calculation (closed-shell RHF or open-shell UHF). */
@@ -187,6 +210,8 @@ struct MolecularDfMp2F12Result {
   std::vector<double> cabs_singles_forces;
   std::vector<double> mp2_ordinary_forces;
   std::vector<double> f12_correction_forces;
+  /** Replaces the two separate correlation vectors only when combine_correlation_forces is set. */
+  std::vector<double> mp2_f12_corr_forces;
   std::vector<double> total_forces;
   /** Converged canonical OBS occupied/virtual MO matrix [n_obs_ao, n_occ + n_vir] (alpha for UHF)
    * and OBS overlap [n_obs_ao, n_obs_ao] for same-root subspace continuity checks (#3206). */
@@ -438,7 +463,12 @@ struct PreparedMolecularF12State {
   std::size_t aux_tile_count_jk{1};
   std::size_t aux_tile_count_corr{1};
   bool used_inverse_cholesky_whitening{false};
+  bool corr_used_inverse_cholesky{false};
   double jk_metric_condition_number{1.0};
+  double corr_metric_condition_number{1.0};
+  [[nodiscard]] bool needs_compensated_corr_pairs() const noexcept {
+    return corr_used_inverse_cholesky || corr_metric_condition_number > 1.0e7;
+  }
 
   std::vector<double> mo_coefficients_obs;
   std::vector<double> obs_overlap;
@@ -450,6 +480,8 @@ struct PreparedMolecularF12State {
   std::optional<scf::UhfStabilityResult> external_stability;
 
   std::vector<double> hcore_ri;
+  std::vector<double> fock_ri;
+  std::vector<double> exchange_ri;
   std::vector<double> raw_coulomb_all;
   std::vector<double> fit_occ;
 
@@ -498,6 +530,17 @@ void validate_and_symmetrize_extended_df_fock_cpu(std::span<double> fock_ri, std
                                                   std::size_t n_occ,
                                                   std::span<const double> obs_orbital_energies,
                                                   double jk_metric_condition_number = 1.0);
+
+struct MolecularF12RiCotangents;
+
+namespace detail {
+void eval_rhf_mp2_f12_pairs_dd_cuda(
+    int cuda_device_id, const PreparedMolecularF12State& state, const std::vector<double>& fock_ri,
+    const std::vector<double>& exchange_ri, const std::vector<std::size_t>& active_occ,
+    bool compute_forces, double& mp2_energy_out, double& f12_energy_out,
+    std::vector<double>& orbital_f12_energies_out, MolecularF12RiCotangents* mp2_cot,
+    MolecularF12RiCotangents* f12_cot, const tensor::CpuLinalgPlan& plan, std::size_t& total_work);
+}  // namespace detail
 
 /** Prepare the closed-shell DF-RHF reference, CABS+ frame, and MO-transformed F12 DF tensors. */
 [[nodiscard]] PreparedMolecularF12State prepare_molecular_df_mp2_f12(
@@ -548,6 +591,86 @@ struct MolecularF12RiCotangents {
         bar_metric_comm(n_aux * n_aux, 0.0) {}
 };
 
+inline void axpy_ri_cotangents(MolecularF12RiCotangents& dst, double alpha,
+                               const MolecularF12RiCotangents& src) {
+  if (alpha == 0.0) return;
+  auto add_vec = [alpha](std::vector<double>& y, const std::vector<double>& x, const char* field) {
+    if (x.empty()) return;
+    if (y.empty()) {
+      y.assign(x.size(), 0.0);
+    } else if (y.size() != x.size()) {
+      throw std::invalid_argument(std::string("axpy_ri_cotangents size mismatch for ") + field +
+                                  ": dst=" + std::to_string(y.size()) +
+                                  " src=" + std::to_string(x.size()));
+    }
+    for (std::size_t i = 0; i < x.size(); ++i) y[i] += alpha * x[i];
+  };
+  add_vec(dst.bar_fock, src.bar_fock, "bar_fock");
+  add_vec(dst.bar_exchange, src.bar_exchange, "bar_exchange");
+  add_vec(dst.bar_fit_corr, src.bar_fit_corr, "bar_fit_corr");
+  add_vec(dst.bar_raw_coul_corr, src.bar_raw_coul_corr, "bar_raw_coul_corr");
+  add_vec(dst.bar_raw_f12, src.bar_raw_f12, "bar_raw_f12");
+  add_vec(dst.bar_raw_f12_sq, src.bar_raw_f12_sq, "bar_raw_f12_sq");
+  add_vec(dst.bar_raw_f12_over_r, src.bar_raw_f12_over_r, "bar_raw_f12_over_r");
+  add_vec(dst.bar_raw_comm, src.bar_raw_comm, "bar_raw_comm");
+  add_vec(dst.bar_metric_f12, src.bar_metric_f12, "bar_metric_f12");
+  add_vec(dst.bar_metric_f12_sq, src.bar_metric_f12_sq, "bar_metric_f12_sq");
+  add_vec(dst.bar_metric_f12_over_r, src.bar_metric_f12_over_r, "bar_metric_f12_over_r");
+  add_vec(dst.bar_metric_comm, src.bar_metric_comm, "bar_metric_comm");
+  add_vec(dst.bar_b_mo_corr, src.bar_b_mo_corr, "bar_b_mo_corr");
+  add_vec(dst.bar_fit_coul_obs, src.bar_fit_coul_obs, "bar_fit_coul_obs");
+  add_vec(dst.bar_raw_coul_obs, src.bar_raw_coul_obs, "bar_raw_coul_obs");
+  add_vec(dst.bar_metric_corr_extra, src.bar_metric_corr_extra, "bar_metric_corr_extra");
+  add_vec(dst.bar_c_ri_extra, src.bar_c_ri_extra, "bar_c_ri_extra");
+  add_vec(dst.bar_s_ri_ao_extra, src.bar_s_ri_ao_extra, "bar_s_ri_ao_extra");
+  add_vec(dst.bar_c_obs_extra, src.bar_c_obs_extra, "bar_c_obs_extra");
+  add_vec(dst.bar_s_obs_ao_extra, src.bar_s_obs_ao_extra, "bar_s_obs_ao_extra");
+}
+
+inline void scale_ri_cotangents(MolecularF12RiCotangents& dst, double alpha) {
+  auto scale_vec = [alpha](std::vector<double>& y) {
+    if (alpha == 1.0) return;
+    for (double& v : y) v *= alpha;
+  };
+  scale_vec(dst.bar_fock);
+  scale_vec(dst.bar_exchange);
+  scale_vec(dst.bar_fit_corr);
+  scale_vec(dst.bar_raw_coul_corr);
+  scale_vec(dst.bar_raw_f12);
+  scale_vec(dst.bar_raw_f12_sq);
+  scale_vec(dst.bar_raw_f12_over_r);
+  scale_vec(dst.bar_raw_comm);
+  scale_vec(dst.bar_metric_f12);
+  scale_vec(dst.bar_metric_f12_sq);
+  scale_vec(dst.bar_metric_f12_over_r);
+  scale_vec(dst.bar_metric_comm);
+  scale_vec(dst.bar_b_mo_corr);
+  scale_vec(dst.bar_fit_coul_obs);
+  scale_vec(dst.bar_raw_coul_obs);
+  scale_vec(dst.bar_metric_corr_extra);
+  scale_vec(dst.bar_c_ri_extra);
+  scale_vec(dst.bar_s_ri_ao_extra);
+  scale_vec(dst.bar_c_obs_extra);
+  scale_vec(dst.bar_s_obs_ao_extra);
+}
+
+inline bool is_zero_ri_cotangents(const MolecularF12RiCotangents& c) noexcept {
+  auto is_zero = [](const std::vector<double>& v) noexcept {
+    for (double x : v) {
+      if (x != 0.0) return false;
+    }
+    return true;
+  };
+  return is_zero(c.bar_fock) && is_zero(c.bar_exchange) && is_zero(c.bar_fit_corr) &&
+         is_zero(c.bar_raw_coul_corr) && is_zero(c.bar_raw_f12) && is_zero(c.bar_raw_f12_sq) &&
+         is_zero(c.bar_raw_f12_over_r) && is_zero(c.bar_raw_comm) && is_zero(c.bar_metric_f12) &&
+         is_zero(c.bar_metric_f12_sq) && is_zero(c.bar_metric_f12_over_r) &&
+         is_zero(c.bar_metric_comm) && is_zero(c.bar_b_mo_corr) && is_zero(c.bar_fit_coul_obs) &&
+         is_zero(c.bar_raw_coul_obs) && is_zero(c.bar_metric_corr_extra) &&
+         is_zero(c.bar_c_ri_extra) && is_zero(c.bar_s_ri_ao_extra) && is_zero(c.bar_c_obs_extra) &&
+         is_zero(c.bar_s_obs_ao_extra);
+}
+
 namespace detail {
 struct FullMolecularF12Bundle;
 struct FullMolecularUhfF12Bundle;
@@ -571,7 +694,8 @@ class MolecularF12ForceSession {
       const core::System& obs_system, const core::System& cabs_system,
       const core::System& df_aux_system, bool with_derivatives,
       const MolecularDfMp2F12Options& options = {}, bool build_obs_corr_df = true,
-      bool retain_local_f12_domain_data = false, bool retain_obs_three_center_corr = false);
+      bool retain_local_f12_domain_data = false, int cuda_device_id = -1,
+      bool retain_obs_three_center_corr = false);
 
   [[nodiscard]] const PreparedMolecularF12State& state() const;
   [[nodiscard]] std::size_t ncoord() const noexcept;
@@ -593,6 +717,10 @@ class MolecularF12ForceSession {
 #if GENERATIVEQC_HAS_CUDA
   [[nodiscard]] cuda_ops::MolF12CudaContext* cuda_context() const noexcept;
 #endif
+  // Scalar contractions invariant to rotations within the retained CABS.
+  [[nodiscard]] std::vector<double> pullback_subspace_forces(const MolecularF12RiCotangents& cot,
+                                                             std::size_t& work_acc,
+                                                             bool* used_ozaki_out = nullptr) const;
 
  private:
   explicit MolecularF12ForceSession(std::shared_ptr<detail::FullMolecularF12Bundle> impl);
@@ -613,7 +741,14 @@ struct PreparedMolecularUhfF12State {
   std::size_t n_aux_jk{0};
   std::size_t n_obs_ao{0};
   std::size_t scf_iterations{0};
+  std::size_t aux_tile_count_jk{1};
+  std::size_t aux_tile_count_corr{1};
   bool used_inverse_cholesky_whitening{false};
+  bool corr_used_inverse_cholesky{false};
+  double corr_metric_condition_number{1.0};
+  [[nodiscard]] bool needs_compensated_corr_pairs() const noexcept {
+    return corr_used_inverse_cholesky || corr_metric_condition_number > 1.0e7;
+  }
   double homo_energy{0.0};
   double lumo_energy{0.0};
   double homo_energy_alpha{0.0};
@@ -729,13 +864,142 @@ struct MolecularF12UhfRiCotangents {
         bar_metric_comm(n_aux * n_aux, 0.0) {}
 };
 
+inline void axpy_uhf_ri_cotangents(MolecularF12UhfRiCotangents& dst, double alpha,
+                                   const MolecularF12UhfRiCotangents& src) {
+  if (alpha == 0.0) return;
+  auto add_vec = [alpha](std::vector<double>& y, const std::vector<double>& x, const char* field) {
+    if (x.empty()) return;
+    if (y.empty()) {
+      y.assign(x.size(), 0.0);
+    } else if (y.size() != x.size()) {
+      throw std::invalid_argument(std::string("axpy_uhf_ri_cotangents size mismatch for ") + field +
+                                  ": dst=" + std::to_string(y.size()) +
+                                  " src=" + std::to_string(x.size()));
+    }
+    for (std::size_t i = 0; i < x.size(); ++i) y[i] += alpha * x[i];
+  };
+  add_vec(dst.bar_fock_alpha, src.bar_fock_alpha, "bar_fock_alpha");
+  add_vec(dst.bar_fock_beta, src.bar_fock_beta, "bar_fock_beta");
+  add_vec(dst.bar_exchange_alpha, src.bar_exchange_alpha, "bar_exchange_alpha");
+  add_vec(dst.bar_exchange_beta, src.bar_exchange_beta, "bar_exchange_beta");
+  add_vec(dst.bar_cross_overlap, src.bar_cross_overlap, "bar_cross_overlap");
+  add_vec(dst.bar_fit_corr_alpha, src.bar_fit_corr_alpha, "bar_fit_corr_alpha");
+  add_vec(dst.bar_raw_coul_corr_alpha, src.bar_raw_coul_corr_alpha, "bar_raw_coul_corr_alpha");
+  add_vec(dst.bar_raw_f12_alpha, src.bar_raw_f12_alpha, "bar_raw_f12_alpha");
+  add_vec(dst.bar_raw_f12_sq_alpha, src.bar_raw_f12_sq_alpha, "bar_raw_f12_sq_alpha");
+  add_vec(dst.bar_raw_f12_over_r_alpha, src.bar_raw_f12_over_r_alpha, "bar_raw_f12_over_r_alpha");
+  add_vec(dst.bar_raw_comm_alpha, src.bar_raw_comm_alpha, "bar_raw_comm_alpha");
+  add_vec(dst.bar_fit_corr_beta, src.bar_fit_corr_beta, "bar_fit_corr_beta");
+  add_vec(dst.bar_raw_coul_corr_beta, src.bar_raw_coul_corr_beta, "bar_raw_coul_corr_beta");
+  add_vec(dst.bar_raw_f12_beta, src.bar_raw_f12_beta, "bar_raw_f12_beta");
+  add_vec(dst.bar_raw_f12_sq_beta, src.bar_raw_f12_sq_beta, "bar_raw_f12_sq_beta");
+  add_vec(dst.bar_raw_f12_over_r_beta, src.bar_raw_f12_over_r_beta, "bar_raw_f12_over_r_beta");
+  add_vec(dst.bar_raw_comm_beta, src.bar_raw_comm_beta, "bar_raw_comm_beta");
+  add_vec(dst.bar_metric_f12, src.bar_metric_f12, "bar_metric_f12");
+  add_vec(dst.bar_metric_f12_sq, src.bar_metric_f12_sq, "bar_metric_f12_sq");
+  add_vec(dst.bar_metric_f12_over_r, src.bar_metric_f12_over_r, "bar_metric_f12_over_r");
+  add_vec(dst.bar_metric_comm, src.bar_metric_comm, "bar_metric_comm");
+  add_vec(dst.bar_b_mo_corr_alpha, src.bar_b_mo_corr_alpha, "bar_b_mo_corr_alpha");
+  add_vec(dst.bar_fit_coul_obs_alpha, src.bar_fit_coul_obs_alpha, "bar_fit_coul_obs_alpha");
+  add_vec(dst.bar_raw_coul_obs_alpha, src.bar_raw_coul_obs_alpha, "bar_raw_coul_obs_alpha");
+  add_vec(dst.bar_b_mo_corr_beta, src.bar_b_mo_corr_beta, "bar_b_mo_corr_beta");
+  add_vec(dst.bar_fit_coul_obs_beta, src.bar_fit_coul_obs_beta, "bar_fit_coul_obs_beta");
+  add_vec(dst.bar_raw_coul_obs_beta, src.bar_raw_coul_obs_beta, "bar_raw_coul_obs_beta");
+}
+
+namespace detail {
+
+// The ordinary and explicit terms have the same CBS weight *within this slot*.
+// Sum their adjoints before the linear response solve. Keep HF and CABS out
+// of this sum so the caller can apply an independent reference weight.
+template <class Cotangent, class Axpy, class Pullback>
+void finish_mp2_force_components(MolecularDfMp2F12Result& result, std::size_t ncoord, bool combine,
+                                 std::optional<Cotangent>& ordinary,
+                                 std::optional<Cotangent>& correction, Axpy add,
+                                 Pullback pullback) {
+  if (combine) {
+    add(*correction, 1.0, *ordinary);
+    ordinary.reset();
+    result.mp2_f12_corr_forces = pullback(*correction);
+  } else {
+    result.mp2_ordinary_forces = pullback(*ordinary);
+    result.f12_correction_forces = pullback(*correction);
+  }
+  result.total_forces.resize(ncoord);
+  for (std::size_t c = 0; c < ncoord; ++c) {
+    const double reference = result.hf_forces[c] + result.cabs_singles_forces[c];
+    result.total_forces[c] =
+        combine ? reference + result.mp2_f12_corr_forces[c]
+                : reference + result.mp2_ordinary_forces[c] + result.f12_correction_forces[c];
+  }
+}
+
+}  // namespace detail
+
+inline void scale_uhf_ri_cotangents(MolecularF12UhfRiCotangents& dst, double alpha) {
+  auto scale_vec = [alpha](std::vector<double>& y) {
+    if (alpha == 1.0) return;
+    for (double& v : y) v *= alpha;
+  };
+  scale_vec(dst.bar_fock_alpha);
+  scale_vec(dst.bar_fock_beta);
+  scale_vec(dst.bar_exchange_alpha);
+  scale_vec(dst.bar_exchange_beta);
+  scale_vec(dst.bar_cross_overlap);
+  scale_vec(dst.bar_fit_corr_alpha);
+  scale_vec(dst.bar_raw_coul_corr_alpha);
+  scale_vec(dst.bar_raw_f12_alpha);
+  scale_vec(dst.bar_raw_f12_sq_alpha);
+  scale_vec(dst.bar_raw_f12_over_r_alpha);
+  scale_vec(dst.bar_raw_comm_alpha);
+  scale_vec(dst.bar_fit_corr_beta);
+  scale_vec(dst.bar_raw_coul_corr_beta);
+  scale_vec(dst.bar_raw_f12_beta);
+  scale_vec(dst.bar_raw_f12_sq_beta);
+  scale_vec(dst.bar_raw_f12_over_r_beta);
+  scale_vec(dst.bar_raw_comm_beta);
+  scale_vec(dst.bar_metric_f12);
+  scale_vec(dst.bar_metric_f12_sq);
+  scale_vec(dst.bar_metric_f12_over_r);
+  scale_vec(dst.bar_metric_comm);
+  scale_vec(dst.bar_b_mo_corr_alpha);
+  scale_vec(dst.bar_fit_coul_obs_alpha);
+  scale_vec(dst.bar_raw_coul_obs_alpha);
+  scale_vec(dst.bar_b_mo_corr_beta);
+  scale_vec(dst.bar_fit_coul_obs_beta);
+  scale_vec(dst.bar_raw_coul_obs_beta);
+}
+
+inline bool is_zero_uhf_ri_cotangents(const MolecularF12UhfRiCotangents& c) noexcept {
+  auto is_zero = [](const std::vector<double>& v) noexcept {
+    for (double x : v) {
+      if (x != 0.0) return false;
+    }
+    return true;
+  };
+  return is_zero(c.bar_fock_alpha) && is_zero(c.bar_fock_beta) && is_zero(c.bar_exchange_alpha) &&
+         is_zero(c.bar_exchange_beta) && is_zero(c.bar_cross_overlap) &&
+         is_zero(c.bar_fit_corr_alpha) && is_zero(c.bar_raw_coul_corr_alpha) &&
+         is_zero(c.bar_raw_f12_alpha) && is_zero(c.bar_raw_f12_sq_alpha) &&
+         is_zero(c.bar_raw_f12_over_r_alpha) && is_zero(c.bar_raw_comm_alpha) &&
+         is_zero(c.bar_fit_corr_beta) && is_zero(c.bar_raw_coul_corr_beta) &&
+         is_zero(c.bar_raw_f12_beta) && is_zero(c.bar_raw_f12_sq_beta) &&
+         is_zero(c.bar_raw_f12_over_r_beta) && is_zero(c.bar_raw_comm_beta) &&
+         is_zero(c.bar_metric_f12) && is_zero(c.bar_metric_f12_sq) &&
+         is_zero(c.bar_metric_f12_over_r) && is_zero(c.bar_metric_comm) &&
+         is_zero(c.bar_b_mo_corr_alpha) && is_zero(c.bar_fit_coul_obs_alpha) &&
+         is_zero(c.bar_raw_coul_obs_alpha) && is_zero(c.bar_b_mo_corr_beta) &&
+         is_zero(c.bar_fit_coul_obs_beta) && is_zero(c.bar_raw_coul_obs_beta);
+}
+
 /** Reusable open-shell UHF F12 preparation and exact nuclear-force pullback session (#3530). */
 class MolecularUhfF12ForceSession {
  public:
   [[nodiscard]] static MolecularUhfF12ForceSession prepare(
       const core::System& obs_system, const core::System& cabs_system,
       const core::System& df_aux_system, bool with_derivatives,
-      const MolecularDfMp2F12Options& options = {});
+      const MolecularDfMp2F12Options& options = {}, int cuda_device_id = -1,
+      bool build_obs_corr_df = true);
 
   [[nodiscard]] const PreparedMolecularUhfF12State& state() const;
   [[nodiscard]] std::size_t ncoord() const noexcept;
@@ -756,6 +1020,9 @@ class MolecularUhfF12ForceSession {
   [[nodiscard]] std::vector<double> hf_forces() const;
   [[nodiscard]] std::vector<double> pullback_forces(const MolecularF12UhfRiCotangents& cot,
                                                     std::size_t& work_acc) const;
+  // Scalar contractions invariant to rotations within the retained CABS.
+  [[nodiscard]] std::vector<double> pullback_subspace_forces(const MolecularF12UhfRiCotangents& cot,
+                                                             std::size_t& work_acc) const;
 
  private:
   explicit MolecularUhfF12ForceSession(std::shared_ptr<detail::FullMolecularUhfF12Bundle> impl);

@@ -14,6 +14,7 @@
 #include "f12/generated_f12_coulomb_fit_cuda.cuh"
 #include "f12/generated_f12_focal_combine_cuda.cuh"
 #include "f12/generated_f12_tplus_cuda.cuh"
+#include "posthf/f12_cabs_singles_refine.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "tensor/cuda_contraction.cuh"
@@ -251,7 +252,18 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   enqueue_download(result.residual, eval_out.residual, stream);
   result.contraction_work += aot::cabs_singles_eval_contraction_work(n_occ, n_ext, kUnusedAux);
 
+  // The initial residual is needed for the same refinement decision as on CPU.
+  audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
+  result.energy = energy_vec[0];
+  const bool refined =
+      detail::refine_cabs_singles_if_needed(n_occ, n_ri, fock, eig_occ, eig_ext, result);
+
   if (compute_fock_vjp) {
+    if (refined) {
+      check_cuda(cudaMemcpyAsync(d_amplitudes.data(), result.amplitudes.data(),
+                                 occ_ext * sizeof(double), cudaMemcpyHostToDevice, stream),
+                 "cudaMemcpyAsync refined amplitudes H2D");
+    }
     aot::cabs_singles_fock_vjp_Inputs vjp_in{};
     vjp_in.amplitudes = d_amplitudes.data();
     vjp_in.bar_energy = d_bar_energy.data();
@@ -262,12 +274,11 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
     enqueue_download(result.bar_fock_sym, vjp_out.bar_fock_sym, stream);
     result.contraction_work +=
         aot::cabs_singles_fock_vjp_contraction_work(n_occ, n_ext, kUnusedAux);
+    audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
   }
 
-  audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
   device_drain.disarm();
   host_drain.disarm();
-  result.energy = energy_vec[0];
   return result;
 }
 

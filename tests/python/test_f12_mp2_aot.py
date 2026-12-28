@@ -976,6 +976,168 @@ extern "C" int eval_robust_df_vjp(
     assert errs[0] / max(errs[1], 1e-15) > 3.5
 
 
+@pytest.mark.parametrize("same_spin", [True, False], ids=["same-spin", "opposite-spin"])
+def test_uhf_ordinary_df_pair_aot_vjp(tmp_path: Path, same_spin: bool) -> None:
+    rng = np.random.default_rng(211)
+    oa, ob = (3, 3) if same_spin else (2, 3)
+    obs, ri, aux = 7, 11, 9
+    i, j = 0, ob - 1
+    fit = 0.2 * rng.standard_normal((aux, ri))
+    raw = 0.2 * rng.standard_normal((aux, ri))
+    fock_a = np.diag(np.linspace(-1.8, -0.9, oa).tolist() + [0.3] * (ri - oa))
+    fock_b = (
+        fock_a
+        if same_spin
+        else np.diag(np.linspace(-2.0, -0.7, ob).tolist() + [0.5] * (ri - ob))
+    )
+    feeds = {
+        "bar_ordinary_pair_energy": np.array([1.0]),
+        "select_i": np.eye(oa if same_spin else ri)[i],
+        "select_j": np.eye(ob if same_spin else ri)[j],
+    }
+    factors = 0.2 * rng.standard_normal((aux, ri))
+    metric = np.eye(aux) + 0.1 * rng.standard_normal((aux, aux))
+    common_extra = {
+        "bar_pair_energy": np.array([0.0]),
+        "metric_double_commutator": metric,
+    }
+    if same_spin:
+        spin = "same"
+        emitter = emit_same_spin_pair_aot_cpu
+        args = (oa, obs - oa, ri - obs, aux)
+        ordinary = {"fit_i": fit, "fock": fock_a, "raw_coulomb_j": raw}
+        extra = {
+            "exchange": fock_a,
+            "fit_j": factors,
+            "metric_f12": metric,
+            "metric_f12_over_coulomb": metric,
+            "metric_f12_squared": metric,
+            **{
+                f"raw_{operator}_{occ}": factors
+                for operator in (
+                    "double_commutator",
+                    "f12",
+                    "f12_over_coulomb",
+                    "f12_squared",
+                )
+                for occ in ("i", "j")
+            },
+        }
+    else:
+        spin = "opp"
+        emitter = emit_opposite_spin_pair_aot_cpu
+        args = (oa, ob, obs, ri, aux)
+        ordinary = {
+            "fit_i_alpha": fit,
+            "fock_alpha": fock_a,
+            "fock_beta": fock_b,
+            "raw_coulomb_j_beta": raw,
+        }
+        extra = {
+            "cross_overlap": np.eye(ri),
+            "exchange_alpha": fock_a,
+            "exchange_beta": fock_b,
+            "fit_j_beta": factors,
+            "metric_geminal": metric,
+            "metric_geminal_coulomb": metric,
+            "metric_squared_geminal": metric,
+            **{
+                f"raw_{operator}_{occ}": factors
+                for operator in (
+                    "double_commutator",
+                    "geminal",
+                    "geminal_coulomb",
+                    "squared_geminal",
+                )
+                for occ in ("i_alpha", "j_beta")
+            },
+        }
+
+    all_feeds = {**feeds, **ordinary, **common_extra, **extra}
+    arguments = ", ".join(map(str, args))
+    code = ['#include "pair.hpp"', "#include <algorithm>", "#include <vector>"]
+    code.append(f"using namespace generativeqc::f12::{spin}_spin_generated;")
+    for symbol, qualifier, inputs in (
+        ("full", "", all_feeds),
+        ("ordinary", "_ordinary", {**feeds, **ordinary}),
+    ):
+        function = f"mp2_f12_{spin}_spin{qualifier}_vjp"
+        code.extend(
+            [
+                f'extern "C" void {symbol}(const double* const* feed, double* const* bars) {{',
+                f"  {function}_Inputs inputs{{}};",
+                *(
+                    f"  inputs.{key} = feed[{index}];"
+                    for index, key in enumerate(all_feeds)
+                    if key in inputs
+                ),
+                f"  std::vector<double> arena({function}_arena_elements({arguments}));",
+                (
+                    f"  const auto out = run_{function}_cpu("
+                    f"{arguments}, inputs, arena.data(), arena.size());"
+                ),
+                *(
+                    f"  std::copy_n(out.bar_{key}, {array.size}, bars[{index}]);"
+                    for index, (key, array) in enumerate(ordinary.items())
+                ),
+                "}",
+            ]
+        )
+
+    (tmp_path / "pair.hpp").write_text(emitter(with_df=True))
+    source = tmp_path / "ordinary.cpp"
+    library = tmp_path / "ordinary.so"
+    source.write_text("\n".join(code) + "\n")
+    _compile(source, library)
+    lib = ctypes.CDLL(str(library))
+    pointer = ctypes.POINTER(ctypes.c_double)
+    in_ptrs = (pointer * len(all_feeds))(
+        *(a.ctypes.data_as(pointer) for a in all_feeds.values())
+    )
+
+    def evaluate(symbol: str) -> list[np.ndarray]:
+        bars = [np.zeros_like(a) for a in ordinary.values()]
+        out_ptrs = (pointer * len(bars))(*(bar.ctypes.data_as(pointer) for bar in bars))
+        evaluate_vjp = getattr(lib, symbol)
+        evaluate_vjp.argtypes = (ctypes.POINTER(pointer), ctypes.POINTER(pointer))
+        evaluate_vjp.restype = None
+        evaluate_vjp(in_ptrs, out_ptrs)
+        return bars
+
+    bars = evaluate("ordinary")
+    for bar, reference in zip(bars, evaluate("full"), strict=True):
+        np.testing.assert_allclose(bar, reference, rtol=1e-12, atol=2e-13)
+
+    directions = [0.2 * rng.standard_normal(a.shape) for a in ordinary.values()]
+
+    def independent_energy(step: float) -> float:
+        shifted = [
+            a + step * d for a, d in zip(ordinary.values(), directions, strict=True)
+        ]
+        if same_spin:
+            d_fit, d_fock_a, d_raw = shifted
+            d_fock_b = d_fock_a
+        else:
+            d_fit, d_fock_a, d_fock_b, d_raw = shifted
+        g = d_fit[:, oa:obs].T @ d_raw[:, ob:obs]
+        gap = (
+            np.diag(d_fock_a)[oa:obs, None]
+            + np.diag(d_fock_b)[None, ob:obs]
+            - d_fock_a[i, i]
+            - d_fock_b[j, j]
+        )
+        if same_spin:
+            return float(-0.5 * np.sum((g - g.T) ** 2 / gap))
+        return float(-np.sum(g**2 / gap))
+
+    h = 2e-5
+    directional_fd = (independent_energy(h) - independent_energy(-h)) / (2 * h)
+    directional_vjp = sum(
+        np.vdot(bar, d) for bar, d in zip(bars, directions, strict=True)
+    )
+    np.testing.assert_allclose(directional_vjp, directional_fd, rtol=3e-8, atol=3e-10)
+
+
 def test_same_spin_ordinary_force_and_opposite_spin_bounds_aot_cpu(
     tmp_path: Path,
 ) -> None:

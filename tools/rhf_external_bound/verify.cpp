@@ -45,8 +45,11 @@ int main() {
           z -= static_cast<long double>(w[i * m + j]) * w[a * m + t] +
                static_cast<long double>(w[i * m + t]) * w[j * m + a];
         }
-        worst_action = std::max(worst_action, std::abs(h[row * n + col] - y[row]));
-        worst_scalar = std::max(worst_scalar, double(std::abs(h[row * n + col] - z)));
+        const double act_diff = std::abs(h[row * n + col] - y[row]);
+        const double sca_diff = double(std::abs(h[row * n + col] - z));
+        require(std::isfinite(act_diff) && std::isfinite(sca_diff));
+        worst_action = std::max(worst_action, act_diff);
+        worst_scalar = std::max(worst_scalar, sca_diff);
       }
       ++cols;
     }

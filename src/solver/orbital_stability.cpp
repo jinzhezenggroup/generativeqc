@@ -15,6 +15,8 @@
 #include "solver/rhf_diis_rotation.hpp"
 #include "solver/rhf_external_bound.hpp"
 #ifndef __EMSCRIPTEN__
+#include <exception>
+#include <mutex>
 #include <thread>
 #endif
 #include <utility>
@@ -140,13 +142,33 @@ void whiten_ao_three_center(const integrals::DensityFittingMetricFactor& metric_
   const std::size_t n_threads =
       (req_t > 1 && naux >= 16 && nbf_sq >= 64) ? std::min<std::size_t>({naux, req_t, 16}) : 1;
   if (n_threads > 1) {
+    std::mutex err_mu;
+    std::exception_ptr first_err = nullptr;
     std::vector<std::thread> workers;
+    struct JoinOnExit {
+      std::vector<std::thread>& threads;
+      ~JoinOnExit() noexcept {
+        for (auto& th : threads) {
+          if (th.joinable()) th.join();
+        }
+      }
+    } join_guard{workers};
     workers.reserve(n_threads - 1);
     for (std::size_t t = 1; t < n_threads; ++t) {
-      workers.emplace_back([&, t] { run_stride(t, n_threads); });
+      workers.emplace_back([&, t] {
+        try {
+          run_stride(t, n_threads);
+        } catch (...) {
+          std::lock_guard<std::mutex> lk(err_mu);
+          if (!first_err) first_err = std::current_exception();
+        }
+      });
     }
     run_stride(0, n_threads);
-    for (auto& th : workers) th.join();
+    for (auto& th : workers) {
+      if (th.joinable()) th.join();
+    }
+    if (first_err) std::rethrow_exception(first_err);
     return;
   }
 #endif

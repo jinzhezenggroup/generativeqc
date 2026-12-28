@@ -265,6 +265,22 @@ void test_host_budget_tiling_and_capacity_error() {
                  "regular RHF tight-budget force");
   }
 
+  // A weak projected CABS mode requires two words. The budget admits one
+  // matrix and a panel, so the frame-dependent check must reject the force call.
+  auto stiff_cabs = fix.cabs;
+  stiff_cabs.shells.push_back({0, 0, {{0.376, 1.0}}});
+  auto stiff_opts = untiled_opts;
+  stiff_opts.host_memory_budget_bytes = 805000;
+  bool rejected_stiff = false;
+  try {
+    (void)generativeqc::f12::compute_molecular_df_mp2_f12_cpu(fix.obs, stiff_cabs, fix.aux,
+                                                              stiff_opts);
+  } catch (const generativeqc::f12::HostBudgetCapacityError& exc) {
+    rejected_stiff = exc.status() == GENERATIVEQC_STATUS_OUT_OF_MEMORY &&
+                     exc.required_bytes() > exc.allowed_bytes();
+  }
+  require(rejected_stiff, "tight stiff RHF budget must account for both AO response words");
+
   // 2b. Separate JK auxiliary: untiled vs tiled E+F parity.
   untiled_opts.df_jk_aux_system = &fix.jk_aux;
   tiled_opts.df_jk_aux_system = &fix.jk_aux;
@@ -305,6 +321,108 @@ void test_host_budget_tiling_and_capacity_error() {
 
   std::cout << "[PASS] #3531 host_budget_mib adaptive auxiliary tiling (" << tiled.aux_tile_count_jk
             << " tiles, exact E+F parity) & typed HostBudgetCapacityError\n";
+}
+
+// Test 2b: Open-shell UHF auxiliary-shell tiling (forward + reverse E+F) & honest MO budget
+// accounting.
+void test_uhf_auxiliary_shell_tiling_and_budget() {
+  auto fix = make_h2o_fixture();
+  auto make_open_shell = [](generativeqc::core::System s) {
+    s.charge = 1;
+    s.multiplicity = 2;
+    s.electron_count = 9;
+    return s;
+  };
+  const auto obs = make_open_shell(fix.obs);
+  const auto cabs = make_open_shell(fix.cabs);
+  const auto aux = make_open_shell(fix.aux);
+  const auto jk_aux = make_open_shell(fix.jk_aux);
+
+  // Compute exact whole-panel AO bytes & resident MO bytes to pick a narrow
+  // host_memory_budget_bytes that triggers multi-tile auxiliary shell streaming purely from
+  // host_memory_budget_bytes (without setting max_aux_tile_rows).
+  const std::size_t n_ri_ao =
+      generativeqc::molecule::ao_count(obs) + generativeqc::molecule::ao_count(cabs);
+  const std::size_t n_aux = generativeqc::molecule::ao_count(aux);
+  const std::size_t whole_panel_bytes = 2 * sizeof(double) * n_ri_ao * n_ri_ao * n_aux;
+  const std::size_t resident_mo_bytes = 9 * n_aux * 9 * n_ri_ao * sizeof(double);
+  const std::size_t wide_budget = (resident_mo_bytes + whole_panel_bytes) * 4;
+  // Choose allowed = resident_mo_bytes + ~35% of whole_panel_bytes (so 3-4 shell tiles).
+  const std::size_t narrow_allowed = resident_mo_bytes + (whole_panel_bytes / 3);
+  const std::size_t narrow_budget = (narrow_allowed * 5) / 4;
+
+  // 1. Shared JK/corr auxiliary: wide (untiled) vs narrow (multi-tile) E+F parity.
+  generativeqc::f12::MolecularDfMp2F12Options wide_opts{};
+  wide_opts.unrestricted = true;
+  wide_opts.compute_forces = true;
+  wide_opts.host_memory_budget_bytes = wide_budget;
+  const auto u_wide =
+      generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, wide_opts);
+  require(u_wide.aux_tile_count_jk == 1 && u_wide.aux_tile_count_corr == 1,
+          "UHF wide budget must execute untiled (1 tile)");
+  require(std::abs(u_wide.mp2_ordinary_energy) > 1.0e-3 &&
+              std::abs(u_wide.f12_correction_energy) > 1.0e-3,
+          "UHF H2O+ fixture must have non-zero correlation energy");
+
+  generativeqc::f12::MolecularDfMp2F12Options narrow_opts = wide_opts;
+  narrow_opts.host_memory_budget_bytes = narrow_budget;
+  const auto u_narrow =
+      generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, narrow_opts);
+  require(u_narrow.aux_tile_count_jk > 1 && u_narrow.aux_tile_count_corr > 1,
+          "UHF narrow host_memory_budget_bytes must trigger multi-tile streaming");
+  require_near(u_narrow.hf_energy, u_wide.hf_energy, 1.0e-12, "UHF tiled HF energy");
+  require_near(u_narrow.cabs_singles_energy, u_wide.cabs_singles_energy, 1.0e-12,
+               "UHF tiled CABS energy");
+  require_near(u_narrow.mp2_ordinary_energy, u_wide.mp2_ordinary_energy, 1.0e-12,
+               "UHF tiled MP2 energy");
+  require_near(u_narrow.f12_correction_energy, u_wide.f12_correction_energy, 1.0e-12,
+               "UHF tiled F12 energy");
+  require_near(u_narrow.total_energy, u_wide.total_energy, 1.0e-12, "UHF tiled total energy");
+  for (std::size_t c = 0; c < u_wide.total_forces.size(); ++c) {
+    require_near(u_narrow.total_forces[c], u_wide.total_forces[c], 1.0e-11,
+                 "UHF tiled total force coord " + std::to_string(c));
+    require_near(u_narrow.cabs_singles_forces[c], u_wide.cabs_singles_forces[c], 1.0e-11,
+                 "UHF tiled CABS force coord " + std::to_string(c));
+    require_near(u_narrow.mp2_ordinary_forces[c], u_wide.mp2_ordinary_forces[c], 1.0e-11,
+                 "UHF tiled MP2 force coord " + std::to_string(c));
+    require_near(u_narrow.f12_correction_forces[c], u_wide.f12_correction_forces[c], 1.0e-11,
+                 "UHF tiled F12 force coord " + std::to_string(c));
+  }
+
+  // 2. Separate JK auxiliary: wide vs narrow (multi-tile) E+F parity.
+  wide_opts.df_jk_aux_system = &jk_aux;
+  narrow_opts.df_jk_aux_system = &jk_aux;
+  narrow_opts.max_aux_tile_rows = 8;
+  const auto u_sep_wide =
+      generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, wide_opts);
+  const auto u_sep_narrow =
+      generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, narrow_opts);
+  require(u_sep_narrow.aux_tile_count_jk > 1 && u_sep_narrow.aux_tile_count_corr > 1,
+          "UHF separate-JK tiled run must split both JK and corr tiles");
+  require_near(u_sep_narrow.total_energy, u_sep_wide.total_energy, 1.0e-12,
+               "UHF separate-JK tiled total energy");
+  for (std::size_t c = 0; c < u_sep_wide.total_forces.size(); ++c) {
+    require_near(u_sep_narrow.total_forces[c], u_sep_wide.total_forces[c], 1.0e-11,
+                 "UHF separate-JK tiled force coord " + std::to_string(c));
+  }
+
+  // 3. Budget below resident MO + 1 auxiliary shell must throw typed HostBudgetCapacityError.
+  generativeqc::f12::MolecularDfMp2F12Options tiny_opts{};
+  tiny_opts.unrestricted = true;
+  tiny_opts.host_memory_budget_bytes = 1024;
+  bool threw = false;
+  try {
+    static_cast<void>(
+        generativeqc::f12::compute_molecular_df_mp2_f12_cpu(obs, cabs, aux, tiny_opts));
+  } catch (const generativeqc::f12::HostBudgetCapacityError& exc) {
+    threw = (exc.status() == GENERATIVEQC_STATUS_OUT_OF_MEMORY) &&
+            (exc.required_bytes() > exc.allowed_bytes());
+  }
+  require(threw, "UHF budget below resident MO + min tile must throw HostBudgetCapacityError");
+
+  std::cout << "[PASS] UHF auxiliary-shell tiling (jk_tiles=" << u_narrow.aux_tile_count_jk
+            << ", corr_tiles=" << u_narrow.aux_tile_count_corr
+            << ", exact E+F parity & honest MO budget accounting)\n";
 }
 
 // Test 3: Condition-gated Ozaki-4 full-rank CABS overlap cotangent (#3531).
@@ -1130,6 +1248,7 @@ int main() {
   try {
     test_ecp_strided_workers_and_determinism();
     test_host_budget_tiling_and_capacity_error();
+    test_uhf_auxiliary_shell_tiling_and_budget();
     test_ozaki_cabs_overlap_condition_gating();
     test_fock_coefficient_adjoint();
     test_compensated_charge_adjoint();

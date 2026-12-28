@@ -141,6 +141,7 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
   const auto session = f12::MolecularF12ForceSession::prepare(
       obs_system, cabs_system, df_aux_system, options.compute_forces, f12_opts,
       /*build_obs_corr_df=*/options.include_ccsd, /*retain_local_f12_domain_data=*/true,
+      /*cuda_device_id=*/use_cuda ? device_id : -1,
       /*retain_obs_three_center_corr=*/want_sparse_cc_obs_3c);
 #if GENERATIVEQC_HAS_CUDA
   f12::cuda_ops::MolF12CudaContext* cuda_ctx = use_cuda ? session.cuda_context() : nullptr;
@@ -243,32 +244,11 @@ SmoothPairLocalF12Result compute_smooth_pair_local_f12_impl(
 
   // 2. Extended DF Fock, exchange, and CABS singles on the shared RI frame.
   const auto t_cabs0 = Clock::now();
-  namespace cabs_aot = generativeqc::f12::cabs_generated;
-  std::vector<double> fock_ri;
-  std::vector<double> exchange_ri;
-#if GENERATIVEQC_HAS_CUDA
-  if (cuda_ctx != nullptr && !state.used_inverse_cholesky_whitening) {
-    f12::cuda_ops::extended_df_fock_cuda(cuda_ctx, n_occ_full, n_ext, n_aux_jk, state.fit_occ,
-                                         state.hcore_ri, state.raw_coulomb_all, fock_ri,
-                                         exchange_ri, mean_field_work);
-  } else
-#endif
-  {
-    std::vector<double> fock_arena(
-        cabs_aot::extended_df_fock_arena_elements(n_occ_full, n_ext, n_aux_jk), 0.0);
-    cabs_aot::extended_df_fock_Inputs fock_in{};
-    fock_in.fit = state.fit_occ.data();
-    fock_in.hcore = state.hcore_ri.data();
-    fock_in.raw_coulomb_all = state.raw_coulomb_all.data();
-    const auto fock_out =
-        cabs_aot::run_extended_df_fock_cpu(n_occ_full, n_ext, n_aux_jk, fock_in, fock_arena.data(),
-                                           fock_arena.size(), &detail::dispatch_smooth_gemm);
-    mean_field_work += cabs_aot::extended_df_fock_contraction_work(n_occ_full, n_ext, n_aux_jk);
-    fock_ri.assign(fock_out.fock, fock_out.fock + n_ri * n_ri);
-    exchange_ri.assign(fock_out.exchange, fock_out.exchange + n_ri * n_ri);
-  }
+  std::vector<double> fock_ri = state.fock_ri;
   f12::validate_and_symmetrize_extended_df_fock_cpu(
       fock_ri, n_ri, n_occ_full, state.orbital_energies_obs, state.jk_metric_condition_number);
+  const std::vector<double>& exchange_ri = state.exchange_ri;
+  (void)n_ext;
 
   f12::CabsSinglesResult cabs_res{};
   std::vector<double> cabs_singles_forces;

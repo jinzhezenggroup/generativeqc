@@ -14,6 +14,7 @@
 #include "posthf/f12_focal.hpp"
 #include "posthf/f12_molecular.hpp"
 #include "solver/orbital_stability.hpp"
+#include "solver/rhf_diis_rotation.hpp"
 #include "tensor/cpu_linalg.hpp"
 
 namespace {
@@ -663,7 +664,7 @@ void test_zero_reference_sanity_gates() {
   clean.d1_diagnostic = 0.02;
   clean.max_abs_t2 = 0.05;
   clean.spin_contamination = 0.0;
-  clean.external_stable = true;
+  clean.external_stability_status = generativeqc::scf::OrbitalStabilityStatus::CertifiedStable;
 
   const auto rep_clean = evaluate_f12_focal_sanity_gates(clean);
   require(rep_clean.passed && !rep_clean.quarantined && rep_clean.warnings.empty() &&
@@ -731,11 +732,70 @@ void test_zero_reference_sanity_gates() {
     mr.d1_diagnostic = 0.08;
     mr.max_abs_t2 = 0.18;
     mr.spin_contamination = 0.22;
-    mr.external_stable = false;
+    mr.external_stability_status = generativeqc::scf::OrbitalStabilityStatus::Unstable;
     mr.external_lowest_eigenvalue = -0.12;
     const auto r = evaluate_f12_focal_sanity_gates(mr);
     require(r.passed && !r.quarantined && r.gate_d_warnings.size() == 4,
             "Gate D must emit 4 soft warnings without hard quarantine");
+  }
+  // Gate D external stability 4-state propagation (CertifiedStable / Unstable /
+  // InconclusiveSubspaceLimit / unchecked).
+  {
+    auto find_ext_check = [](const generativeqc::f12::F12FocalSanityGateReport& r) {
+      for (const auto& c : r.check_statuses) {
+        if (c.check_name == "gate_d_external_stability") return c;
+      }
+      throw std::runtime_error("missing gate_d_external_stability check status");
+    };
+
+    // 1. CertifiedStable -> external_stable, zero warnings.
+    {
+      auto st = clean;
+      st.external_stability_status = generativeqc::scf::OrbitalStabilityStatus::CertifiedStable;
+      st.external_lowest_eigenvalue = 0.25;
+      const auto r = evaluate_f12_focal_sanity_gates(st);
+      const auto c = find_ext_check(r);
+      require(r.passed && !r.quarantined && r.gate_d_warnings.empty() && c.executed &&
+                  c.detail == "external_stable",
+              "CertifiedStable must record external_stable with zero warnings");
+    }
+    // 2. Unstable -> unstable warning, never external_stable.
+    {
+      auto st = clean;
+      st.external_stability_status = generativeqc::scf::OrbitalStabilityStatus::Unstable;
+      st.external_lowest_eigenvalue = -0.05;
+      const auto r = evaluate_f12_focal_sanity_gates(st);
+      const auto c = find_ext_check(r);
+      require(r.passed && !r.quarantined && r.gate_d_warnings.size() == 1 && c.executed &&
+                  c.detail.find("gate_d_rhf_to_uhf_external_unstable") != std::string::npos &&
+                  c.detail != "external_stable",
+              "Unstable must record unstable warning and never external_stable");
+    }
+    // 3. InconclusiveSubspaceLimit -> inconclusive warning, NEVER external_stable.
+    {
+      auto st = clean;
+      st.external_stability_status =
+          generativeqc::scf::OrbitalStabilityStatus::InconclusiveSubspaceLimit;
+      st.external_lowest_eigenvalue = 0.14;
+      const auto r = evaluate_f12_focal_sanity_gates(st);
+      const auto c = find_ext_check(r);
+      require(r.passed && !r.quarantined && r.gate_d_warnings.size() == 1 && c.executed &&
+                  c.detail.find("gate_d_rhf_to_uhf_external_inconclusive_subspace_limit") !=
+                      std::string::npos &&
+                  c.detail != "external_stable",
+              "InconclusiveSubspaceLimit must emit inconclusive warning and never external_stable");
+    }
+    // 4. Unchecked (std::nullopt) -> skipped, zero warnings.
+    {
+      auto st = clean;
+      st.external_stability_status = std::nullopt;
+      st.external_lowest_eigenvalue = std::nullopt;
+      const auto r = evaluate_f12_focal_sanity_gates(st);
+      const auto c = find_ext_check(r);
+      require(r.passed && !r.quarantined && r.gate_d_warnings.empty() && !c.executed &&
+                  c.detail == "skipped" && c.missing_inputs == "external_stability_status",
+              "Unchecked external stability must record skipped with zero warnings");
+    }
   }
   std::cout << "[PASS] #3528 size-intensive zero-reference Gates A/B/C/D & hf_unbound_anion\n";
 }
@@ -781,6 +841,244 @@ void test_extended_fock_scale_aware_validation() {
       << "[PASS] #3528 scale-aware extended DF Fock validation positive & negative controls\n";
 }
 
+// Test 7: Zero-overhead DD106 polish fallback, tightened four-gate physical floor certification
+// (covering both high-cond_S > 1e7 and moderate-cond_S high-||F||_inf systems), and scientific
+// failure diagnostics.
+void test_rhf_rotation_guard() {
+  using generativeqc::scf::detail::same_rhf_density;
+  const std::vector<double> original{1, 0, 0, 0, 1, 0, 0, 0, 0};
+  const double a = std::sqrt(0.5);
+  std::vector<double> rotated{2 * a * a, 0, 0, 0, 2 * a * a, 0, 0, 0, 0};
+  require(same_rhf_density(original, rotated, 3, 2), "roundoff from an occupied rotation");
+  rotated[4] = 0;
+  rotated[8] = 1;
+  require(!same_rhf_density(original, rotated, 3, 2), "occupied / virtual exchange");
+  rotated = original;
+  rotated[1] = rotated[3] = 1e-10;
+  require(!same_rhf_density(original, rotated, 3, 2), "off-diagonal density mismatch");
+  for (const auto bad :
+       {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+    rotated = original;
+    rotated[1] = bad;
+    require(
+        !same_rhf_density(original, rotated, 3, 2) && !same_rhf_density(rotated, original, 3, 2),
+        "nonfinite projected density");
+  }
+  require(!same_rhf_density(original, rotated, 0, 0), "empty occupied subspace");
+  std::cout << "[PASS] RHF DIIS occupied rotation and density rejection guards\n";
+}
+
+void test_high_cond_s_df_scf_convergence_and_sci_error() {
+  using namespace generativeqc::core;
+  using namespace generativeqc::scf;
+
+  const auto base = make_h2o_fixture(true);
+
+  // 1) Well-conditioned RHF/UHF passes strictly below tol on the zero-overhead FP64 main path.
+  DfRhfStabilitySolveOptions rhf_opts{};
+  rhf_opts.scf_energy_tolerance = 1.0e-12;
+  rhf_opts.scf_orthonormal_commutator_tolerance = 1.0e-12;
+  rhf_opts.check_internal_stability = false;
+  rhf_opts.check_external_stability = false;
+  const auto well_rhf = run_df_rhf_with_stability_cpu(base.obs, base.aux, rhf_opts);
+  require(std::isfinite(well_rhf.total_energy) && well_rhf.max_orthonormal_commutator < 1.0e-12 &&
+              well_rhf.scf_iterations <= 40,
+          "well-conditioned DF-RHF must converge strictly below tol=1e-12 on FP64 main path");
+
+  // 2a) High-cond_S (~5.06e7) diffuse OBS shells (mimicking C4N2 / C5HN / HN5 f12_T/Q).
+  std::vector<Shell> ill_obs_shells{
+      {0, 0, {{130.70932, 0.15432897}, {23.808861, 0.53532814}, {6.4436083, 0.44463454}}},
+      {0, 0, {{5.0331513, -0.09996723}, {1.1695961, 0.39951283}}},
+      {0, 0, {{0.380389, 1.0}}},
+      {0, 1, {{5.0331513, 0.15591627}, {1.1695961, 0.60768372}}},
+      {0, 1, {{0.380389, 1.0}}},
+      {0, 0, {{0.14, 1.0}}},
+      {0, 1, {{0.15, 1.0}}},
+      {0, 2, {{1.185, 1.0}}},
+      {1, 0, {{13.01, 0.019685}, {1.962, 0.137977}, {0.4446, 0.478148}}},
+      {1, 0, {{0.1220, 1.0}}},
+      {1, 1, {{0.727, 1.0}}},
+      {2, 0, {{13.01, 0.019685}, {1.962, 0.137977}, {0.4446, 0.478148}}},
+      {2, 0, {{0.1220, 1.0}}},
+      {2, 1, {{0.727, 1.0}}},
+      {0, 0, {{0.060, 1.0}}},
+      {0, 0, {{0.0602, 1.0}}},
+      {1, 0, {{0.061, 1.0}}},
+      {2, 0, {{0.061, 1.0}}},
+  };
+  auto ill_obs = make_normalized_system(base.obs.atoms, ill_obs_shells, 0, 1, kSphericalBasis);
+  auto ill_obs_uhf = make_normalized_system(base.obs.atoms, ill_obs_shells, 1, 2, kSphericalBasis);
+
+  const auto rhf_res = run_df_rhf_with_stability_cpu(ill_obs, base.aux, rhf_opts);
+  const auto s_eig = generativeqc::tensor::cpu_symmetric_eigen(
+      rhf_res.overlap, rhf_res.nbf, generativeqc::tensor::CpuLinalgPlan{});
+  const double cond_s = s_eig.values.back() / std::max(s_eig.values.front(), 1.0e-300);
+  require(cond_s > 1.0e7 && cond_s < 1.0e10,
+          "expected test overlap cond_S in (1e7, 1e10), got " + std::to_string(cond_s));
+  require(std::isfinite(rhf_res.total_energy) && rhf_res.max_orthonormal_commutator < 1.0e-12,
+          "high-cond_S DF-RHF must polish cleanly below tol=1e-12 via DD106 fallback");
+
+  DfUhfStabilitySolveOptions uhf_opts{};
+  uhf_opts.scf_energy_tolerance = 1.0e-12;
+  uhf_opts.scf_orthonormal_commutator_tolerance = 1.0e-12;
+  uhf_opts.check_internal_stability = false;
+  const auto uhf_res = run_df_uhf_with_stability_cpu(ill_obs_uhf, base.aux, uhf_opts);
+  require(std::isfinite(uhf_res.total_energy) && uhf_res.max_orthonormal_commutator < 1.0e-12,
+          "high-cond_S DF-UHF must polish cleanly below tol=1e-12 via DD106 fallback");
+
+  // Independent PySCF 2.14 DF references with the shells above in Bohr, conv_tol=1e-12
+  // and overlap_zero_eigenvalue_threshold=1e-10 (all 32 orbitals retained). Check the
+  // energy of the recovered determinant as well as its reported residual.
+  require(rhf_res.n_mo == 32 && uhf_res.n_mo == 32, "high-cond_S recovery lost an orbital");
+  require_near(rhf_res.total_energy, -75.17112726351706, 1.0e-9, "high-cond_S RHF H2O energy");
+  require_near(uhf_res.total_energy, -74.7713354776301, 1.0e-9, "high-cond_S UHF H2O+ energy");
+
+  // 2b) Extreme-cond_S (~2.2e9, mimicking 36901 HN5 cond_S=1.856e9):
+  std::vector<Shell> ext_cond_shells = ill_obs_shells;
+  ext_cond_shells[ext_cond_shells.size() - 3] = {0, 0, {{0.06003, 1.0}}};
+  auto ext_obs = make_normalized_system(base.obs.atoms, ext_cond_shells, 0, 1, kSphericalBasis);
+  const auto ext_res = run_df_rhf_with_stability_cpu(ext_obs, base.aux, rhf_opts);
+  const auto ext_s_eig = generativeqc::tensor::cpu_symmetric_eigen(
+      ext_res.overlap, ext_res.nbf, generativeqc::tensor::CpuLinalgPlan{});
+  const double ext_cond_s = ext_s_eig.values.back() / std::max(ext_s_eig.values.front(), 1.0e-300);
+  require(ext_cond_s > 1.0e9 && ext_cond_s < 1.0e10,
+          "expected extreme-cond_S in (1e9, 1e10), got " + std::to_string(ext_cond_s));
+  require(std::isfinite(ext_res.total_energy) && ext_res.max_orthonormal_commutator <= 5.0e-11,
+          "extreme-cond_S (~2e9) DF-RHF must converge cleanly via DD106 fallback");
+
+  // 2c) Moderate-cond_S (1e5 < cond_S < 1e7) + steep core / high ||F||_inf (mimicking idx=32385
+  // H9PSi3 nbf=774, cond_S=2.56e6) where physical floor exceeds tol despite cond_S < 1e7.
+  std::vector<Shell> mod_cond_shells = ill_obs_shells;
+  mod_cond_shells[mod_cond_shells.size() - 3] = {0, 0, {{0.0615, 1.0}}};
+  mod_cond_shells.push_back({0, 0, {{2500.0, 1.0}}});
+  auto mod_obs = make_normalized_system(base.obs.atoms, mod_cond_shells, 0, 1, kSphericalBasis);
+  const auto mod_res = run_df_rhf_with_stability_cpu(mod_obs, base.aux, rhf_opts);
+  const auto mod_s_eig = generativeqc::tensor::cpu_symmetric_eigen(
+      mod_res.overlap, mod_res.nbf, generativeqc::tensor::CpuLinalgPlan{});
+  const double mod_cond_s = mod_s_eig.values.back() / std::max(mod_s_eig.values.front(), 1.0e-300);
+  require(mod_cond_s > 1.0e5 && mod_cond_s < 1.0e7,
+          "expected moderate-cond_S in (1e5, 1e7), got " + std::to_string(mod_cond_s));
+  require(std::isfinite(mod_res.total_energy) && mod_res.max_orthonormal_commutator <= 5.0e-11,
+          "moderate-cond_S high-||F||_inf DF-RHF must converge cleanly via DD106 fallback");
+
+  // 3) Negative controls: verify strict fail-closed on unconverged well-conditioned bases
+  //    (both max_iters=1/impossible tol and genuinely unconverged phys_floor < 0.25*tol),
+  //    with full %.3e diagnostics.
+  DfRhfStabilitySolveOptions rhf_fail_opts{};
+  rhf_fail_opts.scf_max_iterations = 1;
+  rhf_fail_opts.scf_orthonormal_commutator_tolerance = 1.0e-30;
+  rhf_fail_opts.check_internal_stability = false;
+  rhf_fail_opts.check_external_stability = false;
+  bool caught_rhf = false;
+  try {
+    (void)run_df_rhf_with_stability_cpu(base.obs, base.aux, rhf_fail_opts);
+  } catch (const std::runtime_error& err) {
+    const std::string msg = err.what();
+    require(msg.find("tol=1.000e-30") != std::string::npos,
+            "DF-RHF error must use scientific notation for tol: " + msg);
+    require(msg.find("mo_ov_rms=") != std::string::npos &&
+                msg.find("mo_ov_max=") != std::string::npos &&
+                msg.find("phys_floor=") != std::string::npos,
+            "DF-RHF error must include mo_ov_rms, mo_ov_max, and phys_floor: " + msg);
+    require(msg.find("0.000000") == std::string::npos,
+            "DF-RHF error must not print fixed-point 0.000000: " + msg);
+    caught_rhf = true;
+  }
+  require(caught_rhf, "well-conditioned DF-RHF with impossible tol must fail closed");
+
+  // Negative control 2: genuinely unconverged well-conditioned basis (stretched H2O, cond_S ~ 15,
+  // phys_floor < 0.25*tol, max_iters=2 so polish path executes) must fail closed, never floor-pass.
+  {
+    auto stretched_atoms = base.obs.atoms;
+    for (std::size_t a = 1; a < stretched_atoms.size(); ++a) {
+      for (int c = 0; c < 3; ++c) stretched_atoms[a].position[c] *= 2.5;
+    }
+    auto stretched_obs =
+        make_normalized_system(stretched_atoms, base.obs.shells, 0, 1, kSphericalBasis);
+    auto stretched_aux =
+        make_normalized_system(stretched_atoms, base.aux.shells, 0, 1, kSphericalBasis);
+    DfRhfStabilitySolveOptions rhf_well_unconv{};
+    rhf_well_unconv.scf_max_iterations = 2;
+    rhf_well_unconv.scf_orthonormal_commutator_tolerance = 1.0e-12;
+    rhf_well_unconv.check_internal_stability = false;
+    rhf_well_unconv.check_external_stability = false;
+    bool caught_well_unconv = false;
+    try {
+      (void)run_df_rhf_with_stability_cpu(stretched_obs, stretched_aux, rhf_well_unconv);
+    } catch (const std::runtime_error& err) {
+      const std::string msg = err.what();
+      require(msg.find("phys_floor=") != std::string::npos &&
+                  msg.find("mo_ov_rms=") != std::string::npos &&
+                  msg.find("mo_ov_max=") != std::string::npos,
+              "unconverged well-conditioned error must include diagnostics: " + msg);
+      caught_well_unconv = true;
+    }
+    require(caught_well_unconv, "unconverged well-conditioned DF-RHF must never pass floor gate");
+
+    // A large estimated floor alone cannot certify an unconverged restored iterate.
+    // Keep the normalized shells unchanged and stretch only the nuclear positions.
+    auto stretched_ill = ill_obs;
+    auto stretched_ill_uhf = ill_obs_uhf;
+    auto stretched_ill_aux = base.aux;
+    stretched_ill.atoms = stretched_ill_uhf.atoms = stretched_ill_aux.atoms = stretched_atoms;
+    auto require_rejection = [](const auto& solve, const std::string& method) {
+      try {
+        solve();
+      } catch (const std::runtime_error& err) {
+        const std::string msg = err.what();
+        require(msg.find(method + " failed to satisfy orthonormal commutator") != std::string::npos,
+                "unexpected high-cond_S failure: " + msg);
+        return;
+      }
+      require(false, method + " accepted an unconverged high-cond_S iterate");
+    };
+    require_rejection(
+        [&] {
+          (void)run_df_rhf_with_stability_cpu(stretched_ill, stretched_ill_aux, rhf_well_unconv);
+        },
+        "DF-RHF");
+    auto uhf_unconv = uhf_opts;
+    uhf_unconv.scf_max_iterations = 2;
+    require_rejection(
+        [&] {
+          (void)run_df_uhf_with_stability_cpu(stretched_ill_uhf, stretched_ill_aux, uhf_unconv);
+        },
+        "DF-UHF");
+  }
+
+  DfUhfStabilitySolveOptions uhf_fail_opts{};
+  uhf_fail_opts.scf_max_iterations = 1;
+  uhf_fail_opts.scf_orthonormal_commutator_tolerance = 1.0e-30;
+  uhf_fail_opts.check_internal_stability = false;
+  auto well_obs_uhf = base.obs;
+  well_obs_uhf.charge = 1;
+  well_obs_uhf.multiplicity = 2;
+  well_obs_uhf.electron_count = 9;
+  bool caught_uhf = false;
+  try {
+    (void)run_df_uhf_with_stability_cpu(well_obs_uhf, base.aux, uhf_fail_opts);
+  } catch (const std::runtime_error& err) {
+    const std::string msg = err.what();
+    require(msg.find("tol=1.000e-30") != std::string::npos,
+            "DF-UHF error must use scientific notation for tol: " + msg);
+    require(msg.find("mo_ov_rms=") != std::string::npos &&
+                msg.find("mo_ov_max=") != std::string::npos &&
+                msg.find("phys_floor=") != std::string::npos,
+            "DF-UHF error must include mo_ov_rms, mo_ov_max, and phys_floor: " + msg);
+    require(msg.find("0.000000") == std::string::npos,
+            "DF-UHF error must not print fixed-point 0.000000: " + msg);
+    caught_uhf = true;
+  }
+  require(caught_uhf, "well-conditioned DF-UHF with impossible tol must fail closed");
+
+  std::cout << "[PASS] #3528 zero-overhead DD106 polish fallback & 4-gate floor"
+            << " (well_comm=" << well_rhf.max_orthonormal_commutator << ", high_cond_S=" << cond_s
+            << ", rhf_comm=" << rhf_res.max_orthonormal_commutator
+            << ", uhf_comm=" << uhf_res.max_orthonormal_commutator << ", ext_cond_S=" << ext_cond_s
+            << ", ext_comm=" << ext_res.max_orthonormal_commutator << ", mod_cond_S=" << mod_cond_s
+            << ", mod_comm=" << mod_res.max_orthonormal_commutator << ")\n";
+}
+
 }  // namespace
 
 int main() {
@@ -791,6 +1089,8 @@ int main() {
     test_cross_basis_warm_start_and_focal_diagnostics();
     test_zero_reference_sanity_gates();
     test_extended_fock_scale_aware_validation();
+    test_rhf_rotation_guard();
+    test_high_cond_s_df_scf_convergence_and_sci_error();
     std::cout << "All #3528 F12 RHF stability, Davidson, warm-start, and gate tests passed!\n";
     return 0;
   } catch (const std::exception& exc) {

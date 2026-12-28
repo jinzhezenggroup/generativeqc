@@ -1,17 +1,21 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "posthf/f12_runtime.hpp"
+#include "tensor/cpu_gemm_compensated.hpp"
 
 #if GENERATIVEQC_HAS_CUDA
 #include <cublas_v2.h>
 #include <cuda_runtime_api.h>
+
 #endif
 
 namespace {
@@ -131,6 +135,30 @@ void test_cabs_singles_cpu(const std::vector<double>& fock, std::size_t n_occ, s
   require_throws_invalid_argument(
       [&]() { (void)generativeqc::f12::solve_cabs_singles_cpu(n_occ, n_ri, bad_fock, false); },
       "NaN fock");
+}
+
+// The compensated residual alternates at its rounding floor for these two
+// scalar Sylvester solves. One triggers refinement solely by the residual
+// threshold, the other also exceeds the extended Fock eigenvalue threshold.
+constexpr std::array<std::array<double, 4>, 2> kStiffSinglesFocks{{
+    {394.09823, 1.681, 1.681, 394.1},
+    {10281.59696, 1.6, 1.6, 10281.6},
+}};
+
+void check_refined_cabs_singles(const std::array<double, 4>& fock,
+                                const generativeqc::f12::CabsSinglesResult& result) {
+  using generativeqc::tensor::cpu_gemm_compensated;
+  const double t = result.amplitudes.at(0);
+  double r = fock[1];
+  cpu_gemm_compensated(false, false, 1, 1, 1, 1.0, &t, 1, &fock[3], 1, 1.0, &r, 1);
+  cpu_gemm_compensated(false, false, 1, 1, 1, -1.0, &fock[0], 1, &t, 1, 1.0, &r, 1);
+  require(finite_abs_diff(r, result.residual.at(0), "refined singles residual") < 1.0e-14,
+          "CABS singles residual must correspond to the final amplitude");
+
+  const double energy = 2.0 * t * (fock[1] + r);
+  const double energy_tol = 8.0 * std::numeric_limits<double>::epsilon() * std::abs(energy);
+  require(finite_abs_diff(energy, result.energy, "refined singles energy") < energy_tol,
+          "CABS singles stationary energy must use the final residual");
 }
 
 std::vector<double> make_spd_metric(std::size_t n) {
@@ -309,13 +337,12 @@ void test_tplus_cpu() {
 }
 
 void test_focal_combine_cpu(const std::vector<double>& weights, const std::vector<double>& energies,
-                            const std::vector<double>& forces, std::size_t n_coords) {
+                            const std::vector<double>& forces, std::size_t n_coords,
+                            double ref_energy) {
   const auto res =
       generativeqc::f12::combine_focal_components_cpu(weights, energies, forces, n_coords);
-  double ref_energy = 0.0;
   std::vector<double> ref_force(n_coords, 0.0);
   for (std::size_t m = 0; m < weights.size(); ++m) {
-    ref_energy += weights[m] * energies[m];
     for (std::size_t k = 0; k < n_coords; ++k) {
       ref_force[k] += weights[m] * forces[m * n_coords + k];
     }
@@ -332,6 +359,10 @@ int main() {
     constexpr std::size_t kRi = 12;
     const auto fock = make_test_fock(kOcc, kRi);
     test_cabs_singles_cpu(fock, kOcc, kRi);
+    for (const auto& stiff_fock : kStiffSinglesFocks) {
+      check_refined_cabs_singles(stiff_fock,
+                                 generativeqc::f12::solve_cabs_singles_cpu(1, 2, stiff_fock, true));
+    }
 
     constexpr std::size_t kAux = 9;
     constexpr std::size_t kPairs = 15;
@@ -359,7 +390,10 @@ int main() {
     const std::vector<double> energies{-76.342, -76.289, -76.351, -76.294};
     constexpr std::size_t kCoords = 9;
     const auto forces = deterministic_vector(weights.size() * kCoords, 0.2, 53);
-    test_focal_combine_cpu(weights, energies, forces, kCoords);
+    // Correctly rounded exact dot of the binary64 inputs above. A naive
+    // left-to-right sum is one ULP away, larger than the 1e-14 gate.
+    test_focal_combine_cpu(weights, energies, forces, kCoords, -152.68875);
+    test_focal_combine_cpu({1.0, 1.0, -1.0}, {0x1p54, 1.0, 0x1p54}, {0., 0., 0.}, 1, 1.0);
 
     std::cout << "[PASS] CPU F12 native runtime (CABS singles + VJP, Dunlap DF, CCSD-F12 V tile "
                  "+ VJP, (T+), focal combine)\n";
@@ -378,6 +412,13 @@ int main() {
 
       double worst_parity = 0.0;
       try {
+        for (const auto& stiff_fock : kStiffSinglesFocks) {
+          for (bool compute_vjp : {false, true}) {
+            check_refined_cabs_singles(
+                stiff_fock, generativeqc::f12::solve_cabs_singles_cuda(1, 2, stiff_fock, handle,
+                                                                       stream, compute_vjp));
+          }
+        }
         const auto cpu_cabs = generativeqc::f12::solve_cabs_singles_cpu(kOcc, kRi, fock, true);
         const auto gpu_cabs =
             generativeqc::f12::solve_cabs_singles_cuda(kOcc, kRi, fock, handle, stream, true);

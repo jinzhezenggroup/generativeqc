@@ -8,11 +8,14 @@
 #include <string>
 #include <vector>
 
+#include "core/finite_reductions.hpp"
 #include "f12/generated_f12_cabs_singles_cpu.hpp"
 #include "f12/generated_f12_ccsd_v_tile_cpu.hpp"
 #include "f12/generated_f12_coulomb_fit_cpu.hpp"
 #include "f12/generated_f12_focal_combine_cpu.hpp"
 #include "f12/generated_f12_tplus_cpu.hpp"
+#include "posthf/f12_cabs_singles_refine.hpp"
+#include "tensor/cpu_gemm_compensated.hpp"
 
 namespace generativeqc::f12 {
 namespace {
@@ -111,6 +114,87 @@ std::vector<double> extract_symmetric_block(std::span<const double> matrix, std:
 
 }  // namespace
 
+bool detail::refine_cabs_singles_if_needed(std::size_t n_occ, std::size_t n_ri,
+                                           std::span<const double> fock,
+                                           const tensor::CpuSymmetricEigenResult& eig_occ,
+                                           const tensor::CpuSymmetricEigenResult& eig_ext,
+                                           CabsSinglesResult& result) {
+  double max_fee = 0.0;
+  if (!core::finite_max_abs(eig_ext.values, max_fee)) {
+    throw std::runtime_error("cabs_singles_refine encountered non-finite external eigenvalue");
+  }
+  double max_res = 0.0;
+  if (!core::finite_max_abs(result.residual, max_res)) {
+    throw std::runtime_error("cabs_singles_refine encountered non-finite initial residual");
+  }
+  if (max_res <= 1.0e-12 && max_fee <= 1.0e3) return false;
+
+  const std::size_t n_ext = n_ri - n_occ;
+  const std::size_t occ_ext = n_occ * n_ext;
+  std::vector<double> f_oo_blk(n_occ * n_occ, 0.0);
+  std::vector<double> f_ee_blk(n_ext * n_ext, 0.0);
+  std::vector<double> f_oe_blk(occ_ext, 0.0);
+  for (std::size_t i = 0; i < n_occ; ++i) {
+    for (std::size_t j = 0; j < n_occ; ++j) f_oo_blk[i * n_occ + j] = fock[i * n_ri + j];
+    for (std::size_t a = 0; a < n_ext; ++a) f_oe_blk[i * n_ext + a] = fock[i * n_ri + n_occ + a];
+  }
+  for (std::size_t a = 0; a < n_ext; ++a) {
+    for (std::size_t b = 0; b < n_ext; ++b) {
+      f_ee_blk[a * n_ext + b] = fock[(n_occ + a) * n_ri + (n_occ + b)];
+    }
+  }
+  std::vector<double> tmp_oe(occ_ext, 0.0);
+  std::vector<double> r_tilde(occ_ext, 0.0);
+  std::vector<double> dt_mat(occ_ext, 0.0);
+  constexpr int kMaxUpdates = 4;
+  // The last pass evaluates the residual of the returned amplitudes.
+  for (int iter = 0; iter <= kMaxUpdates; ++iter) {
+    result.residual = f_oe_blk;
+    tensor::cpu_gemm_compensated(false, false, n_occ, n_ext, n_ext, 1.0, result.amplitudes.data(),
+                                 n_ext, f_ee_blk.data(), n_ext, 1.0, result.residual.data(), n_ext);
+    tensor::cpu_gemm_compensated(false, false, n_occ, n_ext, n_occ, -1.0, f_oo_blk.data(), n_occ,
+                                 result.amplitudes.data(), n_ext, 1.0, result.residual.data(),
+                                 n_ext);
+    double rmax = 0.0;
+    if (!core::finite_max_abs(result.residual, rmax)) {
+      throw std::runtime_error("cabs_singles_refine.residual contains non-finite value");
+    }
+    if (iter == kMaxUpdates || rmax <= 1.0e-13) break;
+    tensor::cpu_gemm_compensated(false, false, n_occ, n_ext, n_ext, 1.0, result.residual.data(),
+                                 n_ext, eig_ext.vectors.data(), n_ext, 0.0, tmp_oe.data(), n_ext);
+    tensor::cpu_gemm_compensated(true, false, n_occ, n_ext, n_occ, 1.0, eig_occ.vectors.data(),
+                                 n_occ, tmp_oe.data(), n_ext, 0.0, r_tilde.data(), n_ext);
+    for (std::size_t ic = 0; ic < n_occ; ++ic) {
+      for (std::size_t ac = 0; ac < n_ext; ++ac) {
+        const double denom = eig_occ.values[ic] - eig_ext.values[ac];
+        r_tilde[ic * n_ext + ac] =
+            (std::abs(denom) > 1.0e-14) ? (r_tilde[ic * n_ext + ac] / denom) : 0.0;
+      }
+    }
+    tensor::cpu_gemm_compensated(false, true, n_occ, n_ext, n_ext, 1.0, r_tilde.data(), n_ext,
+                                 eig_ext.vectors.data(), n_ext, 0.0, tmp_oe.data(), n_ext);
+    tensor::cpu_gemm_compensated(false, false, n_occ, n_ext, n_occ, 1.0, eig_occ.vectors.data(),
+                                 n_occ, tmp_oe.data(), n_ext, 0.0, dt_mat.data(), n_ext);
+    for (std::size_t k = 0; k < occ_ext; ++k) result.amplitudes[k] += dt_mat[k];
+  }
+  // Recompute the variational energy E = 2 * <T, F_oe + R> for the returned amplitudes.
+  double e_hi = 0.0, e_lo = 0.0;
+  for (std::size_t k = 0; k < occ_ext; ++k) {
+    const double rhs = f_oe_blk[k] + result.residual[k];
+    const double p1 = result.amplitudes[k] * rhs;
+    const double pe = std::fma(result.amplitudes[k], rhs, -p1);
+    const double s = e_hi + p1;
+    const double v = s - e_hi;
+    const double se = (e_hi - (s - v)) + (p1 - v);
+    const double t = e_lo + pe + se;
+    e_hi = s + t;
+    e_lo = t - (e_hi - s);
+  }
+  result.energy = 2.0 * (e_hi + e_lo);
+  require_finite_outputs(&result.energy, 1, "cabs_singles_refine.energy");
+  return true;
+}
+
 CabsSinglesResult solve_cabs_singles_cpu(std::size_t n_occ, std::size_t n_ri,
                                          std::span<const double> fock, bool compute_fock_vjp,
                                          const tensor::CpuLinalgPlan& plan) {
@@ -165,6 +249,8 @@ CabsSinglesResult solve_cabs_singles_cpu(std::size_t n_occ, std::size_t n_ri,
   require_finite_outputs(eval_out.residual, occ_ext, "cabs_singles_eval.residual");
   result.residual.assign(eval_out.residual, eval_out.residual + occ_ext);
   result.contraction_work += aot::cabs_singles_eval_contraction_work(n_occ, n_ext, kUnusedAux);
+
+  (void)detail::refine_cabs_singles_if_needed(n_occ, n_ri, fock, eig_occ, eig_ext, result);
 
   if (compute_fock_vjp) {
     const double bar_energy = 1.0;
@@ -427,8 +513,16 @@ FocalCombineResult combine_focal_components_cpu(std::span<const double> weights,
   inputs.component_energies = component_energies.data();
   inputs.component_forces = component_forces.data();
   inputs.weights = weights.data();
+  // A signed extrapolation of absolute energies is a short dot product.
+  // Keep both product and sum errors until the final scalar writeback.
+  const auto combine = [](bool ta, bool tb, std::size_t m, std::size_t n, std::size_t k,
+                          double alpha, const double* a, std::size_t lda, const double* b,
+                          std::size_t ldb, double beta, double* c, std::size_t ldc) {
+    const auto gemm = (m == 1 && n == 1) ? &tensor::cpu_gemm_compensated : &dispatch_cpu_gemm;
+    gemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+  };
   const auto out = aot::run_f12_focal_combine_cpu(n_components, n_coords, inputs, arena.data(),
-                                                  arena.size(), &dispatch_cpu_gemm);
+                                                  arena.size(), combine);
   require_finite_outputs(out.total_energy, 1, "f12_focal_combine.total_energy");
   require_finite_outputs(out.total_force, n_coords, "f12_focal_combine.total_force");
 
