@@ -1750,9 +1750,9 @@ generativeqc_status generativeqc_batch_set_external_electrostatics_v1(
       }
     }
     if (descriptor->periodic_image_response_hartree != nullptr) {
-      ext.periodic_image_response.assign(descriptor->periodic_image_response_hartree,
-                                         descriptor->periodic_image_response_hartree +
-                                             natoms * natoms);
+      ext.periodic_image_response.assign(
+          descriptor->periodic_image_response_hartree,
+          descriptor->periodic_image_response_hartree + natoms * natoms);
       for (double v : ext.periodic_image_response) {
         if (!std::isfinite(v)) {
           batch->context->last_detail = "periodic image-response matrix contains nonfinite value";

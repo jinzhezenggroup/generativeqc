@@ -1543,7 +1543,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_set_external_electrostat
     generativeqc_batch* batch, uint32_t item_index,
     const generativeqc_external_electrostatics_descriptor_v1* descriptor);
 
-/** Read QM/MM point-charge forces and Mulliken charges for one item from the latest batch replay. */
+/** Read QM/MM point-charge forces and Mulliken charges for one item from the latest batch replay.
+ */
 /** @native-contract generativeqc_batch_get_qmmm_result_v1
  * @behavior Copy converged Mulliken atomic charges and (when forces were computed) external MM
  * point-charge forces for one input-indexed item from the latest completed batch execution.
@@ -1561,8 +1562,8 @@ GENERATIVEQC_API generativeqc_status generativeqc_batch_set_external_electrostat
  * @units point_forces_hartree_bohr are -dE/dR_mm in Hartree/Bohr; mulliken_charges are
  * elementary charges e.
  */
-GENERATIVEQC_API generativeqc_status generativeqc_batch_get_qmmm_result_v1(
-    const generativeqc_batch* batch, uint32_t item_index,
-    generativeqc_qmmm_result_descriptor_v1* result);
+GENERATIVEQC_API generativeqc_status
+generativeqc_batch_get_qmmm_result_v1(const generativeqc_batch* batch, uint32_t item_index,
+                                      generativeqc_qmmm_result_descriptor_v1* result);
 
 #endif

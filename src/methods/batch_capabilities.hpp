@@ -129,8 +129,8 @@ class BatchWarmStartControls {
 class BatchExternalElectrostaticsControls {
  public:
   virtual ~BatchExternalElectrostaticsControls() = default;
-  virtual void set_item_external_electrostatics(
-      std::size_t index, core::ExternalElectrostatics electrostatics) = 0;
+  virtual void set_item_external_electrostatics(std::size_t index,
+                                                core::ExternalElectrostatics electrostatics) = 0;
 };
 
 /** Methods without an SCF AO-density seed need not implement checkpointing. */

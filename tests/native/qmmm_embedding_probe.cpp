@@ -493,9 +493,15 @@ void test_gfn2_batch_qmmm(generativeqc_context* ctx, const std::string& label) {
       const double bs = 0.01 * static_cast<double>(b + 1 + step);
       it.b_shift = {-0.030 - bs, 0.018 + 0.5 * bs, -0.012 + 0.2 * bs};
       it.a_resp = {
-          -0.075 - 0.1 * bs, -0.070, -0.071,  //
-          -0.070, -0.074 - 0.1 * bs, -0.069,  //
-          -0.071, -0.069, -0.073 - 0.1 * bs,
+          -0.075 - 0.1 * bs,
+          -0.070,
+          -0.071,  //
+          -0.070,
+          -0.074 - 0.1 * bs,
+          -0.069,  //
+          -0.071,
+          -0.069,
+          -0.073 - 0.1 * bs,
       };
     }
     return items;
@@ -574,10 +580,10 @@ void test_gfn2_batch_qmmm(generativeqc_context* ctx, const std::string& label) {
       results[b].forces = fqm[b].data();
       results[b].force_count = static_cast<uint32_t>(fqm[b].size());
     }
-    require(generativeqc_batch_execute(batch, inputs.data(), static_cast<uint32_t>(B),
-                                       results.data(), static_cast<uint32_t>(B)) ==
-                GENERATIVEQC_STATUS_SUCCESS,
-            label + ": batch_execute failed");
+    require(
+        generativeqc_batch_execute(batch, inputs.data(), static_cast<uint32_t>(B), results.data(),
+                                   static_cast<uint32_t>(B)) == GENERATIVEQC_STATUS_SUCCESS,
+        label + ": batch_execute failed");
 
     double max_de = 0.0, max_df_qm = 0.0, max_df_mm = 0.0, max_dq = 0.0;
     for (std::size_t b = 0; b < B; ++b) {
@@ -589,9 +595,9 @@ void test_gfn2_batch_qmmm(generativeqc_context* ctx, const std::string& label) {
       require(generativeqc_batch_get_qmmm_result_v1(batch, static_cast<uint32_t>(b), &query) ==
                   GENERATIVEQC_STATUS_SUCCESS,
               label + ": batch_get_qmmm_result_v1 size query failed");
-      require(query.point_force_count == 3 * data[b].mm_q.size() &&
-                  query.mulliken_charge_count == 3,
-              label + ": unexpected batch QM/MM result counts");
+      require(
+          query.point_force_count == 3 * data[b].mm_q.size() && query.mulliken_charge_count == 3,
+          label + ": unexpected batch QM/MM result counts");
 
       std::vector<double> fmm(query.point_force_count, 0.0);
       std::vector<double> qmul(query.mulliken_charge_count, 0.0);

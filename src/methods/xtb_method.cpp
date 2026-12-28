@@ -324,8 +324,8 @@ class Gfn2PreparedBatch final : public PreparedBatch,
 
   void set_warm_start_updates(bool enabled) override { warm_updates_ = enabled; }
 
-  void set_item_external_electrostatics(
-      std::size_t index, core::ExternalElectrostatics electrostatics) override {
+  void set_item_external_electrostatics(std::size_t index,
+                                        core::ExternalElectrostatics electrostatics) override {
     if (index >= systems_.size()) {
       throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
                         "GFN2-xTB batch item index out of range");
@@ -366,9 +366,9 @@ class Gfn2PreparedBatch final : public PreparedBatch,
 
     for (std::size_t i = 0u; i < count; ++i) {
       auto& result = results[i];
-      const core::ExternalElectrostatics* ext =
-          systems_[i].external_electrostatics.active() ? &systems_[i].external_electrostatics
-                                                       : nullptr;
+      const core::ExternalElectrostatics* ext = systems_[i].external_electrostatics.active()
+                                                    ? &systems_[i].external_electrostatics
+                                                    : nullptr;
       if (ext != nullptr) {
         any_qmmm = true;
         if (ext->has_point_charges()) any_point_charges = true;
