@@ -569,6 +569,45 @@ def test_molden_export_roundtrips_through_pyscf_loader(
     np.testing.assert_allclose(rho_loaded, rho_expected, atol=2e-6, rtol=1e-5)
 
 
+def test_molden_rejects_invalid_orbitals_before_replacing_file(tmp_path: Path) -> None:
+    density = (
+        Calculator(method="rhf", basis="sto-3g", device="cpu")
+        .singlepoint(
+            [("H", (0.0, 0.0, -0.7)), ("H", (0.0, 0.0, 0.7))],
+            properties=("energy", "density"),
+        )
+        .density
+    )
+    coeff = analyze_populations(density).natural_orbitals
+    path = tmp_path / "h2.molden"
+    write_molden(path, density)
+    original = path.read_bytes()
+
+    for name, invalid in (
+        ("orbital_occupations", [2.0]),
+        ("orbital_occupations", [2.0, 0.0, 0.0]),
+        ("orbital_energies", [[-0.5, 0.5]]),
+        ("orbital_energies", [np.nan, 0.5]),
+        ("orbital_occupations", [2.0, np.inf]),
+        ("orbital_coefficients", 1j * coeff),
+        ("orbital_coefficients", np.full_like(coeff, np.nan)),
+        ("orbital_coefficients", coeff[:, :0]),
+    ):
+        with pytest.raises(ValueError, match=name):
+            write_molden(path, density, **{name: invalid})
+        assert path.read_bytes() == original
+
+    # A valid subset uses its own MO count, independent of the AO dimension.
+    write_molden(
+        path,
+        density,
+        orbital_coefficients=coeff[:, :1],
+        orbital_occupations=[2.0],
+        orbital_energies=[-0.5],
+    )
+    assert path.read_text(encoding="ascii").count(" Occup=") == 1
+
+
 def test_gto_radial_norm_matches_pyscf_and_molden_raw_contractions(
     tmp_path: Path,
 ) -> None:
