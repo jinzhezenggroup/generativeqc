@@ -192,6 +192,12 @@ stored coordinates. Coordinates use Bohr. Shape/layout errors detected by
 Python fail before native replay; native atom-count/nonfinite-coordinate
 admission can produce an individual item failure.
 
+Both `batch_singlepoint` and `PreparedBatch.execute` accept `properties`.
+Omit it to use the method defaults. Pass `properties=("energy",)` to skip
+force evaluation or `properties=("energy", "forces")` to request analytic
+forces explicitly. The latter is required for differentiation when the
+method defaults to energy only.
+
 Outputs retain input order and each force array keeps its own `(natoms_i, 3)`
 shape. No largest-system padding is introduced. `BatchResult.energies` is a
 fresh float64 `(nsystems,)` array with NaN in failed slots. An individual failed

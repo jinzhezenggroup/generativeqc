@@ -19,6 +19,34 @@ def test_torch_backward_matches_native_force() -> None:
     assert torch.max(torch.abs(coordinates.grad.sum(dim=0))).item() < 2.0e-10
 
 
+def test_one_shot_ragged_backward_matches_independent_singlepoints() -> None:
+    calculator = Calculator(method="rhf", basis="sto-3g", device="cpu")
+    h2 = torch.tensor(
+        [[0.0, 0.0, -0.7], [0.0, 0.0, 0.7]], dtype=torch.float64, requires_grad=True
+    )
+    h3 = torch.tensor(
+        [[-1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        dtype=torch.float64,
+        requires_grad=True,
+    )
+    values = batched_energy([h2, h3], [[1, 1], [1, 1, 1]], calculator, charges=[0, 1])
+    weights = values.new_tensor([2.0, -0.5])
+    gradients = torch.autograd.grad(weights @ values, (h2, h3))
+    for i, coordinates in enumerate((h2, h3)):
+        reference = calculator.singlepoint(
+            [(1, xyz) for xyz in coordinates.detach().tolist()],
+            charge=i,
+            properties=("energy", "forces"),
+        )
+        assert values[i].item() == pytest.approx(reference.energy, abs=2.0e-9, rel=0)
+        torch.testing.assert_close(
+            gradients[i],
+            -weights[i] * torch.as_tensor(reference.forces),
+            atol=2.0e-8,
+            rtol=0,
+        )
+
+
 def test_ragged_batched_torch_backward_and_warm_start() -> None:
     h2 = torch.tensor(
         [[0.0, 0.0, -0.7], [0.0, 0.0, 0.7]],

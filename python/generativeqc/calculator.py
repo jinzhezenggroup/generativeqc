@@ -2672,23 +2672,32 @@ class Calculator(
         charges: Sequence[int] | None = None,
         multiplicities: Sequence[int] | None = None,
         strict: bool = False,
+        properties: Iterable[str] | None = None,
     ) -> typing.Any:
         """Execute a one-shot native ragged batch and return per-system status.
 
         Systems are ragged Bohr-coordinate atom sequences. Energies use Hartree;
         force arrays use Hartree/Bohr. ``strict=False`` returns failed item
         statuses alongside successes; ``strict=True`` raises on any item failure.
+        As in ``PreparedBatch.execute``, omit ``properties`` for method defaults,
+        pass ``("energy",)`` to skip forces or request ``("energy", "forces")``
+        for analytic forces on supported methods.
         The temporary prepared plan closes before return, while result arrays
         remain valid. Whole-call preparation/native errors always propagate.
         See :ref:`python-batch-values` and :ref:`python-batch-errors`."""
 
+        # Planning and execution must see the same outputs, even for iterators.
+        if isinstance(properties, (str, bytes)):
+            raise TypeError("properties must be an iterable of property names")
+        requested = None if properties is None else frozenset(properties)
         with self.prepare_batch(
             systems,
             charges=charges,
             multiplicities=multiplicities,
             warm_start=False,
+            _resource_properties=requested,
         ) as batch:
-            return batch.execute(strict=strict)
+            return batch.execute(strict=strict, properties=requested)
 
     def hessian_vector_product(
         self,
