@@ -793,6 +793,7 @@ void pullback_obs_mo_three_center_cuda(int device_id, const double* bar_raw_obs_
                     static_cast<long long>(n_obs_ao * n_mo), static_cast<int>(B));
     k_reduce_batch_add<<<grid_for(n_obs_ao * n_mo), kThreads, 0, sess.stream>>>(
         d_tmp2.ptr, d_bar_c_obs.ptr, B, n_obs_ao * n_mo);
+    check_cuda(cudaGetLastError(), "k_reduce_batch_add(bar_c_obs)");
 
     // 2. d_tmp[b] = C_obs * bm[b]; d_qmn[b] = d_tmp[b] * C_obs^T
     rm_gemm_batched(sess.handle(), false, false, static_cast<int>(n_obs_ao), static_cast<int>(n_mo),
@@ -1219,14 +1220,14 @@ void dd_gemm_cuda(int device_id, bool trans_a, bool trans_b, Size m, Size n, Siz
     double* const ptr_b = alias_ab ? ptr_a : cache.acquire(cache.d_b, tmp_b, b_sz);
     double* const ptr_c = cache.acquire(cache.d_c, tmp_c, c_sz);
 
-    if (a_sz > 0) {
+    if (k > 0 && a_sz > 0) {
       double* const pa = cache.try_acquire_pinned(cache.h_a, a_sz);
       if (pa != nullptr) std::memcpy(pa, a, a_sz * sizeof(double));
       check_cuda(cudaMemcpyAsync(ptr_a, pa != nullptr ? pa : a, a_sz * sizeof(double),
                                  cudaMemcpyHostToDevice, stream),
                  "H2D a");
     }
-    if (!alias_ab && b_sz > 0) {
+    if (k > 0 && !alias_ab && b_sz > 0) {
       double* const pb = cache.try_acquire_pinned(cache.h_b, b_sz);
       if (pb != nullptr) std::memcpy(pb, b, b_sz * sizeof(double));
       check_cuda(cudaMemcpyAsync(ptr_b, pb != nullptr ? pb : b, b_sz * sizeof(double),
@@ -1242,10 +1243,16 @@ void dd_gemm_cuda(int device_id, bool trans_a, bool trans_b, Size m, Size n, Siz
     }
 
     dim3 block(16, 16);
-    dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((m + 31) / 32));
-    k_dd_gemm_tiled<<<grid, block, 0, stream>>>(trans_a, trans_b, m, n, k, alpha, ptr_a, lda, ptr_b,
-                                                ldb, beta, ptr_c, ldc);
-    check_cuda(cudaGetLastError(), "k_dd_gemm_tiled");
+    // Slice rows so gridDim.y never exceeds CUDA's 65535 hardware limit.
+    constexpr Size kMaxGridM = Size(65535) * 32;
+    for (Size m0 = 0; m0 < m; m0 += kMaxGridM) {
+      const Size mc = std::min(kMaxGridM, m - m0);
+      const double* const a_slice = (k > 0) ? (ptr_a + (trans_a ? m0 : m0 * lda)) : ptr_a;
+      dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((mc + 31) / 32));
+      k_dd_gemm_tiled<<<grid, block, 0, stream>>>(trans_a, trans_b, mc, n, k, alpha, a_slice, lda,
+                                                  ptr_b, ldb, beta, ptr_c + m0 * ldc, ldc);
+      check_cuda(cudaGetLastError(), "k_dd_gemm_tiled");
+    }
     check_cuda(cudaMemcpyAsync(pc != nullptr ? pc : c, ptr_c, c_sz * sizeof(double),
                                cudaMemcpyDeviceToHost, stream),
                "D2H c");
@@ -1274,7 +1281,8 @@ void apply_dense_metric_inverse_dd_cuda(int device_id, Size naux, Size cols, con
   }
 
   F12ProfileScope prof("dense_metric_inv_dd_cuda", /*gpu_sync=*/false);
-  runtime::CudaDeviceScope scope(device_id);
+  auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
+  runtime::CudaDeviceScope scope(device_id, cuda_throw);
   auto& cache = single_dd_gemm_cache();
   cache.ensure_device(device_id);
   const auto stream = cache.stream;
@@ -1370,14 +1378,20 @@ void dd_gemm_batched_cuda(int device_id, bool trans_a, bool trans_b, Size m, Siz
 
     dim3 block(16, 16);
     constexpr Size kMaxGridZ = 32768;
+    constexpr Size kMaxGridM = Size(65535) * 32;
     for (Size b0 = 0; b0 < batch; b0 += kMaxGridZ) {
       const Size bcnt = std::min(kMaxGridZ, batch - b0);
-      dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((m + 31) / 32),
-                static_cast<unsigned>(bcnt));
-      k_dd_gemm_tiled<<<grid, block, 0, stream>>>(
-          trans_a, trans_b, m, n, k, alpha, ptr_a + b0 * stride_a, lda, ptr_b + b0 * stride_b, ldb,
-          beta, ptr_c + b0 * stride_c, ldc, stride_a, stride_b, stride_c);
-      check_cuda(cudaGetLastError(), "k_dd_gemm_tiled(batched)");
+      for (Size m0 = 0; m0 < m; m0 += kMaxGridM) {
+        const Size mc = std::min(kMaxGridM, m - m0);
+        const double* const a_slice =
+            ptr_a + b0 * stride_a + ((k > 0) ? (trans_a ? m0 : m0 * lda) : Size(0));
+        dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((mc + 31) / 32),
+                  static_cast<unsigned>(bcnt));
+        k_dd_gemm_tiled<<<grid, block, 0, stream>>>(
+            trans_a, trans_b, mc, n, k, alpha, a_slice, lda, ptr_b + b0 * stride_b, ldb, beta,
+            ptr_c + b0 * stride_c + m0 * ldc, ldc, stride_a, stride_b, stride_c);
+        check_cuda(cudaGetLastError(), "k_dd_gemm_tiled(batched)");
+      }
     }
     if (c_tot > 0) {
       check_cuda(cudaMemcpyAsync(c, ptr_c, c_tot * sizeof(double), cudaMemcpyDeviceToHost, stream),
@@ -1891,10 +1905,18 @@ void launch_dd_gemm_f64_stream(bool trans_a, bool trans_b, Size m, Size n, Size 
                                const double* b_lo) {
   if (m == 0 || n == 0) return;
   dim3 block(16, 16);
-  dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((m + 31) / 32));
-  k_dd_gemm_dd_tiled<<<grid, block, 0, stream>>>(trans_a, trans_b, m, n, k, 1.0, a, a_lo, lda, b,
-                                                 b_lo, ldb, beta, c, c_lo, ldc);
-  check_cuda(cudaGetLastError(), "launch_dd_gemm_f64_stream");
+  // Slice rows so gridDim.y never exceeds CUDA's 65535 hardware limit.
+  constexpr Size kMaxGridM = Size(65535) * 32;
+  for (Size m0 = 0; m0 < m; m0 += kMaxGridM) {
+    const Size mc = std::min(kMaxGridM, m - m0);
+    const Size a_off = (k > 0) ? (trans_a ? m0 : m0 * lda) : Size(0);
+    const Size c_off = m0 * ldc;
+    dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((mc + 31) / 32));
+    k_dd_gemm_dd_tiled<<<grid, block, 0, stream>>>(
+        trans_a, trans_b, mc, n, k, 1.0, a + a_off, (a_lo != nullptr) ? (a_lo + a_off) : nullptr,
+        lda, b, b_lo, ldb, beta, c + c_off, (c_lo != nullptr) ? (c_lo + c_off) : nullptr, ldc);
+    check_cuda(cudaGetLastError(), "launch_dd_gemm_f64_stream");
+  }
 }
 
 void launch_accum_ao_wt_dd_stream(Size B, Size n_ao, Size n_occ_ao, Size n_occ, const double* d_qmn,
@@ -2172,21 +2194,25 @@ void dd_gemm_hilo_cuda(int device_id, bool trans_a, bool trans_b, Size m, Size n
     if (c_lo != nullptr) d_cl.ensure(c_sz);
     runtime::CudaStreamDrainGuard drain(stream, /*active=*/true);
 
-    check_cuda(
-        cudaMemcpyAsync(d_ah.ptr, a_hi, a_sz * sizeof(double), cudaMemcpyHostToDevice, stream),
-        "H2D hilo a_hi");
-    if (a_lo != nullptr) {
+    if (k > 0 && a_sz > 0) {
       check_cuda(
-          cudaMemcpyAsync(d_al.ptr, a_lo, a_sz * sizeof(double), cudaMemcpyHostToDevice, stream),
-          "H2D hilo a_lo");
+          cudaMemcpyAsync(d_ah.ptr, a_hi, a_sz * sizeof(double), cudaMemcpyHostToDevice, stream),
+          "H2D hilo a_hi");
+      if (a_lo != nullptr) {
+        check_cuda(
+            cudaMemcpyAsync(d_al.ptr, a_lo, a_sz * sizeof(double), cudaMemcpyHostToDevice, stream),
+            "H2D hilo a_lo");
+      }
     }
-    check_cuda(
-        cudaMemcpyAsync(d_bh.ptr, b_hi, b_sz * sizeof(double), cudaMemcpyHostToDevice, stream),
-        "H2D hilo b_hi");
-    if (b_lo != nullptr) {
+    if (k > 0 && b_sz > 0) {
       check_cuda(
-          cudaMemcpyAsync(d_bl.ptr, b_lo, b_sz * sizeof(double), cudaMemcpyHostToDevice, stream),
-          "H2D hilo b_lo");
+          cudaMemcpyAsync(d_bh.ptr, b_hi, b_sz * sizeof(double), cudaMemcpyHostToDevice, stream),
+          "H2D hilo b_hi");
+      if (b_lo != nullptr) {
+        check_cuda(
+            cudaMemcpyAsync(d_bl.ptr, b_lo, b_sz * sizeof(double), cudaMemcpyHostToDevice, stream),
+            "H2D hilo b_lo");
+      }
     }
     if (beta != 0.0) {
       check_cuda(
@@ -2200,12 +2226,19 @@ void dd_gemm_hilo_cuda(int device_id, bool trans_a, bool trans_b, Size m, Size n
     }
 
     dim3 block(16, 16);
-    dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((m + 31) / 32));
-    k_dd_gemm_dd_tiled<<<grid, block, 0, stream>>>(
-        trans_a, trans_b, m, n, k, alpha, d_ah.ptr, (a_lo != nullptr) ? d_al.ptr : nullptr, lda,
-        d_bh.ptr, (b_lo != nullptr) ? d_bl.ptr : nullptr, ldb, beta, d_ch.ptr,
-        (c_lo != nullptr) ? d_cl.ptr : nullptr, ldc);
-    check_cuda(cudaGetLastError(), "k_dd_gemm_dd_tiled hilo");
+    constexpr Size kMaxGridM = Size(65535) * 32;
+    for (Size m0 = 0; m0 < m; m0 += kMaxGridM) {
+      const Size mc = std::min(kMaxGridM, m - m0);
+      const Size a_off = (k > 0) ? (trans_a ? m0 : m0 * lda) : Size(0);
+      const Size c_off = m0 * ldc;
+      dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((mc + 31) / 32));
+      k_dd_gemm_dd_tiled<<<grid, block, 0, stream>>>(
+          trans_a, trans_b, mc, n, k, alpha, d_ah.ptr + a_off,
+          (a_lo != nullptr) ? (d_al.ptr + a_off) : nullptr, lda, d_bh.ptr,
+          (b_lo != nullptr) ? d_bl.ptr : nullptr, ldb, beta, d_ch.ptr + c_off,
+          (c_lo != nullptr) ? (d_cl.ptr + c_off) : nullptr, ldc);
+      check_cuda(cudaGetLastError(), "k_dd_gemm_dd_tiled hilo");
+    }
 
     check_cuda(
         cudaMemcpyAsync(c_hi, d_ch.ptr, c_sz * sizeof(double), cudaMemcpyDeviceToHost, stream),
@@ -2293,26 +2326,41 @@ void transform_aux_ao_to_mo_cuda(int device_id, const double* b_ao_p_mn, Size n_
 }
 
 struct RhfOrbitalHessianCuda::Impl {
-  runtime::CudaDeviceScope scope;
-  AoMoSession sess;
+  int device_id{0};
+  std::optional<AoMoSession> sess;
   Size n_aux{0}, o{0}, v{0}, ov{0};
   DevBuf<double> d_b_oo, d_b_ov, d_b_vv, d_diag, d_ones;
   DevBuf<double> d_x, d_y, d_q, d_tmp, d_ex, d_u;
 
   ~Impl() noexcept {
-    if (sess.stream != nullptr) {
-      static_cast<void>(cudaStreamSynchronize(sess.stream));
+    runtime::CudaDeviceScope scope(device_id);
+    if (sess.has_value() && sess->stream != nullptr) {
+      static_cast<void>(cudaStreamSynchronize(sess->stream));
     }
+    d_b_oo.reset();
+    d_b_ov.reset();
+    d_b_vv.reset();
+    d_diag.reset();
+    d_ones.reset();
+    d_x.reset();
+    d_y.reset();
+    d_q.reset();
+    d_tmp.reset();
+    d_ex.reset();
+    d_u.reset();
+    sess.reset();
   }
 
-  Impl(int device_id, std::span<const double> b_mo, std::span<const double> eps, Size n_aux_in,
+  Impl(int device_id_in, std::span<const double> b_mo, std::span<const double> eps, Size n_aux_in,
        Size n_mo, Size n_occ)
-      : scope(device_id, [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); }),
-        sess(device_id),
+      : device_id(device_id_in),
         n_aux(n_aux_in),
         o(n_occ),
         v(n_mo > n_occ ? (n_mo - n_occ) : 0),
         ov(o * v) {
+    auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
+    runtime::CudaDeviceScope scope(device_id, cuda_throw);
+    sess.emplace(device_id);
     if (ov == 0) return;
     const Size oo = o * o, vv = v * v, n_mo_sq = n_mo * n_mo;
     std::vector<double> h_oo(n_aux * oo, 0.0), h_ov(n_aux * ov, 0.0), h_vv(n_aux * vv, 0.0);
@@ -2347,24 +2395,25 @@ struct RhfOrbitalHessianCuda::Impl {
     d_ex.ensure(std::max<Size>(1, n_aux * ov));
     d_u.ensure(std::max<Size>(1, n_aux * oo));
 
-    runtime::CudaStreamDrainGuard drain(sess.stream, /*active=*/true);
+    runtime::CudaStreamDrainGuard drain(sess->stream, /*active=*/true);
     if (n_aux > 0) {
       check_cuda(cudaMemcpyAsync(d_b_oo.ptr, h_oo.data(), h_oo.size() * sizeof(double),
-                                 cudaMemcpyHostToDevice, sess.stream),
+                                 cudaMemcpyHostToDevice, sess->stream),
                  "H2D b_oo");
       check_cuda(cudaMemcpyAsync(d_b_ov.ptr, h_ov.data(), h_ov.size() * sizeof(double),
-                                 cudaMemcpyHostToDevice, sess.stream),
+                                 cudaMemcpyHostToDevice, sess->stream),
                  "H2D b_ov");
       check_cuda(cudaMemcpyAsync(d_b_vv.ptr, h_vv.data(), h_vv.size() * sizeof(double),
-                                 cudaMemcpyHostToDevice, sess.stream),
+                                 cudaMemcpyHostToDevice, sess->stream),
                  "H2D b_vv");
       const unsigned b1 = static_cast<unsigned>((n_aux + kThreads - 1) / kThreads);
-      k_fill_ones<<<b1, kThreads, 0, sess.stream>>>(d_ones.ptr, n_aux);
+      k_fill_ones<<<b1, kThreads, 0, sess->stream>>>(d_ones.ptr, n_aux);
+      check_cuda(cudaGetLastError(), "k_fill_ones(rhf_hess)");
     }
     check_cuda(cudaMemcpyAsync(d_diag.ptr, h_diag.data(), ov * sizeof(double),
-                               cudaMemcpyHostToDevice, sess.stream),
+                               cudaMemcpyHostToDevice, sess->stream),
                "H2D diag");
-    check_cuda(cudaStreamSynchronize(sess.stream), "sync RhfOrbitalHessianCuda init");
+    check_cuda(cudaStreamSynchronize(sess->stream), "sync RhfOrbitalHessianCuda init");
     drain.disarm();
   }
 };
@@ -2380,15 +2429,19 @@ void RhfOrbitalHessianCuda::apply(std::span<const double> x_ov, std::span<double
                                   double coulomb_factor) {
   auto& st = *impl_;
   if (st.ov == 0) return;
+  auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
+  runtime::CudaDeviceScope scope(st.device_id, cuda_throw);
+  auto& sess = *st.sess;
   const Size oo = st.o * st.o, vv = st.v * st.v, ov = st.ov, n_aux = st.n_aux;
-  runtime::CudaStreamDrainGuard drain(st.sess.stream, /*active=*/true);
+  runtime::CudaStreamDrainGuard drain(sess.stream, /*active=*/true);
   check_cuda(cudaMemcpyAsync(st.d_x.ptr, x_ov.data(), ov * sizeof(double), cudaMemcpyHostToDevice,
-                             st.sess.stream),
+                             sess.stream),
              "H2D x_ov");
   const unsigned blocks = static_cast<unsigned>((ov + kThreads - 1) / kThreads);
-  k_diag_mul<<<blocks, kThreads, 0, st.sess.stream>>>(st.d_diag.ptr, st.d_x.ptr, st.d_y.ptr, ov);
+  k_diag_mul<<<blocks, kThreads, 0, sess.stream>>>(st.d_diag.ptr, st.d_x.ptr, st.d_y.ptr, ov);
+  check_cuda(cudaGetLastError(), "k_diag_mul(rhf_hess)");
   if (n_aux > 0) {
-    const auto& h = st.sess.handle();
+    const auto& h = sess.handle();
     if (coulomb_factor != 0.0) {
       rm_gemm(h, false, false, static_cast<int>(n_aux), 1, static_cast<int>(ov), 1.0, st.d_b_ov.ptr,
               static_cast<int>(ov), st.d_x.ptr, 1, 0.0, st.d_q.ptr, 1);
@@ -2426,15 +2479,15 @@ void RhfOrbitalHessianCuda::apply(std::span<const double> x_ov, std::span<double
             static_cast<int>(ov));
   }
   check_cuda(cudaMemcpyAsync(y_ov.data(), st.d_y.ptr, ov * sizeof(double), cudaMemcpyDeviceToHost,
-                             st.sess.stream),
+                             sess.stream),
              "D2H y_ov");
-  check_cuda(cudaStreamSynchronize(st.sess.stream), "sync RhfOrbitalHessianCuda apply");
+  check_cuda(cudaStreamSynchronize(sess.stream), "sync RhfOrbitalHessianCuda apply");
   drain.disarm();
 }
 
 struct UhfOrbitalHessianCuda::Impl {
-  runtime::CudaDeviceScope scope;
-  AoMoSession sess;
+  int device_id{0};
+  std::optional<AoMoSession> sess;
   Size n_aux{0}, oa{0}, va{0}, ova{0}, ob{0}, vb{0}, ovb{0};
   DevBuf<double> d_ba_oo, d_ba_ov, d_ba_vv, d_da;
   DevBuf<double> d_bb_oo, d_bb_ov, d_bb_vv, d_db;
@@ -2443,9 +2496,28 @@ struct UhfOrbitalHessianCuda::Impl {
   DevBuf<double> d_tmp, d_ex, d_u;
 
   ~Impl() noexcept {
-    if (sess.stream != nullptr) {
-      static_cast<void>(cudaStreamSynchronize(sess.stream));
+    runtime::CudaDeviceScope scope(device_id);
+    if (sess.has_value() && sess->stream != nullptr) {
+      static_cast<void>(cudaStreamSynchronize(sess->stream));
     }
+    d_ba_oo.reset();
+    d_ba_ov.reset();
+    d_ba_vv.reset();
+    d_da.reset();
+    d_bb_oo.reset();
+    d_bb_ov.reset();
+    d_bb_vv.reset();
+    d_db.reset();
+    d_ones.reset();
+    d_q.reset();
+    d_xa.reset();
+    d_ya.reset();
+    d_xb.reset();
+    d_yb.reset();
+    d_tmp.reset();
+    d_ex.reset();
+    d_u.reset();
+    sess.reset();
   }
 
   void init_spin(std::span<const double> b_mo, std::span<const double> eps, Size n_mo, Size o,
@@ -2477,31 +2549,30 @@ struct UhfOrbitalHessianCuda::Impl {
     d_diag.ensure(ov);
     d_x.ensure(ov);
     d_y.ensure(ov);
-    runtime::CudaStreamDrainGuard drain(sess.stream, /*active=*/true);
+    runtime::CudaStreamDrainGuard drain(sess->stream, /*active=*/true);
     if (n_aux > 0) {
       check_cuda(cudaMemcpyAsync(d_oo.ptr, h_oo.data(), h_oo.size() * sizeof(double),
-                                 cudaMemcpyHostToDevice, sess.stream),
+                                 cudaMemcpyHostToDevice, sess->stream),
                  "H2D uhf b_oo");
       check_cuda(cudaMemcpyAsync(d_ov.ptr, h_ov.data(), h_ov.size() * sizeof(double),
-                                 cudaMemcpyHostToDevice, sess.stream),
+                                 cudaMemcpyHostToDevice, sess->stream),
                  "H2D uhf b_ov");
       check_cuda(cudaMemcpyAsync(d_vv.ptr, h_vv.data(), h_vv.size() * sizeof(double),
-                                 cudaMemcpyHostToDevice, sess.stream),
+                                 cudaMemcpyHostToDevice, sess->stream),
                  "H2D uhf b_vv");
     }
     check_cuda(cudaMemcpyAsync(d_diag.ptr, h_diag.data(), ov * sizeof(double),
-                               cudaMemcpyHostToDevice, sess.stream),
+                               cudaMemcpyHostToDevice, sess->stream),
                "H2D uhf diag");
     // Drain before stack-local h_oo/h_ov/h_vv/h_diag leave scope.
-    check_cuda(cudaStreamSynchronize(sess.stream), "sync UhfOrbitalHessianCuda init_spin");
+    check_cuda(cudaStreamSynchronize(sess->stream), "sync UhfOrbitalHessianCuda init_spin");
     drain.disarm();
   }
 
-  Impl(int device_id, std::span<const double> b_mo_a, std::span<const double> b_mo_b,
+  Impl(int device_id_in, std::span<const double> b_mo_a, std::span<const double> b_mo_b,
        std::span<const double> eps_a, std::span<const double> eps_b, Size n_aux_in, Size n_mo,
        Size n_occ_a, Size n_occ_b)
-      : scope(device_id, [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); }),
-        sess(device_id),
+      : device_id(device_id_in),
         n_aux(n_aux_in),
         oa(n_occ_a),
         va(n_mo > n_occ_a ? (n_mo - n_occ_a) : 0),
@@ -2509,6 +2580,9 @@ struct UhfOrbitalHessianCuda::Impl {
         ob(n_occ_b),
         vb(n_mo > n_occ_b ? (n_mo - n_occ_b) : 0),
         ovb(ob * vb) {
+    auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
+    runtime::CudaDeviceScope scope(device_id, cuda_throw);
+    sess.emplace(device_id);
     if (ova + ovb == 0) return;
     init_spin(b_mo_a, eps_a, n_mo, oa, va, d_ba_oo, d_ba_ov, d_ba_vv, d_da, d_xa, d_ya);
     init_spin(b_mo_b, eps_b, n_mo, ob, vb, d_bb_oo, d_bb_ov, d_bb_vv, d_db, d_xb, d_yb);
@@ -2519,12 +2593,13 @@ struct UhfOrbitalHessianCuda::Impl {
     d_tmp.ensure(std::max<Size>(1, n_aux * max_ov));
     d_ex.ensure(std::max<Size>(1, n_aux * max_ov));
     d_u.ensure(std::max<Size>(1, n_aux * max_oo));
-    runtime::CudaStreamDrainGuard drain(sess.stream, /*active=*/true);
+    runtime::CudaStreamDrainGuard drain(sess->stream, /*active=*/true);
     if (n_aux > 0) {
       const unsigned b1 = static_cast<unsigned>((n_aux + kThreads - 1) / kThreads);
-      k_fill_ones<<<b1, kThreads, 0, sess.stream>>>(d_ones.ptr, n_aux);
+      k_fill_ones<<<b1, kThreads, 0, sess->stream>>>(d_ones.ptr, n_aux);
+      check_cuda(cudaGetLastError(), "k_fill_ones(uhf_hess)");
     }
-    check_cuda(cudaStreamSynchronize(sess.stream), "sync UhfOrbitalHessianCuda init");
+    check_cuda(cudaStreamSynchronize(sess->stream), "sync UhfOrbitalHessianCuda init");
     drain.disarm();
   }
 };
@@ -2543,25 +2618,30 @@ void UhfOrbitalHessianCuda::apply(std::span<const double> x_ov_ab, std::span<dou
   auto& st = *impl_;
   const Size ova = st.ova, ovb = st.ovb, n_aux = st.n_aux;
   if (ova + ovb == 0) return;
+  auto cuda_throw = [](cudaError_t err) { check_cuda(err, "CudaDeviceScope"); };
+  runtime::CudaDeviceScope scope(st.device_id, cuda_throw);
+  auto& sess = *st.sess;
 
-  runtime::CudaStreamDrainGuard drain(st.sess.stream, /*active=*/true);
+  runtime::CudaStreamDrainGuard drain(sess.stream, /*active=*/true);
   if (ova > 0) {
     check_cuda(cudaMemcpyAsync(st.d_xa.ptr, x_ov_ab.data(), ova * sizeof(double),
-                               cudaMemcpyHostToDevice, st.sess.stream),
+                               cudaMemcpyHostToDevice, sess.stream),
                "H2D uhf x_a");
     const unsigned ba = static_cast<unsigned>((ova + kThreads - 1) / kThreads);
-    k_diag_mul<<<ba, kThreads, 0, st.sess.stream>>>(st.d_da.ptr, st.d_xa.ptr, st.d_ya.ptr, ova);
+    k_diag_mul<<<ba, kThreads, 0, sess.stream>>>(st.d_da.ptr, st.d_xa.ptr, st.d_ya.ptr, ova);
+    check_cuda(cudaGetLastError(), "k_diag_mul(uhf_hess_a)");
   }
   if (ovb > 0) {
     check_cuda(cudaMemcpyAsync(st.d_xb.ptr, x_ov_ab.data() + ova, ovb * sizeof(double),
-                               cudaMemcpyHostToDevice, st.sess.stream),
+                               cudaMemcpyHostToDevice, sess.stream),
                "H2D uhf x_b");
     const unsigned bb = static_cast<unsigned>((ovb + kThreads - 1) / kThreads);
-    k_diag_mul<<<bb, kThreads, 0, st.sess.stream>>>(st.d_db.ptr, st.d_xb.ptr, st.d_yb.ptr, ovb);
+    k_diag_mul<<<bb, kThreads, 0, sess.stream>>>(st.d_db.ptr, st.d_xb.ptr, st.d_yb.ptr, ovb);
+    check_cuda(cudaGetLastError(), "k_diag_mul(uhf_hess_b)");
   }
 
   if (n_aux > 0) {
-    const auto& h = st.sess.handle();
+    const auto& h = sess.handle();
     // 1. Spin-summed Coulomb: q_P = <B_ov_a[P], x_a> + <B_ov_b[P], x_b>, y_s += 2 * B_ov_s^T * q
     double q_beta = 0.0;
     if (ova > 0) {
@@ -2615,15 +2695,15 @@ void UhfOrbitalHessianCuda::apply(std::span<const double> x_ov_ab, std::span<dou
 
   if (ova > 0) {
     check_cuda(cudaMemcpyAsync(y_ov_ab.data(), st.d_ya.ptr, ova * sizeof(double),
-                               cudaMemcpyDeviceToHost, st.sess.stream),
+                               cudaMemcpyDeviceToHost, sess.stream),
                "D2H uhf y_a");
   }
   if (ovb > 0) {
     check_cuda(cudaMemcpyAsync(y_ov_ab.data() + ova, st.d_yb.ptr, ovb * sizeof(double),
-                               cudaMemcpyDeviceToHost, st.sess.stream),
+                               cudaMemcpyDeviceToHost, sess.stream),
                "D2H uhf y_b");
   }
-  check_cuda(cudaStreamSynchronize(st.sess.stream), "sync UhfOrbitalHessianCuda apply");
+  check_cuda(cudaStreamSynchronize(sess.stream), "sync UhfOrbitalHessianCuda apply");
   drain.disarm();
 }
 

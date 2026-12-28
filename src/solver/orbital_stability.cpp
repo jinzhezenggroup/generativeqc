@@ -1106,15 +1106,23 @@ constexpr double kFloorMoOvRmsTol = 1.0e-13;
 constexpr double kFloorMoOvMaxTol = 1.0e-12;
 constexpr double kFloorPhysMinTolFraction = 0.25;
 
+double finite_max_pair(double a, double b) noexcept {
+  if (!std::isfinite(a) || !std::isfinite(b)) {
+    return std::numeric_limits<double>::infinity();
+  }
+  return std::max(a, b);
+}
+
 double fock_inf_norm(const std::vector<double>& fock, std::size_t nbf) {
   double max_row_sum = 0.0;
+  bool finite = true;
   for (std::size_t i = 0; i < nbf; ++i) {
     double row_sum = 0.0;
     const double* row = fock.data() + i * nbf;
     for (std::size_t j = 0; j < nbf; ++j) row_sum += std::abs(row[j]);
-    max_row_sum = std::max(max_row_sum, row_sum);
+    finite &= core::update_finite_max_abs(max_row_sum, row_sum);
   }
-  return max_row_sum;
+  return finite ? max_row_sum : std::numeric_limits<double>::infinity();
 }
 
 double estimate_scf_physical_comm_floor(double s_cond, double f_inf) {
@@ -1387,14 +1395,16 @@ OrthoCommEval eval_ortho_comm_and_mo_ov(const std::vector<double>& f_ortho,
                      u_vir.data(), n_vir, 0.0, out.g_ov.data(), n_vir);
     long double sum_sq = 0.0L;
     double max_ov = 0.0;
+    bool ov_finite = true;
     for (double v : out.g_ov) {
-      const double av = std::abs(v);
-      max_ov = std::max(max_ov, av);
+      ov_finite &= core::update_finite_max_abs(max_ov, v);
       sum_sq += static_cast<long double>(v) * static_cast<long double>(v);
     }
-    out.mo_ov.max_abs = max_ov;
-    out.mo_ov.rms =
+    const double rms =
         std::sqrt(static_cast<double>(sum_sq / static_cast<long double>(n_occ * n_vir)));
+    out.mo_ov.max_abs = ov_finite ? max_ov : std::numeric_limits<double>::infinity();
+    out.mo_ov.rms =
+        (ov_finite && std::isfinite(rms)) ? rms : std::numeric_limits<double>::infinity();
   }
   return out;
 }
@@ -1464,13 +1474,15 @@ MoOvMetrics compute_mo_ov_metrics_ao_fp64(const std::vector<double>& fock,
                    plan);
   long double sum_sq = 0.0L;
   double max_v = 0.0;
+  bool ov_finite = true;
   for (double v : g_ov) {
-    const double av = std::abs(v);
-    max_v = std::max(max_v, av);
+    ov_finite &= core::update_finite_max_abs(max_v, v);
     sum_sq += static_cast<long double>(v) * static_cast<long double>(v);
   }
-  out.max_abs = max_v;
-  out.rms = std::sqrt(static_cast<double>(sum_sq / static_cast<long double>(n_occ * n_vir)));
+  const double rms =
+      std::sqrt(static_cast<double>(sum_sq / static_cast<long double>(n_occ * n_vir)));
+  out.max_abs = ov_finite ? max_v : std::numeric_limits<double>::infinity();
+  out.rms = (ov_finite && std::isfinite(rms)) ? rms : std::numeric_limits<double>::infinity();
   return out;
 }
 
@@ -1948,8 +1960,8 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
       *diis_error = std::move(ca_res.e_lowdin);
       diis_error->insert(diis_error->end(), cb_res.e_lowdin.begin(), cb_res.e_lowdin.end());
     }
-    return {energy, std::max(ca_res.max_abs, cb_res.max_abs),
-            std::max(ca_res.mo_ov_rms, cb_res.mo_ov_rms)};
+    return {energy, finite_max_pair(ca_res.max_abs, cb_res.max_abs),
+            finite_max_pair(ca_res.mo_ov_rms, cb_res.mo_ov_rms)};
   };
 
   auto canonicalize_uhf_check =
@@ -2431,9 +2443,9 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
       ev_a = eval_ortho_comm_and_mo_ov(fa_o, ua, nbf, n_mo, n_occ_a, q_kept, dev);
       ev_b = eval_ortho_comm_and_mo_ov(fb_o, ub, nbf, n_mo, n_occ_b, q_kept, dev);
       return {energy,
-              std::max(ev_a.comm_max, ev_b.comm_max),
-              {std::max(ev_a.mo_ov.rms, ev_b.mo_ov.rms),
-               std::max(ev_a.mo_ov.max_abs, ev_b.mo_ov.max_abs)}};
+              finite_max_pair(ev_a.comm_max, ev_b.comm_max),
+              {finite_max_pair(ev_a.mo_ov.rms, ev_b.mo_ov.rms),
+               finite_max_pair(ev_a.mo_ov.max_abs, ev_b.mo_ov.max_abs)}};
     };
 
     auto commit_u_solution = [&](const std::vector<double>& ua_acc,
@@ -2902,7 +2914,7 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
               : (!diis_best_cb.empty() ? diis_best_cb : seed_cb);
       std::vector<double> da_f, db_f, fa_f, fb_f;
       (void)evaluate_physical_state(polish_ca, polish_cb, da_f, db_f, fa_f, fb_f);
-      const double f_inf = std::max(fock_inf_norm(fa_f, nbf), fock_inf_norm(fb_f, nbf));
+      const double f_inf = finite_max_pair(fock_inf_norm(fa_f, nbf), fock_inf_norm(fb_f, nbf));
       double dd_best_comm = std::numeric_limits<double>::infinity();
       MoOvMetrics dd_best_ov{};
       bool ran_polish = false;
@@ -2922,7 +2934,7 @@ DfUhfStabilitySolveResult run_df_uhf_with_stability_cpu(const core::System& orbi
                                                          ortho_inv, options.linalg_plan);
           const auto ovb = compute_mo_ov_metrics_ao_fp64(fb_f, polish_cb, nbf, n_mo, n_occ_b, ortho,
                                                          ortho_inv, options.linalg_plan);
-          ov_f = {std::max(ova.rms, ovb.rms), std::max(ova.max_abs, ovb.max_abs)};
+          ov_f = {finite_max_pair(ova.rms, ovb.rms), finite_max_pair(ova.max_abs, ovb.max_abs)};
         }
         const double phys_floor = estimate_scf_physical_comm_floor(s_cond, f_inf);
         throw std::runtime_error(format_scf_commutator_failure(

@@ -441,10 +441,15 @@ CorrDeviceBuffer<double> build_whitened_b_ao_gpu(
                  naux, df.three_center.data(), naux, 0.0, b_ao_host.data(), nbf_sq);
     return upload_host_vec_sync(b_ao_host, stream);
   }
+  // Declare device buffers before the unwind guard so exception unwinding
+  // drains the stream before any async-referenced buffer is freed.
+  CorrDeviceBuffer<double> d_jinv;
+  CorrDeviceBuffer<double> d_raw_a;
+  CorrDeviceBuffer<double> d_b_ao;
   UnwindStreamDrainGuard drain(stream);
-  const auto d_jinv = upload_host_vec(j_spec.inverse_square_root, stream);
-  const auto d_raw_a = upload_host_vec(df.three_center, stream);
-  CorrDeviceBuffer<double> d_b_ao(naux * nbf_sq);
+  d_jinv = upload_host_vec(j_spec.inverse_square_root, stream);
+  d_raw_a = upload_host_vec(df.three_center, stream);
+  d_b_ao = CorrDeviceBuffer<double>(naux * nbf_sq);
   gpu_rm_gemm(ops, false, true, naux, nbf_sq, naux, 1.0, d_jinv.data(), d_raw_a.data(), 0.0,
               d_b_ao.data());
   check_cuda_corr(cudaStreamSynchronize(stream), "build_whitened_b_ao_gpu sync");
