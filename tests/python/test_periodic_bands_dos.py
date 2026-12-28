@@ -19,6 +19,8 @@ Verifies:
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 from generativeqc import Atom, Calculator, Cell
@@ -277,6 +279,50 @@ def test_pbe0_bands_match_pyscf_reference_cpu() -> None:
         assert virt_err < 3.0e-4, f"2x2x2 PBE0 virtual band error = {virt_err:.3e} Ha"
 
 
+def _check_weighted_spectrum(state: PeriodicState, bands: BandStructureResult) -> None:
+    """Compare a long grid and uneven k weights with direct sums over bands."""
+    nk = len(bands.kpoints_fractional)
+    weights = np.arange(1.0, nk + 1)
+    weights /= weights.sum()
+    points = KPointSampling.explicit(bands.kpoints_fractional, weights)
+    sigma = 0.08
+    grid = np.linspace(-1.5, 1.5, 4099)
+    assert bands.atom_projections is not None
+    for shape in ("gaussian", "lorentzian"):
+        dos = state.density_of_states(
+            grid, kpoints=points, broadening=shape, sigma_eh=sigma
+        )
+        total = np.zeros_like(grid)
+        counts = np.zeros_like(grid)
+        projected = np.zeros((bands.atom_projections.shape[-1], grid.size))
+        for k, weight in enumerate(weights):
+            for band, energy in enumerate(bands.eigenvalues_eh[k]):
+                x = (grid - energy) / sigma
+                if shape == "gaussian":
+                    profile = np.exp(-(x**2) / 2) / (sigma * math.sqrt(2 * math.pi))
+                    area = np.array([0.5 + 0.5 * math.erf(v / math.sqrt(2)) for v in x])
+                else:
+                    profile = 1 / (math.pi * sigma * (1 + x**2))
+                    area = 0.5 + np.arctan(x) / math.pi
+                total += 2 * weight * profile
+                counts += 2 * weight * area
+                projected += (
+                    2 * weight * np.outer(bands.atom_projections[k, band], profile)
+                )
+        np.testing.assert_allclose(dos.total_dos, total, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(dos.integrated_dos, counts, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(dos.projected_dos, projected, atol=1e-12, rtol=1e-12)
+
+    # A lower-tail count much smaller than one ULP at 0.5 remains representable.
+    tail = state.density_of_states(
+        [-1e6], kpoints=points, broadening="lorentzian", sigma_eh=1e-12, projected=False
+    )
+    areas = np.arctan(1e-12 / (bands.eigenvalues_eh + 1e6)) / math.pi
+    expected = 2 * weights @ areas.sum(axis=1)
+    assert tail.integrated_dos[0] == pytest.approx(expected, rel=1e-13, abs=0.0)
+    assert tail.projected_dos is None
+
+
 def test_band_path_dos_pdos_and_metallic_state_cpu() -> None:
     # 1. Band path & Gaussian/Lorentzian DOS + PDOS identities on triclinic H2.
     cell = _h2_triclinic_cell()
@@ -291,6 +337,7 @@ def test_band_path_dos_pdos_and_metallic_state_cpu() -> None:
         bs = state.band_structure(path)
         assert bs.k_distances[0] == 0.0
         assert np.all(np.diff(bs.k_distances) > 0.0)
+        _check_weighted_spectrum(state, bs)
 
         for broadening in ("gaussian", "lorentzian"):
             dos = state.density_of_states(

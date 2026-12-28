@@ -542,8 +542,16 @@ class PeriodicForceConstants:
                 raise TypeError("qpoints must be a KPointSampling instance or None")
             dos_qpts = qpoints
 
-        disp = self.phonon_dispersion(dos_qpts)
-        sample_freqs = disp.frequencies_cm1
+        # DOS and thermodynamics use only eigenvalues. Do not retain a
+        # complex eigenvector matrix for every q point on the mesh.
+        sample_freqs = np.empty(
+            (len(dos_qpts.kpoints_fractional), 3 * len(self.primitive_cell.atoms)),
+            dtype=np.float64,
+        )
+        for iq, qf in enumerate(dos_qpts.kpoints_fractional):
+            sample_freqs[iq] = _signed_frequencies_cm1(
+                np.linalg.eigvalsh(self.dynamical_matrix(qf))
+            )
         weights = np.asarray(dos_qpts.weights, dtype=np.float64)
 
         if frequencies_cm1 is not None:
@@ -570,19 +578,13 @@ class PeriodicForceConstants:
                     raise ValueError("frequency_window_cm1 must satisfy low < high")
             else:
                 pad = max(6.0 * sigma, 50.0)
-                lo = min(0.0, float(sample_freqs.min()) - pad)
-                hi = float(sample_freqs.max()) + pad
+                lo = min(0.0, float(np.min(sample_freqs)) - pad)
+                hi = float(np.max(sample_freqs)) + pad
             grid = np.linspace(lo, hi, count, dtype=np.float64)
 
-        x = grid[None, None, :] - sample_freqs[:, :, None]
-        if broadening == "gaussian":
-            inv_s = 1.0 / sigma
-            kernel = (inv_s / math.sqrt(2.0 * math.pi)) * np.exp(
-                -0.5 * (x * inv_s) ** 2
-            )
-        else:
-            kernel = (sigma / math.pi) / (x * x + sigma * sigma)
-        dos = np.sum(weights[:, None, None] * kernel, axis=(0, 1))
+        dos, _, _ = _periodic._broaden_spectrum(
+            grid, sample_freqs, weights, sigma=sigma, broadening=broadening
+        )
         zpe_eh = float(
             np.sum(
                 weights[:, None]
@@ -598,7 +600,7 @@ class PeriodicForceConstants:
             qpoints=dos_qpts,
             broadening=broadening,
             sigma_cm1=sigma,
-            _sample_frequencies_cm1=sample_freqs.copy(),
+            _sample_frequencies_cm1=sample_freqs,
             _sample_weights=weights.copy(),
         )
 
