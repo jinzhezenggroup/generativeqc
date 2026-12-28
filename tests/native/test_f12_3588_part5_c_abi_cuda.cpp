@@ -10,6 +10,9 @@
 
 #include "generativeqc/f12.h"
 #include "generativeqc/generativeqc.h"
+#include "integrals/df_f12_cuda.hpp"
+#include "integrals/f12_geminal.hpp"
+#include "integrals/s_integrals.hpp"
 #include "molecule/basis.hpp"
 #include "posthf/f12_corrections.hpp"
 #include "posthf/f12_focal.hpp"
@@ -750,6 +753,94 @@ void test_versioned_c_abi(generativeqc_backend backend) {
   generativeqc_context_destroy(ctx);
 }
 
+#if GENERATIVEQC_HAS_CUDA
+void test_cuda_df_i_shell_parity() {
+  // Asymmetric diatomic fixture with spherical s, p, and l=6 (i) shells on both
+  // orbital and auxiliary systems to exercise compiler-owned l<=6 CUDA Coulomb
+  // and F12 geminal value and weighted nuclear-derivative paths end-to-end.
+  core::System obs{};
+  obs.atoms = {{6, {0.0, 0.0, 0.0}}, {8, {1.15, -0.42, 0.37}}};
+  obs.charge = 0;
+  obs.multiplicity = 1;
+  obs.basis_representation = core::kSphericalBasis;
+  obs.shells = {
+      {0, 0, {{1.35, 0.65}, {0.42, 0.35}}},
+      {0, 6, {{0.92, 1.0}}},
+      {1, 1, {{0.88, 1.0}}},
+  };
+
+  core::System aux{};
+  aux.atoms = obs.atoms;
+  aux.charge = 0;
+  aux.multiplicity = 1;
+  aux.basis_representation = core::kSphericalBasis;
+  aux.shells = {
+      {0, 1, {{1.10, 1.0}}},
+      {1, 0, {{1.60, 0.70}, {0.55, 0.30}}},
+      {1, 6, {{0.78, 1.0}}},
+  };
+
+  std::string detail;
+  require(molecule::validate_and_normalize(obs, detail, 6) == GENERATIVEQC_STATUS_SUCCESS,
+          "l=6 orbital normalization failed: " + detail);
+  require(molecule::validate_and_normalize(aux, detail, 6) == GENERATIVEQC_STATUS_SUCCESS,
+          "l=6 auxiliary normalization failed: " + detail);
+  require(integrals::supports_df_i_cuda(obs, aux),
+          "supports_df_i_cuda rejected valid l<=6 systems");
+
+  // 1. Coulomb DF metric + three-center values parity vs CPU reference.
+  const auto coul_cpu = integrals::build_density_fitting_integrals(obs, aux, false, 0.0);
+  const auto coul_gpu = integrals::build_density_fitting_integrals_cuda(0, obs, aux, true, true);
+  require_vec_near(coul_gpu.metric, coul_cpu.metric, 1.0e-11, "l=6 CUDA Coulomb DF metric");
+  require_vec_near(coul_gpu.three_center, coul_cpu.three_center, 1.0e-11,
+                   "l=6 CUDA Coulomb DF three_center");
+
+  // Deterministic non-trivial metric and 3-center weights for derivative parity.
+  std::vector<double> w_m(coul_cpu.metric.size(), 0.0);
+  for (std::size_t i = 0; i < w_m.size(); ++i) {
+    w_m[i] = 0.01 * std::sin(static_cast<double>(i + 1) * 0.37);
+  }
+  std::vector<double> w_3c(coul_cpu.three_center.size(), 0.0);
+  for (std::size_t i = 0; i < w_3c.size(); ++i) {
+    w_3c[i] = 0.01 * std::cos(static_cast<double>(i + 1) * 0.19);
+  }
+
+  // 2. Coulomb DF weighted nuclear derivative parity vs CPU reference.
+  const auto dcoul_cpu =
+      integrals::contract_weighted_density_fitting_derivative(obs, aux, w_m, w_3c);
+  const auto dcoul_gpu =
+      integrals::contract_weighted_density_fitting_derivative_cuda(0, obs, aux, w_m, w_3c);
+  require_vec_near(dcoul_gpu, dcoul_cpu, 1.0e-10, "l=6 CUDA Coulomb DF weighted derivative");
+
+  // 3. F12 geminal DF values (all four operators) and weighted nuclear derivatives.
+  integrals::FittedSlater fit{};
+  require(integrals::make_fitted_slater(
+              1.0, integrals::SlaterFitNormalization::negative_exponential_over_beta, fit),
+          "make_fitted_slater failed");
+  for (const auto op :
+       {integrals::GeminalProduct::factor, integrals::GeminalProduct::factor_over_distance,
+        integrals::GeminalProduct::product, integrals::GeminalProduct::gradient_product}) {
+    const auto f12_cpu =
+        integrals::build_f12_density_fitting_integrals(obs, aux, op, fit, fit, false);
+    const auto f12_gpu =
+        integrals::build_f12_density_fitting_integrals_cuda(0, obs, aux, op, fit, true, true);
+    require_vec_near(f12_gpu.metric, f12_cpu.metric, 1.0e-11, "l=6 CUDA F12 DF metric");
+    require_vec_near(f12_gpu.three_center, f12_cpu.three_center, 1.0e-11,
+                     "l=6 CUDA F12 DF three_center");
+  }
+  for (const auto op :
+       {integrals::GeminalProduct::factor, integrals::GeminalProduct::factor_over_distance}) {
+    const auto df12_cpu = integrals::contract_weighted_f12_density_fitting_derivative(
+        obs, aux, op, fit, fit, w_m, w_3c);
+    const auto df12_gpu = integrals::contract_weighted_f12_density_fitting_derivative_cuda(
+        0, obs, aux, op, fit, w_m, w_3c);
+    require_vec_near(df12_gpu, df12_cpu, 1.0e-10, "l=6 CUDA F12 DF weighted derivative");
+  }
+  std::cout << "[PASS] CUDA l<=6 (i-shell) DF Coulomb & F12 geminal values and weighted "
+               "derivatives parity vs CPU (<1e-10)\n";
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -757,6 +848,7 @@ int main() {
     test_versioned_c_abi(GENERATIVEQC_BACKEND_CPU_REFERENCE);
 #if GENERATIVEQC_HAS_CUDA
     if (has_usable_cuda_device()) {
+      test_cuda_df_i_shell_parity();
       test_cuda_mp2_f12_rhf_and_uhf();
       test_cuda_delta_cv_and_sr_uhf_and_rhf();
       test_cuda_focal_driver();

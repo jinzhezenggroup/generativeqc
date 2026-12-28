@@ -220,6 +220,8 @@ function(generativeqc_add_integrals_scf_sources target)
 
   if(GENERATIVEQC_ENABLE_CUDA)
     target_sources(${target} PRIVATE
+      src/integrals/df_coulomb_i_cuda.cu
+      src/integrals/df_f12_i_cuda.cu
       src/integrals/ecp_cuda.cu
       src/scf/cuda/df_derivatives.cu
       src/scf/cuda/df_metric_shell_derivatives.cu

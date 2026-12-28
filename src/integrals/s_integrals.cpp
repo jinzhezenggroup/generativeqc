@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include "generated_one_electron_st_cpu.hpp"
 #include "integrals/cross_overlap_registration.hpp"
 #include "integrals/ecp.hpp"
+#include "integrals/ecp_cuda.hpp"
 #include "integrals/eri_symmetry.hpp"
 #include "integrals/external_electrostatics.hpp"
 #include "integrals/generated_scalar_ad.hpp"
@@ -2585,8 +2587,507 @@ CoulombShellStream::Work CoulombShellStream::visit_parallel(unsigned max_threads
   return impl_->visit_parallel(max_threads, sink);
 }
 
-IntegralData build_integrals(const core::System& system, bool include_derivatives,
-                             bool include_eri) {
+// Pure-double, multi-threaded Helgaker-Taylor shell-pair engine for one-electron S, T, V, optional
+// pVp (X2C), and exact analytic nuclear derivatives for all shells up to l <= 6.
+// Eliminates per-AO dynamic Jet heap allocations and single-threaded loops while preserving
+// full FP64 machine precision (< 1e-13 vs the independent Jet reference).
+void build_one_electron_helgaker_cpu(
+    const core::System& system, const std::vector<AoView>& aos, bool include_derivatives,
+    bool include_pvp, std::vector<double>& overlap, std::vector<double>* kinetic_out,
+    std::vector<double>* nuclear_out, std::vector<double>* hcore_out, std::vector<double>* pvp_out,
+    std::vector<double>* overlap_deriv, std::vector<double>* kinetic_deriv,
+    std::vector<double>* nuclear_deriv, std::vector<double>* hcore_deriv,
+    std::vector<double>* pvp_deriv) {
+  const std::size_t n = aos.size();
+  const std::size_t n2 = n * n;
+  const std::size_t natoms = system.atoms.size();
+  const std::size_t ncoord = include_derivatives ? natoms * 3 : 0;
+
+  overlap.assign(n2, 0.0);
+  if (kinetic_out) kinetic_out->assign(n2, 0.0);
+  if (nuclear_out) nuclear_out->assign(n2, 0.0);
+  if (hcore_out) hcore_out->assign(n2, 0.0);
+  if (pvp_out && include_pvp) pvp_out->assign(n2, 0.0);
+  if (include_derivatives) {
+    if (overlap_deriv) overlap_deriv->assign(ncoord * n2, 0.0);
+    if (kinetic_deriv) kinetic_deriv->assign(ncoord * n2, 0.0);
+    if (nuclear_deriv) nuclear_deriv->assign(ncoord * n2, 0.0);
+    if (hcore_deriv) hcore_deriv->assign(ncoord * n2, 0.0);
+    if (pvp_deriv && include_pvp) pvp_deriv->assign(ncoord * n2, 0.0);
+  }
+
+  const auto spans = group_cartesian_shells(system);
+  const std::size_t nsh = spans.size();
+  std::vector<std::pair<std::size_t, std::size_t>> shell_pairs;
+  shell_pairs.reserve(nsh * (nsh + 1) / 2);
+  for (std::size_t si = 0; si < nsh; ++si) {
+    for (std::size_t sj = si; sj < nsh; ++sj) shell_pairs.emplace_back(si, sj);
+  }
+
+  run_df_host_parallel(shell_pairs.size(), [&](unsigned tid, unsigned active) {
+    std::array<HermiteVal, 3> h;
+    CoulombAuxVal aux;
+    std::vector<double> r_sum_data;
+    double boys_buf[24];
+    std::vector<double> s_blk, t_blk, v_blk, w_blk;
+    std::vector<double> ds_blk, dt_blk, dv_blk, dw_blk;
+
+    for (std::size_t idx = tid; idx < shell_pairs.size(); idx += active) {
+      const auto [si, sj] = shell_pairs[idx];
+      const auto& sp_i = spans[si];
+      const auto& sp_j = spans[sj];
+      const core::Shell& sh_i = system.shells[si];
+      const core::Shell& sh_j = system.shells[sj];
+      const std::size_t atom_a = sh_i.atom_index;
+      const std::size_t atom_b = sh_j.atom_index;
+      const auto& pos_a = system.atoms[atom_a].position;
+      const auto& pos_b = system.atoms[atom_b].position;
+      const double dx_ab = pos_a[0] - pos_b[0];
+      const double dy_ab = pos_a[1] - pos_b[1];
+      const double dz_ab = pos_a[2] - pos_b[2];
+      const double ab2 = dx_ab * dx_ab + dy_ab * dy_ab + dz_ab * dz_ab;
+
+      const unsigned la = sp_i.angular_momentum;
+      const unsigned lb = sp_j.angular_momentum;
+      const unsigned extra_a = (include_pvp ? 1U : 0U) + (include_derivatives ? 1U : 0U);
+      const unsigned extra_b = std::max(2U, extra_a);
+      const unsigned max_i = la + extra_a;
+      const unsigned max_j = lb + extra_b;
+      const unsigned value_v_ang = la + lb + (include_pvp ? 2U : 0U);
+      const unsigned max_v_ang = value_v_ang + (include_derivatives ? 1U : 0U);
+      const unsigned value_dim = value_v_ang + 1;
+
+      const std::size_t ni = sp_i.ao_count;
+      const std::size_t nj = sp_j.ao_count;
+      const std::size_t nij = ni * nj;
+      s_blk.assign(nij, 0.0);
+      t_blk.assign(nij, 0.0);
+      v_blk.assign(nij, 0.0);
+      if (include_pvp) w_blk.assign(nij, 0.0);
+      if (include_derivatives) {
+        ds_blk.assign(ncoord * nij, 0.0);
+        dt_blk.assign(ncoord * nij, 0.0);
+        dv_blk.assign(ncoord * nij, 0.0);
+        if (include_pvp) dw_blk.assign(ncoord * nij, 0.0);
+      }
+
+      for (const core::Primitive& pi : sh_i.primitives) {
+        const double alpha = pi.exponent;
+        for (const core::Primitive& pj : sh_j.primitives) {
+          const double beta = pj.exponent;
+          const double p = alpha + beta;
+          const double mu = alpha * beta / p;
+          if (mu * ab2 > 746.0) continue;
+          const double prim_c = pi.coefficient * pj.coefficient;
+          if (prim_c == 0.0) continue;
+
+          const double px = (alpha * pos_a[0] + beta * pos_b[0]) / p;
+          const double py = (alpha * pos_a[1] + beta * pos_b[1]) / p;
+          const double pz = (alpha * pos_a[2] + beta * pos_b[2]) / p;
+          h[0].fill(max_i, max_j, px, pos_a[0], pos_b[0], alpha, beta);
+          h[1].fill(max_i, max_j, py, pos_a[1], pos_b[1], alpha, beta);
+          h[2].fill(max_i, max_j, pz, pos_a[2], pos_b[2], alpha, beta);
+
+          const double st_pref = prim_c * std::pow(std::numbers::pi / p, 1.5);
+          const double v_pref_base = prim_c * (2.0 * std::numbers::pi / p);
+
+          auto t_1d = [&](unsigned axis, unsigned ia, unsigned ib) -> double {
+            double v = beta * (2.0 * static_cast<double>(ib) + 1.0) * h[axis].at(ia, ib, 0) -
+                       2.0 * beta * beta * h[axis].at(ia, ib + 2, 0);
+            if (ib >= 2) {
+              v -= 0.5 * static_cast<double>(ib * (ib - 1)) * h[axis].at(ia, ib - 2, 0);
+            }
+            return v;
+          };
+          auto ds_1d_a = [&](unsigned axis, unsigned ia, unsigned ib) -> double {
+            double v = 2.0 * alpha * h[axis].at(ia + 1, ib, 0);
+            if (ia > 0) v -= static_cast<double>(ia) * h[axis].at(ia - 1, ib, 0);
+            return v;
+          };
+          auto dt_1d_a = [&](unsigned axis, unsigned ia, unsigned ib) -> double {
+            double v = 2.0 * alpha * t_1d(axis, ia + 1, ib);
+            if (ia > 0) v -= static_cast<double>(ia) * t_1d(axis, ia - 1, ib);
+            return v;
+          };
+
+          // Overlap & kinetic values (+ analytic derivatives).
+          for (std::size_t li = 0; li < ni; ++li) {
+            const auto& ang_a = aos[sp_i.ao_begin + li].angular;
+            const unsigned ax = ang_a[0], ay = ang_a[1], az = ang_a[2];
+            for (std::size_t lj = 0; lj < nj; ++lj) {
+              const auto& ang_b = aos[sp_j.ao_begin + lj].angular;
+              const unsigned bx = ang_b[0], by = ang_b[1], bz = ang_b[2];
+              const std::size_t loc = li * nj + lj;
+              const double sx = h[0].at(ax, bx, 0);
+              const double sy = h[1].at(ay, by, 0);
+              const double sz = h[2].at(az, bz, 0);
+              const double tx = t_1d(0, ax, bx);
+              const double ty = t_1d(1, ay, by);
+              const double tz = t_1d(2, az, bz);
+              s_blk[loc] += st_pref * sx * sy * sz;
+              t_blk[loc] += st_pref * (tx * sy * sz + sx * ty * sz + sx * sy * tz);
+              if (include_derivatives && atom_a != atom_b) {
+                const double dsx = ds_1d_a(0, ax, bx);
+                const double dsy = ds_1d_a(1, ay, by);
+                const double dsz = ds_1d_a(2, az, bz);
+                const double dtx = dt_1d_a(0, ax, bx);
+                const double dty = dt_1d_a(1, ay, by);
+                const double dtz = dt_1d_a(2, az, bz);
+                const double dsa[3] = {st_pref * dsx * sy * sz, st_pref * sx * dsy * sz,
+                                       st_pref * sx * sy * dsz};
+                const double dta[3] = {
+                    st_pref * (dtx * sy * sz + dsx * ty * sz + dsx * sy * tz),
+                    st_pref * (tx * dsy * sz + sx * dty * sz + sx * dsy * tz),
+                    st_pref * (tx * sy * dsz + sx * ty * dsz + sx * sy * dtz),
+                };
+                for (std::size_t axis = 0; axis < 3; ++axis) {
+                  ds_blk[(3 * atom_a + axis) * nij + loc] += dsa[axis];
+                  ds_blk[(3 * atom_b + axis) * nij + loc] -= dsa[axis];
+                  dt_blk[(3 * atom_a + axis) * nij + loc] += dta[axis];
+                  dt_blk[(3 * atom_b + axis) * nij + loc] -= dta[axis];
+                }
+              }
+            }
+          }
+
+          // Helper to evaluate one nuclear attraction scalar <a|1/r_C|b> from R table `r0` (dim).
+          auto eval_coul = [&](const double* r0, unsigned dim, unsigned ax, unsigned ay,
+                               unsigned az, unsigned bx, unsigned by, unsigned bz) -> double {
+            const unsigned tx_max = ax + bx;
+            const unsigned uy_max = ay + by;
+            const unsigned vz_max = az + bz;
+            double total = 0.0;
+            for (unsigned t = 0; t <= tx_max; ++t) {
+              const double ex = h[0].at(ax, bx, t);
+              if (ex == 0.0) continue;
+              const double* r_t = r0 + static_cast<std::size_t>(t) * dim * dim;
+              double sum_u = 0.0;
+              for (unsigned u = 0; u <= uy_max; ++u) {
+                const double ey = h[1].at(ay, by, u);
+                if (ey == 0.0) continue;
+                const double* r_tu = r_t + static_cast<std::size_t>(u) * dim;
+                double sum_v = 0.0;
+                for (unsigned v = 0; v <= vz_max; ++v) {
+                  sum_v += h[2].at(az, bz, v) * r_tu[v];
+                }
+                sum_u += ey * sum_v;
+              }
+              total += ex * sum_u;
+            }
+            return total;
+          };
+
+          // Sum the nuclear potentials before contracting them with the AO coefficients.
+          auto accumulate_value_radial = [&](double scale) {
+            for (unsigned t = 0; t <= value_v_ang; ++t) {
+              for (unsigned u = 0; t + u <= value_v_ang; ++u) {
+                for (unsigned v = 0; t + u + v <= value_v_ang; ++v) {
+                  r_sum_data[(static_cast<std::size_t>(t) * value_dim + u) * value_dim + v] +=
+                      scale * aux.at(0, t, u, v);
+                }
+              }
+            }
+          };
+          auto accumulate_attraction = [&](std::size_t loc, unsigned ax, unsigned ay, unsigned az,
+                                           unsigned bx, unsigned by, unsigned bz) {
+            v_blk[loc] += eval_coul(r_sum_data.data(), value_dim, ax, ay, az, bx, by, bz);
+          };
+          // Hcore values must agree between the energy-only SCF and force paths.
+          const bool shared_hcore_values = include_derivatives && hcore_out != nullptr;
+          if (!include_derivatives || shared_hcore_values) {
+            r_sum_data.assign(static_cast<std::size_t>(value_dim) * value_dim * value_dim, 0.0);
+          }
+
+          if (!include_derivatives) {
+            const unsigned dim = value_dim;
+            for (std::size_t atom = 0; atom < natoms; ++atom) {
+              const double zc = static_cast<double>(system.atoms[atom].ionic_charge());
+              if (zc == 0.0) continue;
+              const auto& cpos = system.atoms[atom].position;
+              const double pcx = px - cpos[0];
+              const double pcy = py - cpos[1];
+              const double pcz = pz - cpos[2];
+              const double t_arg = p * (pcx * pcx + pcy * pcy + pcz * pcz);
+              fill_boys_scalar(max_v_ang, t_arg, boys_buf);
+              aux.fill(max_v_ang, p, pcx, pcy, pcz, boys_buf);
+              const double scale = -zc * v_pref_base;
+              accumulate_value_radial(scale);
+            }
+            for (std::size_t li = 0; li < ni; ++li) {
+              const auto& ang_a = aos[sp_i.ao_begin + li].angular;
+              const unsigned ax = ang_a[0], ay = ang_a[1], az = ang_a[2];
+              for (std::size_t lj = 0; lj < nj; ++lj) {
+                const auto& ang_b = aos[sp_j.ao_begin + lj].angular;
+                const unsigned bx = ang_b[0], by = ang_b[1], bz = ang_b[2];
+                const std::size_t loc = li * nj + lj;
+                accumulate_attraction(loc, ax, ay, az, bx, by, bz);
+                if (include_pvp) {
+                  double wv = 0.0;
+                  for (unsigned axis = 0; axis < 3; ++axis) {
+                    unsigned a_arr[3] = {ax, ay, az};
+                    unsigned b_arr[3] = {bx, by, bz};
+                    const unsigned la_ax = a_arr[axis], lb_ax = b_arr[axis];
+                    a_arr[axis] = la_ax + 1;
+                    b_arr[axis] = lb_ax + 1;
+                    wv +=
+                        (4.0 * alpha * beta) * eval_coul(r_sum_data.data(), dim, a_arr[0], a_arr[1],
+                                                         a_arr[2], b_arr[0], b_arr[1], b_arr[2]);
+                    if (la_ax > 0) {
+                      a_arr[axis] = la_ax - 1;
+                      b_arr[axis] = lb_ax + 1;
+                      wv -= (2.0 * static_cast<double>(la_ax) * beta) *
+                            eval_coul(r_sum_data.data(), dim, a_arr[0], a_arr[1], a_arr[2],
+                                      b_arr[0], b_arr[1], b_arr[2]);
+                    }
+                    if (lb_ax > 0) {
+                      a_arr[axis] = la_ax + 1;
+                      b_arr[axis] = lb_ax - 1;
+                      wv -= (2.0 * alpha * static_cast<double>(lb_ax)) *
+                            eval_coul(r_sum_data.data(), dim, a_arr[0], a_arr[1], a_arr[2],
+                                      b_arr[0], b_arr[1], b_arr[2]);
+                    }
+                    if (la_ax > 0 && lb_ax > 0) {
+                      a_arr[axis] = la_ax - 1;
+                      b_arr[axis] = lb_ax - 1;
+                      wv += static_cast<double>(la_ax * lb_ax) *
+                            eval_coul(r_sum_data.data(), dim, a_arr[0], a_arr[1], a_arr[2],
+                                      b_arr[0], b_arr[1], b_arr[2]);
+                    }
+                  }
+                  w_blk[loc] += wv;
+                }
+              }
+            }
+          } else {
+            // Values + exact analytic nuclear derivatives for each nucleus C.
+            const unsigned dim = max_v_ang + 1;
+            auto eval_v_and_grad = [&](const double* r0, double scale, unsigned ax, unsigned ay,
+                                       unsigned az, unsigned bx, unsigned by, unsigned bz,
+                                       double& val_out, double (&da)[3], double (&db)[3]) {
+              if (!shared_hcore_values || include_pvp) {
+                val_out = scale * eval_coul(r0, dim, ax, ay, az, bx, by, bz);
+              }
+              const unsigned a0[3] = {ax, ay, az};
+              const unsigned b0[3] = {bx, by, bz};
+              for (unsigned axis = 0; axis < 3; ++axis) {
+                unsigned ap[3] = {ax, ay, az};
+                ap[axis] = a0[axis] + 1;
+                double d_a = 2.0 * alpha * eval_coul(r0, dim, ap[0], ap[1], ap[2], bx, by, bz);
+                if (a0[axis] > 0) {
+                  unsigned am[3] = {ax, ay, az};
+                  am[axis] = a0[axis] - 1;
+                  d_a -= static_cast<double>(a0[axis]) *
+                         eval_coul(r0, dim, am[0], am[1], am[2], bx, by, bz);
+                }
+                da[axis] = scale * d_a;
+
+                unsigned bp[3] = {bx, by, bz};
+                bp[axis] = b0[axis] + 1;
+                double d_b = 2.0 * beta * eval_coul(r0, dim, ax, ay, az, bp[0], bp[1], bp[2]);
+                if (b0[axis] > 0) {
+                  unsigned bm[3] = {bx, by, bz};
+                  bm[axis] = b0[axis] - 1;
+                  d_b -= static_cast<double>(b0[axis]) *
+                         eval_coul(r0, dim, ax, ay, az, bm[0], bm[1], bm[2]);
+                }
+                db[axis] = scale * d_b;
+              }
+            };
+
+            for (std::size_t atom = 0; atom < natoms; ++atom) {
+              const double zc = static_cast<double>(system.atoms[atom].ionic_charge());
+              if (zc == 0.0) continue;
+              const auto& cpos = system.atoms[atom].position;
+              const double pcx = px - cpos[0];
+              const double pcy = py - cpos[1];
+              const double pcz = pz - cpos[2];
+              const double t_arg = p * (pcx * pcx + pcy * pcy + pcz * pcz);
+              fill_boys_scalar(max_v_ang, t_arg, boys_buf);
+              aux.fill(max_v_ang, p, pcx, pcy, pcz, boys_buf);
+              const double scale = -zc * v_pref_base;
+              const double* r0 = aux.data.data();
+
+              for (std::size_t li = 0; li < ni; ++li) {
+                const auto& ang_a = aos[sp_i.ao_begin + li].angular;
+                const unsigned ax = ang_a[0], ay = ang_a[1], az = ang_a[2];
+                for (std::size_t lj = 0; lj < nj; ++lj) {
+                  const auto& ang_b = aos[sp_j.ao_begin + lj].angular;
+                  const unsigned bx = ang_b[0], by = ang_b[1], bz = ang_b[2];
+                  const std::size_t loc = li * nj + lj;
+                  double v_val = 0.0, da[3]{}, db[3]{};
+                  eval_v_and_grad(r0, scale, ax, ay, az, bx, by, bz, v_val, da, db);
+                  if (!shared_hcore_values) v_blk[loc] += v_val;
+                  for (std::size_t axis = 0; axis < 3; ++axis) {
+                    dv_blk[(3 * atom_a + axis) * nij + loc] += da[axis];
+                    dv_blk[(3 * atom_b + axis) * nij + loc] += db[axis];
+                    dv_blk[(3 * atom + axis) * nij + loc] -= (da[axis] + db[axis]);
+                  }
+
+                  if (include_pvp) {
+                    auto accum_pvp_term = [&](double coeff, unsigned iax, unsigned iay,
+                                              unsigned iaz, unsigned ibx, unsigned iby,
+                                              unsigned ibz) {
+                      double tv = 0.0, tda[3]{}, tdb[3]{};
+                      eval_v_and_grad(r0, scale * coeff, iax, iay, iaz, ibx, iby, ibz, tv, tda,
+                                      tdb);
+                      w_blk[loc] += tv;
+                      for (std::size_t ax_d = 0; ax_d < 3; ++ax_d) {
+                        dw_blk[(3 * atom_a + ax_d) * nij + loc] += tda[ax_d];
+                        dw_blk[(3 * atom_b + ax_d) * nij + loc] += tdb[ax_d];
+                        dw_blk[(3 * atom + ax_d) * nij + loc] -= (tda[ax_d] + tdb[ax_d]);
+                      }
+                    };
+                    for (unsigned axis = 0; axis < 3; ++axis) {
+                      unsigned a_arr[3] = {ax, ay, az};
+                      unsigned b_arr[3] = {bx, by, bz};
+                      const unsigned la_ax = a_arr[axis], lb_ax = b_arr[axis];
+                      a_arr[axis] = la_ax + 1;
+                      b_arr[axis] = lb_ax + 1;
+                      accum_pvp_term(4.0 * alpha * beta, a_arr[0], a_arr[1], a_arr[2], b_arr[0],
+                                     b_arr[1], b_arr[2]);
+                      if (la_ax > 0) {
+                        a_arr[axis] = la_ax - 1;
+                        b_arr[axis] = lb_ax + 1;
+                        accum_pvp_term(-2.0 * static_cast<double>(la_ax) * beta, a_arr[0], a_arr[1],
+                                       a_arr[2], b_arr[0], b_arr[1], b_arr[2]);
+                      }
+                      if (lb_ax > 0) {
+                        a_arr[axis] = la_ax + 1;
+                        b_arr[axis] = lb_ax - 1;
+                        accum_pvp_term(-2.0 * alpha * static_cast<double>(lb_ax), a_arr[0],
+                                       a_arr[1], a_arr[2], b_arr[0], b_arr[1], b_arr[2]);
+                      }
+                      if (la_ax > 0 && lb_ax > 0) {
+                        a_arr[axis] = la_ax - 1;
+                        b_arr[axis] = lb_ax - 1;
+                        accum_pvp_term(static_cast<double>(la_ax * lb_ax), a_arr[0], a_arr[1],
+                                       a_arr[2], b_arr[0], b_arr[1], b_arr[2]);
+                      }
+                    }
+                  }
+                }
+              }
+              if (shared_hcore_values) {
+                // Only the Boys branch boundary can change the lower-order value
+                // when the derivative recurrence requests one more radial term.
+                if (boys_scalar_uses_series(value_v_ang, t_arg) !=
+                    boys_scalar_uses_series(max_v_ang, t_arg)) {
+                  fill_boys_scalar(value_v_ang, t_arg, boys_buf);
+                  aux.fill(value_v_ang, p, pcx, pcy, pcz, boys_buf);
+                }
+                accumulate_value_radial(scale);
+              }
+            }
+            if (shared_hcore_values) {
+              for (std::size_t li = 0; li < ni; ++li) {
+                const auto& a = aos[sp_i.ao_begin + li].angular;
+                for (std::size_t lj = 0; lj < nj; ++lj) {
+                  const auto& b = aos[sp_j.ao_begin + lj].angular;
+                  accumulate_attraction(li * nj + lj, a[0], a[1], a[2], b[0], b[1], b[2]);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Apply component normalization and scatter symmetrically to global matrices.
+      for (std::size_t li = 0; li < ni; ++li) {
+        const std::size_t gi = sp_i.ao_begin + li;
+        const double ci = aos[gi].component_normalization;
+        for (std::size_t lj = 0; lj < nj; ++lj) {
+          const std::size_t gj = sp_j.ao_begin + lj;
+          const double cf = ci * aos[gj].component_normalization;
+          const std::size_t loc = li * nj + lj;
+          const std::size_t ij = gi * n + gj;
+          const std::size_t ji = gj * n + gi;
+          const double sv = cf * s_blk[loc];
+          const double tv = cf * t_blk[loc];
+          const double vv = cf * v_blk[loc];
+          overlap[ij] = sv;
+          if (si < sj) overlap[ji] = sv;
+          if (kinetic_out) {
+            (*kinetic_out)[ij] = tv;
+            if (si < sj) (*kinetic_out)[ji] = tv;
+          }
+          if (nuclear_out) {
+            (*nuclear_out)[ij] = vv;
+            if (si < sj) (*nuclear_out)[ji] = vv;
+          }
+          if (hcore_out) {
+            (*hcore_out)[ij] = tv + vv;
+            if (si < sj) (*hcore_out)[ji] = tv + vv;
+          }
+          if (pvp_out && include_pvp) {
+            const double wv = cf * w_blk[loc];
+            (*pvp_out)[ij] = wv;
+            if (si < sj) (*pvp_out)[ji] = wv;
+          }
+          if (include_derivatives) {
+            for (std::size_t c = 0; c < ncoord; ++c) {
+              const double dsv = cf * ds_blk[c * nij + loc];
+              const double dtv = cf * dt_blk[c * nij + loc];
+              const double dvv = cf * dv_blk[c * nij + loc];
+              if (overlap_deriv) {
+                (*overlap_deriv)[c * n2 + ij] = dsv;
+                if (si < sj) (*overlap_deriv)[c * n2 + ji] = dsv;
+              }
+              if (kinetic_deriv) {
+                (*kinetic_deriv)[c * n2 + ij] = dtv;
+                if (si < sj) (*kinetic_deriv)[c * n2 + ji] = dtv;
+              }
+              if (nuclear_deriv) {
+                (*nuclear_deriv)[c * n2 + ij] = dvv;
+                if (si < sj) (*nuclear_deriv)[c * n2 + ji] = dvv;
+              }
+              if (hcore_deriv) {
+                (*hcore_deriv)[c * n2 + ij] = dtv + dvv;
+                if (si < sj) (*hcore_deriv)[c * n2 + ji] = dtv + dvv;
+              }
+              if (pvp_deriv && include_pvp) {
+                const double dwv = cf * dw_blk[c * nij + loc];
+                (*pvp_deriv)[c * n2 + ij] = dwv;
+                if (si < sj) (*pvp_deriv)[c * n2 + ji] = dwv;
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
+namespace {
+
+std::atomic<bool> g_force_jet_one_electron_for_test{false};
+
+}  // namespace
+
+void set_one_electron_force_jet_reference_for_test(bool enable) noexcept {
+  g_force_jet_one_electron_for_test.store(enable, std::memory_order_relaxed);
+}
+
+bool one_electron_force_jet_reference_for_test() noexcept {
+  return g_force_jet_one_electron_for_test.load(std::memory_order_relaxed);
+}
+
+IntegralData build_integrals(const core::System& system, bool include_derivatives, bool include_eri,
+                             int cuda_device_id) {
+  auto eval_ecp_checked = [&](const core::System& sys) -> EcpData {
+#if GENERATIVEQC_HAS_CUDA
+    if (cuda_device_id >= 0) {
+      EcpData ecp_gpu;
+      std::string ecp_detail;
+      if (ecp_integrals_cuda(cuda_device_id, sys, 0U, 0U, include_derivatives, ecp_gpu, ecp_detail,
+                             /*convergence=*/true) == GENERATIVEQC_STATUS_SUCCESS) {
+        return ecp_gpu;
+      }
+    }
+#else
+    (void)cuda_device_id;
+#endif
+    return checked_ecp_integrals(sys, include_derivatives);
+  };
   IntegralData out;
   out.nbf = molecule::cartesian_ao_count(system);
   out.ncoord = include_derivatives ? system.atoms.size() * 3 : 0;
@@ -2616,20 +3117,15 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
     spherical_eri.assign(public_n4, 0.0);
   }
 
-  std::vector<Vec3> atom_coordinates;
-  atom_coordinates.reserve(system.atoms.size());
-  for (std::size_t atom = 0; atom < system.atoms.size(); ++atom) {
-    Vec3 position;
-    for (std::size_t axis = 0; axis < 3; ++axis) {
-      const double coordinate = system.atoms[atom].position[axis];
-      position[axis] = include_derivatives ? Jet::variable(coordinate, out.ncoord, atom * 3 + axis)
-                                           : Jet(coordinate, 0);
-    }
-    atom_coordinates.push_back(std::move(position));
-  }
+  // Requesting an ERI tensor must not change the one-electron recurrence.
+  const bool fast_helgaker_1e =
+      !one_electron_force_jet_reference_for_test() &&
+      std::all_of(system.shells.begin(), system.shells.end(),
+                  [](const core::Shell& shell) { return shell.angular_momentum <= 6; });
 
-  std::vector<Jet> overlap(n * n, Jet(0.0, out.ncoord));
-  std::vector<Jet> hcore(n * n, Jet(0.0, out.ncoord));
+  std::vector<Vec3> atom_coordinates;
+  std::vector<Jet> overlap;
+  std::vector<Jet> hcore;
   std::vector<Jet> eri;
   if (include_eri) {
     if (include_derivatives)
@@ -2640,32 +3136,55 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
       // retaining an empty derivative-vector object for every tensor entry.
       out.eri.assign(n4, 0.0);
   }
-
-  for (std::size_t i = 0; i < n; ++i) {
-    const AoView& ao_i = aos[i];
-    const Vec3& a = atom_coordinates[ao_i.shell->atom_index];
-    for (std::size_t j = 0; j < n; ++j) {
-      const AoView& ao_j = aos[j];
-      const Vec3& b = atom_coordinates[ao_j.shell->atom_index];
-      Jet sij(0.0, out.ncoord);
-      Jet hij(0.0, out.ncoord);
-      const double component_factor = ao_i.component_normalization * ao_j.component_normalization;
-      for (const core::Primitive& pi : ao_i.shell->primitives) {
-        for (const core::Primitive& pj : ao_j.shell->primitives) {
-          const double weight = component_factor * pi.coefficient * pj.coefficient;
-          const ProductionST st = production_overlap_kinetic_cartesian(
-              pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
-              ao_j.shell->atom_index);
-          sij = sij + weight * st.overlap;
-          hij =
-              hij + weight * (st.kinetic + production_nuclear_attraction_cartesian(
-                                               pi.exponent, a, ao_i.angular, ao_i.shell->atom_index,
-                                               pj.exponent, b, ao_j.angular, ao_j.shell->atom_index,
-                                               atom_coordinates, system));
-        }
+  // High-angular-momentum and differentiated ERIs still use Jet coordinates.
+  if (!fast_helgaker_1e || (include_eri && !shared_value_geometry)) {
+    atom_coordinates.reserve(system.atoms.size());
+    for (std::size_t atom = 0; atom < system.atoms.size(); ++atom) {
+      Vec3 position;
+      for (std::size_t axis = 0; axis < 3; ++axis) {
+        const double coordinate = system.atoms[atom].position[axis];
+        position[axis] = include_derivatives
+                             ? Jet::variable(coordinate, out.ncoord, atom * 3 + axis)
+                             : Jet(coordinate, 0);
       }
-      overlap[matrix_index(i, j, n)] = std::move(sij);
-      hcore[matrix_index(i, j, n)] = std::move(hij);
+      atom_coordinates.push_back(std::move(position));
+    }
+  }
+  if (fast_helgaker_1e) {
+    build_one_electron_helgaker_cpu(
+        system, aos, include_derivatives, /*include_pvp=*/false, out.overlap, nullptr, nullptr,
+        &out.hcore, nullptr, include_derivatives ? &out.overlap_derivative : nullptr, nullptr,
+        nullptr, include_derivatives ? &out.hcore_derivative : nullptr, nullptr);
+  } else {
+    overlap.assign(n * n, Jet(0.0, out.ncoord));
+    hcore.assign(n * n, Jet(0.0, out.ncoord));
+
+    for (std::size_t i = 0; i < n; ++i) {
+      const AoView& ao_i = aos[i];
+      const Vec3& a = atom_coordinates[ao_i.shell->atom_index];
+      for (std::size_t j = 0; j < n; ++j) {
+        const AoView& ao_j = aos[j];
+        const Vec3& b = atom_coordinates[ao_j.shell->atom_index];
+        Jet sij(0.0, out.ncoord);
+        Jet hij(0.0, out.ncoord);
+        const double component_factor = ao_i.component_normalization * ao_j.component_normalization;
+        for (const core::Primitive& pi : ao_i.shell->primitives) {
+          for (const core::Primitive& pj : ao_j.shell->primitives) {
+            const double weight = component_factor * pi.coefficient * pj.coefficient;
+            const ProductionST st = production_overlap_kinetic_cartesian(
+                pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
+                ao_j.shell->atom_index);
+            sij = sij + weight * st.overlap;
+            hij = hij +
+                  weight * (st.kinetic + production_nuclear_attraction_cartesian(
+                                             pi.exponent, a, ao_i.angular, ao_i.shell->atom_index,
+                                             pj.exponent, b, ao_j.angular, ao_j.shell->atom_index,
+                                             atom_coordinates, system));
+          }
+        }
+        overlap[matrix_index(i, j, n)] = std::move(sij);
+        hcore[matrix_index(i, j, n)] = std::move(hij);
+      }
     }
   }
 
@@ -2764,14 +3283,16 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
   if (include_derivatives)
     molecule::add_nuclear_repulsion_gradient(system, out.nuclear_repulsion_derivative);
 
-  unpack_jets(overlap, out.overlap, out.overlap_derivative, out.ncoord);
-  unpack_jets(hcore, out.hcore, out.hcore_derivative, out.ncoord);
+  if (!fast_helgaker_1e) {
+    unpack_jets(overlap, out.overlap, out.overlap_derivative, out.ncoord);
+    unpack_jets(hcore, out.hcore, out.hcore_derivative, out.ncoord);
+  }
   if (include_eri && include_derivatives) unpack_jets(eri, out.eri, out.eri_derivative, out.ncoord);
   if (system.external_electrostatics.has_point_charges()) {
     add_external_point_charge_one_electron_cartesian(system, out.hcore, out.nuclear_repulsion);
   }
   if (!system.ecp_terms.empty() && !spherical_output) {
-    add_ecp(checked_ecp_integrals(system, include_derivatives), out.hcore, out.hcore_derivative);
+    add_ecp(eval_ecp_checked(system), out.hcore, out.hcore_derivative);
   }
   if (spherical_output) {
     IntegralData spherical;
@@ -2789,31 +3310,36 @@ IntegralData build_integrals(const core::System& system, bool include_derivative
     const std::size_t spherical_matrix_size = spherical.nbf * spherical.nbf;
     const std::size_t spherical_eri_size =
         include_eri ? spherical_matrix_size * spherical_matrix_size : 0;
-    spherical.overlap_derivative.reserve(spherical.ncoord * spherical_matrix_size);
-    spherical.hcore_derivative.reserve(spherical.ncoord * spherical_matrix_size);
-    if (include_eri) spherical.eri_derivative.reserve(spherical.ncoord * spherical_eri_size);
-    for (std::size_t coordinate = 0; coordinate < spherical.ncoord; ++coordinate) {
-      std::vector<double> overlap_derivative = transform_matrix(
-          out.overlap_derivative.data() + coordinate * cartesian_matrix_size, out.nbf, target_aos);
-      std::vector<double> hcore_derivative = transform_matrix(
-          out.hcore_derivative.data() + coordinate * cartesian_matrix_size, out.nbf, target_aos);
-      std::vector<double> eri_derivative;
-      if (include_eri)
-        eri_derivative = transform_eri(out.eri_derivative.data() + coordinate * cartesian_eri_size,
-                                       out.nbf, target_aos, true);
-      spherical.overlap_derivative.insert(spherical.overlap_derivative.end(),
-                                          overlap_derivative.begin(), overlap_derivative.end());
-      spherical.hcore_derivative.insert(spherical.hcore_derivative.end(), hcore_derivative.begin(),
-                                        hcore_derivative.end());
-      if (include_eri)
-        spherical.eri_derivative.insert(spherical.eri_derivative.end(), eri_derivative.begin(),
-                                        eri_derivative.end());
-    }
+    spherical.overlap_derivative.assign(spherical.ncoord * spherical_matrix_size, 0.0);
+    spherical.hcore_derivative.assign(spherical.ncoord * spherical_matrix_size, 0.0);
+    if (include_eri) spherical.eri_derivative.assign(spherical.ncoord * spherical_eri_size, 0.0);
+    run_df_host_parallel(spherical.ncoord, [&](unsigned tid, unsigned active) {
+      for (std::size_t coordinate = tid; coordinate < spherical.ncoord; coordinate += active) {
+        const std::vector<double> overlap_derivative =
+            transform_matrix(out.overlap_derivative.data() + coordinate * cartesian_matrix_size,
+                             out.nbf, target_aos);
+        const std::vector<double> hcore_derivative = transform_matrix(
+            out.hcore_derivative.data() + coordinate * cartesian_matrix_size, out.nbf, target_aos);
+        std::copy(overlap_derivative.begin(), overlap_derivative.end(),
+                  spherical.overlap_derivative.begin() +
+                      static_cast<std::ptrdiff_t>(coordinate * spherical_matrix_size));
+        std::copy(hcore_derivative.begin(), hcore_derivative.end(),
+                  spherical.hcore_derivative.begin() +
+                      static_cast<std::ptrdiff_t>(coordinate * spherical_matrix_size));
+        if (include_eri) {
+          const std::vector<double> eri_derivative =
+              transform_eri(out.eri_derivative.data() + coordinate * cartesian_eri_size, out.nbf,
+                            target_aos, true);
+          std::copy(eri_derivative.begin(), eri_derivative.end(),
+                    spherical.eri_derivative.begin() +
+                        static_cast<std::ptrdiff_t>(coordinate * spherical_eri_size));
+        }
+      }
+    });
     if (!system.ecp_terms.empty()) {
       // Evaluate spherical ECP directly on the public spherical system so qualified Br/I
       // spherical-g MDF ECPs (#3529) stay admitted while Cartesian g ECPs remain fail-closed.
-      add_ecp(checked_ecp_integrals(system, include_derivatives), spherical.hcore,
-              spherical.hcore_derivative);
+      add_ecp(eval_ecp_checked(system), spherical.hcore, spherical.hcore_derivative);
     }
     spherical.nuclear_repulsion = out.nuclear_repulsion;
     spherical.nuclear_repulsion_derivative = std::move(out.nuclear_repulsion_derivative);
@@ -2836,136 +3362,151 @@ RelativisticOneElectronData build_relativistic_one_electron_integrals(const core
   out.nbf = n;
   out.ncoord = include_derivatives ? system.atoms.size() * 3 : 0;
 
-  std::vector<Vec3> atom_coordinates;
-  atom_coordinates.reserve(system.atoms.size());
-  for (std::size_t atom = 0; atom < system.atoms.size(); ++atom) {
-    Vec3 position;
-    for (std::size_t axis = 0; axis < 3; ++axis) {
-      const double coordinate = system.atoms[atom].position[axis];
-      position[axis] = include_derivatives ? Jet::variable(coordinate, out.ncoord, atom * 3 + axis)
-                                           : Jet(coordinate, 0);
+  const bool fast_helgaker_rel =
+      !one_electron_force_jet_reference_for_test() &&
+      std::all_of(system.shells.begin(), system.shells.end(),
+                  [](const core::Shell& shell) { return shell.angular_momentum <= 6; });
+  if (fast_helgaker_rel) {
+    build_one_electron_helgaker_cpu(
+        system, aos, include_derivatives, include_pvp, out.overlap, &out.kinetic, &out.nuclear,
+        nullptr, include_pvp ? &out.pvp : nullptr,
+        include_derivatives ? &out.overlap_derivative : nullptr,
+        include_derivatives ? &out.kinetic_derivative : nullptr,
+        include_derivatives ? &out.nuclear_derivative : nullptr, nullptr,
+        (include_derivatives && include_pvp) ? &out.pvp_derivative : nullptr);
+  } else {
+    std::vector<Vec3> atom_coordinates;
+    atom_coordinates.reserve(system.atoms.size());
+    for (std::size_t atom = 0; atom < system.atoms.size(); ++atom) {
+      Vec3 position;
+      for (std::size_t axis = 0; axis < 3; ++axis) {
+        const double coordinate = system.atoms[atom].position[axis];
+        position[axis] = include_derivatives
+                             ? Jet::variable(coordinate, out.ncoord, atom * 3 + axis)
+                             : Jet(coordinate, 0);
+      }
+      atom_coordinates.push_back(std::move(position));
     }
-    atom_coordinates.push_back(std::move(position));
-  }
 
-  // Allocate coordinate-major output buffers directly and scatter each completed AO pair,
-  // avoiding four full intermediate Jet matrices alongside the unpacked derivative tensors.
-  out.overlap.assign(n2, 0.0);
-  out.kinetic.assign(n2, 0.0);
-  out.nuclear.assign(n2, 0.0);
-  if (include_derivatives) {
-    out.overlap_derivative.assign(out.ncoord * n2, 0.0);
-    out.kinetic_derivative.assign(out.ncoord * n2, 0.0);
-    out.nuclear_derivative.assign(out.ncoord * n2, 0.0);
-  }
-  if (include_pvp) {
-    out.pvp.assign(n2, 0.0);
+    // Allocate coordinate-major output buffers directly and scatter each completed AO pair,
+    // avoiding four full intermediate Jet matrices alongside the unpacked derivative tensors.
+    out.overlap.assign(n2, 0.0);
+    out.kinetic.assign(n2, 0.0);
+    out.nuclear.assign(n2, 0.0);
     if (include_derivatives) {
-      out.pvp_derivative.assign(out.ncoord * n2, 0.0);
+      out.overlap_derivative.assign(out.ncoord * n2, 0.0);
+      out.kinetic_derivative.assign(out.ncoord * n2, 0.0);
+      out.nuclear_derivative.assign(out.ncoord * n2, 0.0);
     }
-  }
-
-  auto store_pair = [&](std::size_t i, std::size_t j, const Jet& jet, std::vector<double>& values,
-                        std::vector<double>& derivatives) {
-    const std::size_t ij = matrix_index(i, j, n);
-    values[ij] = jet.value;
-    if (i != j) {
-      values[matrix_index(j, i, n)] = jet.value;
-    }
-    if (include_derivatives) {
-      for (std::size_t coord = 0; coord < out.ncoord; ++coord) {
-        const double d = jet.derivative[coord];
-        derivatives[coord * n2 + ij] = d;
-        if (i != j) {
-          derivatives[coord * n2 + matrix_index(j, i, n)] = d;
-        }
+    if (include_pvp) {
+      out.pvp.assign(n2, 0.0);
+      if (include_derivatives) {
+        out.pvp_derivative.assign(out.ncoord * n2, 0.0);
       }
     }
-  };
 
-  // For a Cartesian Gaussian chi(l, alpha), d/dr_g chi = l_g chi(l-e_g) - 2*alpha chi(l+e_g).
-  // Since d/dr_g commutes with nuclear coordinate differentiation d/dR_A, applying
-  // Jet-propagated primitive_nuclear_attraction_cartesian to shifted angular momenta yields
-  // exact W_{mu,nu} = sum_g <d_g mu | V | d_g nu> and exact dW_{mu,nu}/dR_A.
-  auto eval_pvp_primitive = [&](double alpha, const Vec3& a, const molecule::CartesianComponent& la,
-                                double beta, const Vec3& b,
-                                const molecule::CartesianComponent& lb) -> Jet {
-    Jet acc(0.0, out.ncoord);
-    for (std::size_t axis = 0; axis < 3; ++axis) {
-      molecule::CartesianComponent la_plus = la;
-      ++la_plus[axis];
-      molecule::CartesianComponent lb_plus = lb;
-      ++lb_plus[axis];
-
-      // (-2*alpha) * (-2*beta) * <la+1 | V | lb+1>
-      acc = acc + (4.0 * alpha * beta) *
-                      primitive_nuclear_attraction_cartesian(alpha, a, la_plus, beta, b, lb_plus,
-                                                             atom_coordinates, system);
-      if (la[axis] > 0) {
-        molecule::CartesianComponent la_minus = la;
-        --la_minus[axis];
-        // (la) * (-2*beta) * <la-1 | V | lb+1>
-        acc = acc - (2.0 * static_cast<double>(la[axis]) * beta) *
-                        primitive_nuclear_attraction_cartesian(alpha, a, la_minus, beta, b, lb_plus,
-                                                               atom_coordinates, system);
+    auto store_pair = [&](std::size_t i, std::size_t j, const Jet& jet, std::vector<double>& values,
+                          std::vector<double>& derivatives) {
+      const std::size_t ij = matrix_index(i, j, n);
+      values[ij] = jet.value;
+      if (i != j) {
+        values[matrix_index(j, i, n)] = jet.value;
       }
-      if (lb[axis] > 0) {
-        molecule::CartesianComponent lb_minus = lb;
-        --lb_minus[axis];
-        // (-2*alpha) * (lb) * <la+1 | V | lb-1>
-        acc = acc - (2.0 * alpha * static_cast<double>(lb[axis])) *
-                        primitive_nuclear_attraction_cartesian(alpha, a, la_plus, beta, b, lb_minus,
-                                                               atom_coordinates, system);
-      }
-      if (la[axis] > 0 && lb[axis] > 0) {
-        molecule::CartesianComponent la_minus = la;
-        --la_minus[axis];
-        molecule::CartesianComponent lb_minus = lb;
-        --lb_minus[axis];
-        // (la * lb) * <la-1 | V | lb-1>
-        acc = acc + (static_cast<double>(la[axis] * lb[axis])) *
-                        primitive_nuclear_attraction_cartesian(alpha, a, la_minus, beta, b,
-                                                               lb_minus, atom_coordinates, system);
-      }
-    }
-    return acc;
-  };
-
-  for (std::size_t i = 0; i < n; ++i) {
-    const AoView& ao_i = aos[i];
-    const Vec3& a = atom_coordinates[ao_i.shell->atom_index];
-    for (std::size_t j = i; j < n; ++j) {
-      const AoView& ao_j = aos[j];
-      const Vec3& b = atom_coordinates[ao_j.shell->atom_index];
-      Jet sij(0.0, out.ncoord);
-      Jet tij(0.0, out.ncoord);
-      Jet vij(0.0, out.ncoord);
-      Jet wij(0.0, out.ncoord);
-      const double component_factor = ao_i.component_normalization * ao_j.component_normalization;
-      for (const core::Primitive& pi : ao_i.shell->primitives) {
-        for (const core::Primitive& pj : ao_j.shell->primitives) {
-          const double weight = component_factor * pi.coefficient * pj.coefficient;
-          const ProductionST st = production_overlap_kinetic_cartesian(
-              pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
-              ao_j.shell->atom_index);
-          const Jet v_prim = production_nuclear_attraction_cartesian(
-              pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
-              ao_j.shell->atom_index, atom_coordinates, system);
-          sij = sij + weight * st.overlap;
-          tij = tij + weight * st.kinetic;
-          vij = vij + weight * v_prim;
-          if (include_pvp) {
-            const Jet w_prim =
-                eval_pvp_primitive(pi.exponent, a, ao_i.angular, pj.exponent, b, ao_j.angular);
-            wij = wij + weight * w_prim;
+      if (include_derivatives) {
+        for (std::size_t coord = 0; coord < out.ncoord; ++coord) {
+          const double d = jet.derivative[coord];
+          derivatives[coord * n2 + ij] = d;
+          if (i != j) {
+            derivatives[coord * n2 + matrix_index(j, i, n)] = d;
           }
         }
       }
-      store_pair(i, j, sij, out.overlap, out.overlap_derivative);
-      store_pair(i, j, tij, out.kinetic, out.kinetic_derivative);
-      store_pair(i, j, vij, out.nuclear, out.nuclear_derivative);
-      if (include_pvp) {
-        store_pair(i, j, wij, out.pvp, out.pvp_derivative);
+    };
+
+    // For a Cartesian Gaussian chi(l, alpha), d/dr_g chi = l_g chi(l-e_g) - 2*alpha chi(l+e_g).
+    // Since d/dr_g commutes with nuclear coordinate differentiation d/dR_A, applying
+    // Jet-propagated primitive_nuclear_attraction_cartesian to shifted angular momenta yields
+    // exact W_{mu,nu} = sum_g <d_g mu | V | d_g nu> and exact dW_{mu,nu}/dR_A.
+    auto eval_pvp_primitive = [&](double alpha, const Vec3& a,
+                                  const molecule::CartesianComponent& la, double beta,
+                                  const Vec3& b, const molecule::CartesianComponent& lb) -> Jet {
+      Jet acc(0.0, out.ncoord);
+      for (std::size_t axis = 0; axis < 3; ++axis) {
+        molecule::CartesianComponent la_plus = la;
+        ++la_plus[axis];
+        molecule::CartesianComponent lb_plus = lb;
+        ++lb_plus[axis];
+
+        // (-2*alpha) * (-2*beta) * <la+1 | V | lb+1>
+        acc = acc + (4.0 * alpha * beta) *
+                        primitive_nuclear_attraction_cartesian(alpha, a, la_plus, beta, b, lb_plus,
+                                                               atom_coordinates, system);
+        if (la[axis] > 0) {
+          molecule::CartesianComponent la_minus = la;
+          --la_minus[axis];
+          // (la) * (-2*beta) * <la-1 | V | lb+1>
+          acc = acc - (2.0 * static_cast<double>(la[axis]) * beta) *
+                          primitive_nuclear_attraction_cartesian(alpha, a, la_minus, beta, b,
+                                                                 lb_plus, atom_coordinates, system);
+        }
+        if (lb[axis] > 0) {
+          molecule::CartesianComponent lb_minus = lb;
+          --lb_minus[axis];
+          // (-2*alpha) * (lb) * <la+1 | V | lb-1>
+          acc = acc - (2.0 * alpha * static_cast<double>(lb[axis])) *
+                          primitive_nuclear_attraction_cartesian(
+                              alpha, a, la_plus, beta, b, lb_minus, atom_coordinates, system);
+        }
+        if (la[axis] > 0 && lb[axis] > 0) {
+          molecule::CartesianComponent la_minus = la;
+          --la_minus[axis];
+          molecule::CartesianComponent lb_minus = lb;
+          --lb_minus[axis];
+          // (la * lb) * <la-1 | V | lb-1>
+          acc = acc + (static_cast<double>(la[axis] * lb[axis])) *
+                          primitive_nuclear_attraction_cartesian(
+                              alpha, a, la_minus, beta, b, lb_minus, atom_coordinates, system);
+        }
+      }
+      return acc;
+    };
+
+    for (std::size_t i = 0; i < n; ++i) {
+      const AoView& ao_i = aos[i];
+      const Vec3& a = atom_coordinates[ao_i.shell->atom_index];
+      for (std::size_t j = i; j < n; ++j) {
+        const AoView& ao_j = aos[j];
+        const Vec3& b = atom_coordinates[ao_j.shell->atom_index];
+        Jet sij(0.0, out.ncoord);
+        Jet tij(0.0, out.ncoord);
+        Jet vij(0.0, out.ncoord);
+        Jet wij(0.0, out.ncoord);
+        const double component_factor = ao_i.component_normalization * ao_j.component_normalization;
+        for (const core::Primitive& pi : ao_i.shell->primitives) {
+          for (const core::Primitive& pj : ao_j.shell->primitives) {
+            const double weight = component_factor * pi.coefficient * pj.coefficient;
+            const ProductionST st = production_overlap_kinetic_cartesian(
+                pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
+                ao_j.shell->atom_index);
+            const Jet v_prim = production_nuclear_attraction_cartesian(
+                pi.exponent, a, ao_i.angular, ao_i.shell->atom_index, pj.exponent, b, ao_j.angular,
+                ao_j.shell->atom_index, atom_coordinates, system);
+            sij = sij + weight * st.overlap;
+            tij = tij + weight * st.kinetic;
+            vij = vij + weight * v_prim;
+            if (include_pvp) {
+              const Jet w_prim =
+                  eval_pvp_primitive(pi.exponent, a, ao_i.angular, pj.exponent, b, ao_j.angular);
+              wij = wij + weight * w_prim;
+            }
+          }
+        }
+        store_pair(i, j, sij, out.overlap, out.overlap_derivative);
+        store_pair(i, j, tij, out.kinetic, out.kinetic_derivative);
+        store_pair(i, j, vij, out.nuclear, out.nuclear_derivative);
+        if (include_pvp) {
+          store_pair(i, j, wij, out.pvp, out.pvp_derivative);
+        }
       }
     }
   }
@@ -3012,11 +3553,14 @@ RelativisticOneElectronData build_relativistic_one_electron_integrals(const core
     const std::size_t sph_n2 = spherical.nbf * spherical.nbf;
     auto transform_deriv = [&](std::vector<double>& cart_d, std::vector<double>& sph_d) {
       if (cart_d.empty()) return;
-      sph_d.reserve(spherical.ncoord * sph_n2);
-      for (std::size_t c = 0; c < spherical.ncoord; ++c) {
-        auto mat = transform_matrix(cart_d.data() + c * n2, out.nbf, target_aos);
-        sph_d.insert(sph_d.end(), mat.begin(), mat.end());
-      }
+      sph_d.assign(spherical.ncoord * sph_n2, 0.0);
+      run_df_host_parallel(spherical.ncoord, [&](unsigned tid, unsigned active) {
+        for (std::size_t c = tid; c < spherical.ncoord; c += active) {
+          const auto mat = transform_matrix(cart_d.data() + c * n2, out.nbf, target_aos);
+          std::copy(mat.begin(), mat.end(),
+                    sph_d.begin() + static_cast<std::ptrdiff_t>(c * sph_n2));
+        }
+      });
       // Release each Cartesian derivative tensor immediately after projecting it to spherical.
       std::vector<double>().swap(cart_d);
     };

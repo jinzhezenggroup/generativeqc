@@ -12,6 +12,7 @@
 #include "integrals/ecp_f12_catalog.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/bounded_workspace.hpp"
+#include "runtime/cuda_resources.cuh"
 #include "runtime/resource_cuda.cuh"
 
 namespace generativeqc::integrals {
@@ -749,8 +750,25 @@ void run(const core::System& system, unsigned radial, unsigned polar, bool deriv
     check_grid<<<(2 * stride + 127) / 128, 128, 0, stream>>>(coarse, output, size, stride, failed);
     check(cudaPeekAtLastError());
     int host_failed = 0;
+    runtime::CudaStreamDrainGuard failed_drain(stream, true);
     check(cudaMemcpyAsync(&host_failed, failed, sizeof(int), cudaMemcpyDeviceToHost, stream));
     check(cudaStreamSynchronize(stream));
+    failed_drain.disarm();
+    if (host_failed && is_qualified_small_core_mdf_ecp_system(system)) {
+      // Match CPU checked_ecp_integrals refined retry grid (320,64)/(448,88) for steep
+      // remote Br/I MDF ECP shells under the exact same convergence gate.
+      evaluate_grid(320U, 64U, coarse);
+      evaluate_grid(448U, 88U, output);
+      check(cudaMemsetAsync(failed, 0, sizeof(int), stream));
+      check_grid<<<(2 * stride + 127) / 128, 128, 0, stream>>>(coarse, output, size, stride,
+                                                               failed);
+      check(cudaPeekAtLastError());
+      host_failed = 0;
+      failed_drain.arm();
+      check(cudaMemcpyAsync(&host_failed, failed, sizeof(int), cudaMemcpyDeviceToHost, stream));
+      check(cudaStreamSynchronize(stream));
+      failed_drain.disarm();
+    }
     if (host_failed)
       throw std::runtime_error(
           "ECP quadrature convergence gate failed; input outside validated execution domain");
@@ -803,7 +821,8 @@ EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivativ
   using runtime::size_mul;
   const auto aos = molecule::ao_count(system);
   const auto stride = ecp_panel_stride(system, aos, derivatives);
-  const unsigned max_orbital_angular = is_qualified_small_core_mdf_ecp_system(system)
+  const bool qualified_mdf = is_qualified_small_core_mdf_ecp_system(system);
+  const unsigned max_orbital_angular = qualified_mdf
                                            ? std::min(6U, generated::ecp_max_orbital_angular)
                                            : std::min(3U, generated::ecp_max_orbital_angular);
   std::size_t primitives{};
@@ -837,10 +856,20 @@ EcpCudaAddCapacity quote_ecp_cuda_add(const core::System& system, bool derivativ
   };
   const auto coarse = grid(generated::ecp_coarse_radial_points, generated::ecp_coarse_polar_points);
   const auto fine = grid(generated::ecp_refined_radial_points, generated::ecp_refined_polar_points);
-  return {size_add(size_add(metadata, output),
-                   std::max({coarse.device_bytes, fine.device_bytes, sizeof(int)})),
-          size_add(size_mul(4, ao_bytes),
-                   std::max(coarse.host_staging_bytes, fine.host_staging_bytes))};
+  std::size_t peak_grid_device = std::max(coarse.device_bytes, fine.device_bytes);
+  std::size_t peak_grid_host = std::max(coarse.host_staging_bytes, fine.host_staging_bytes);
+  if (qualified_mdf) {
+    // Include the bounded (320,64)/(448,88) refined retry grids evaluated in run()
+    // while the outer convergence failure flag remains live on device.
+    const auto retry_coarse = grid(320U, 64U);
+    const auto retry_fine = grid(448U, 88U);
+    peak_grid_device = std::max({peak_grid_device, size_add(retry_coarse.device_bytes, sizeof(int)),
+                                 size_add(retry_fine.device_bytes, sizeof(int))});
+    peak_grid_host =
+        std::max({peak_grid_host, retry_coarse.host_staging_bytes, retry_fine.host_staging_bytes});
+  }
+  return {size_add(size_add(metadata, output), std::max(peak_grid_device, sizeof(int))),
+          size_add(size_mul(4, ao_bytes), peak_grid_host)};
 }
 
 EcpCudaAddCapacity quote_ecp_cuda_gradient(const core::System& system) {

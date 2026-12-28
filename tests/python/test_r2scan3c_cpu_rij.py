@@ -334,7 +334,9 @@ def test_streamed_matrix_free_rij_matches_dense_df_and_fd(
         "auxiliary_basis": "def2-universal-jfit",
         "ks_options": KsOptions(grid=MEDIUM_GRID),
         "energy_tolerance": 1e-12,
-        "density_tolerance": 1e-10,
+        # Tighter than 1e-10 so benzene meta-GGA SCF cannot stop prematurely at
+        # ~1.3e-11 energy drift across 1-ULP Hcore summation orderings.
+        "density_tolerance": 1e-11,
     }
     if basis is not None:
         common_kwargs["basis"] = basis

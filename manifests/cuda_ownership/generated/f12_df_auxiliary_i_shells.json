@@ -1,0 +1,8 @@
+{
+  "name": "f12_df_auxiliary_i_shells",
+  "outputs": [
+    "generated/f12/generated_df_auxiliary_i_coulomb_cuda.cuh",
+    "generated/f12/generated_df_auxiliary_i_geminal_cuda.cuh"
+  ],
+  "owner": "python/generativeqc_compiler/integral/df_derivatives_cuda.py"
+}

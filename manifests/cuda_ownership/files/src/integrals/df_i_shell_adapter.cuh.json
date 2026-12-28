@@ -1,0 +1,7 @@
+{
+  "path": "src/integrals/df_i_shell_adapter.cuh",
+  "reason": "Bounded auxiliary-slab staging, separable Cartesian/spherical transform launch kernels, and atomic atom-gradient scatter wrapping build-time compiler-emitted l<=6 DF Coulomb and F12 geminal CUDA AOT headers; no handwritten scientific integral equations are defined.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "df_derivatives"
+}
