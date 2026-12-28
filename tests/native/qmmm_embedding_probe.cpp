@@ -447,6 +447,186 @@ void test_cuda_hf_guard(generativeqc_context* gpu_ctx) {
   std::printf("[PASS-CHECK] CUDA RHF external-electrostatics guard (NOT_IMPLEMENTED)\n");
 }
 
+void test_gfn2_batch_qmmm(generativeqc_context* ctx, const std::string& label) {
+  constexpr std::size_t B = 4;
+  const std::vector<generativeqc_atom> base_h2o = {
+      {8, 0.0, 0.0, 0.2217},
+      {1, 0.0, 1.4309, -0.8867},
+      {1, 0.0, -1.4309, -0.8867},
+  };
+  auto make_step_data = [&](int step) {
+    struct ItemData {
+      std::vector<generativeqc_atom> atoms;
+      std::vector<double> coords;
+      std::vector<double> mm_xyz;
+      std::vector<double> mm_q;
+      std::vector<double> b_shift;
+      std::vector<double> a_resp;
+    };
+    std::vector<ItemData> items(B);
+    const std::size_t n_pc_table[2][B] = {{3, 5, 2, 4}, {4, 3, 6, 2}};
+    for (std::size_t b = 0; b < B; ++b) {
+      auto& it = items[b];
+      it.atoms = base_h2o;
+      const double shift = 0.03 * static_cast<double>(b + 1) + 0.015 * static_cast<double>(step);
+      it.atoms[0].z += 0.5 * shift;
+      it.atoms[1].y += shift;
+      it.atoms[2].x -= 0.7 * shift;
+      it.coords.reserve(9);
+      for (const auto& a : it.atoms) {
+        it.coords.push_back(a.x);
+        it.coords.push_back(a.y);
+        it.coords.push_back(a.z);
+      }
+      const std::size_t npc = n_pc_table[step][b];
+      it.mm_xyz.reserve(3 * npc);
+      it.mm_q.reserve(npc);
+      for (std::size_t m = 0; m < npc; ++m) {
+        const double ang = 0.6 * static_cast<double>(m + 1) + 0.25 * static_cast<double>(b) +
+                           0.1 * static_cast<double>(step);
+        const double r = 5.0 + 0.4 * static_cast<double>(m);
+        it.mm_xyz.push_back(r * std::cos(ang));
+        it.mm_xyz.push_back(r * std::sin(ang));
+        it.mm_xyz.push_back(-0.5 + 0.3 * static_cast<double>(m));
+        it.mm_q.push_back((m % 2 == 0) ? -0.45 : 0.45);
+      }
+      const double bs = 0.01 * static_cast<double>(b + 1 + step);
+      it.b_shift = {-0.030 - bs, 0.018 + 0.5 * bs, -0.012 + 0.2 * bs};
+      it.a_resp = {
+          -0.075 - 0.1 * bs, -0.070, -0.071,  //
+          -0.070, -0.074 - 0.1 * bs, -0.069,  //
+          -0.071, -0.069, -0.073 - 0.1 * bs,
+      };
+    }
+    return items;
+  };
+
+  const auto step0 = make_step_data(0);
+  std::vector<generativeqc_system*> sys_handles(B, nullptr);
+  for (std::size_t b = 0; b < B; ++b) {
+    generativeqc_system_descriptor sdesc{};
+    sdesc.struct_size = sizeof(sdesc);
+    sdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    sdesc.atoms = step0[b].atoms.data();
+    sdesc.atom_count = static_cast<uint32_t>(step0[b].atoms.size());
+    sdesc.charge = 0;
+    sdesc.multiplicity = 1;
+    sdesc.basis_representation = GENERATIVEQC_BASIS_SPHERICAL;
+    require(generativeqc_system_create(ctx, &sdesc, &sys_handles[b]) == GENERATIVEQC_STATUS_SUCCESS,
+            label + ": batch system_create failed");
+    generativeqc_external_electrostatics_descriptor_v1 ext{};
+    ext.struct_size = sizeof(ext);
+    ext.abi_version = GENERATIVEQC_ABI_VERSION;
+    ext.point_count = step0[b].mm_q.size();
+    ext.point_xyz_bohr = step0[b].mm_xyz.data();
+    ext.point_charges = step0[b].mm_q.data();
+    ext.periodic_mm_shift_hartree = step0[b].b_shift.data();
+    ext.periodic_image_response_hartree = step0[b].a_resp.data();
+    require(generativeqc_system_set_external_electrostatics_v1(ctx, sys_handles[b], &ext) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            label + ": initial set_external_electrostatics failed");
+  }
+
+  generativeqc_method_descriptor mdesc{};
+  mdesc.struct_size = sizeof(mdesc);
+  mdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+  mdesc.method = GENERATIVEQC_METHOD_GFN2_XTB;
+  mdesc.max_iterations = 100;
+  mdesc.diis_history = 8;
+  mdesc.energy_tolerance = 1e-11;
+  mdesc.density_tolerance = 1e-10;
+  mdesc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+
+  generativeqc_batch* batch = nullptr;
+  require(generativeqc_batch_prepare(ctx, sys_handles.data(), static_cast<uint32_t>(B), &mdesc,
+                                     GENERATIVEQC_BATCH_ENABLE_WARM_STARTS,
+                                     &batch) == GENERATIVEQC_STATUS_SUCCESS &&
+              batch != nullptr,
+          label + ": batch_prepare failed");
+
+  for (int step = 0; step < 2; ++step) {
+    const auto data = (step == 0) ? step0 : make_step_data(1);
+    std::vector<generativeqc_batch_input_descriptor> inputs(B);
+    std::vector<std::vector<double>> fqm(B, std::vector<double>(9, 0.0));
+    std::vector<generativeqc_batch_item_result_descriptor> results(B);
+    for (std::size_t b = 0; b < B; ++b) {
+      if (step == 1) {
+        generativeqc_external_electrostatics_descriptor_v1 ext{};
+        ext.struct_size = sizeof(ext);
+        ext.abi_version = GENERATIVEQC_ABI_VERSION;
+        ext.point_count = data[b].mm_q.size();
+        ext.point_xyz_bohr = data[b].mm_xyz.data();
+        ext.point_charges = data[b].mm_q.data();
+        ext.periodic_mm_shift_hartree = data[b].b_shift.data();
+        ext.periodic_image_response_hartree = data[b].a_resp.data();
+        require(generativeqc_batch_set_external_electrostatics_v1(
+                    batch, static_cast<uint32_t>(b), &ext) == GENERATIVEQC_STATUS_SUCCESS,
+                label + ": batch_set_external_electrostatics_v1 failed");
+      }
+      inputs[b] = {};
+      inputs[b].struct_size = sizeof(inputs[b]);
+      inputs[b].abi_version = GENERATIVEQC_ABI_VERSION;
+      inputs[b].coordinates = data[b].coords.data();
+      inputs[b].coordinate_count = static_cast<uint32_t>(data[b].coords.size());
+      results[b] = {};
+      results[b].struct_size = sizeof(results[b]);
+      results[b].abi_version = GENERATIVEQC_ABI_VERSION;
+      results[b].forces = fqm[b].data();
+      results[b].force_count = static_cast<uint32_t>(fqm[b].size());
+    }
+    require(generativeqc_batch_execute(batch, inputs.data(), static_cast<uint32_t>(B),
+                                       results.data(), static_cast<uint32_t>(B)) ==
+                GENERATIVEQC_STATUS_SUCCESS,
+            label + ": batch_execute failed");
+
+    double max_de = 0.0, max_df_qm = 0.0, max_df_mm = 0.0, max_dq = 0.0;
+    for (std::size_t b = 0; b < B; ++b) {
+      require(results[b].status == GENERATIVEQC_STATUS_SUCCESS && results[b].converged == 1,
+              label + ": batch item did not converge");
+      generativeqc_qmmm_result_descriptor_v1 query{};
+      query.struct_size = sizeof(query);
+      query.abi_version = GENERATIVEQC_ABI_VERSION;
+      require(generativeqc_batch_get_qmmm_result_v1(batch, static_cast<uint32_t>(b), &query) ==
+                  GENERATIVEQC_STATUS_SUCCESS,
+              label + ": batch_get_qmmm_result_v1 size query failed");
+      require(query.point_force_count == 3 * data[b].mm_q.size() &&
+                  query.mulliken_charge_count == 3,
+              label + ": unexpected batch QM/MM result counts");
+
+      std::vector<double> fmm(query.point_force_count, 0.0);
+      std::vector<double> qmul(query.mulliken_charge_count, 0.0);
+      query.point_forces_hartree_bohr = fmm.data();
+      query.point_force_capacity = fmm.size();
+      query.mulliken_charges = qmul.data();
+      query.mulliken_charge_capacity = qmul.size();
+      require(generativeqc_batch_get_qmmm_result_v1(batch, static_cast<uint32_t>(b), &query) ==
+                  GENERATIVEQC_STATUS_SUCCESS,
+              label + ": batch_get_qmmm_result_v1 copy failed");
+
+      const auto ref = run_single(ctx, data[b].atoms, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+                                  GENERATIVEQC_METHOD_GFN2_XTB, data[b].mm_xyz, data[b].mm_q,
+                                  data[b].b_shift, data[b].a_resp, true);
+      max_de = std::max(max_de, std::abs(results[b].energy - ref.energy));
+      for (std::size_t k = 0; k < fqm[b].size(); ++k)
+        max_df_qm = std::max(max_df_qm, std::abs(fqm[b][k] - ref.forces_qm[k]));
+      for (std::size_t k = 0; k < fmm.size(); ++k)
+        max_df_mm = std::max(max_df_mm, std::abs(fmm[k] - ref.forces_mm[k]));
+      for (std::size_t k = 0; k < qmul.size(); ++k)
+        max_dq = std::max(max_dq, std::abs(qmul[k] - ref.mulliken[k]));
+    }
+    std::printf("[BATCH-QMMM] %-28s step=%d dE=%.3e  dF_qm=%.3e  dF_mm=%.3e  dq=%.3e\n",
+                label.c_str(), step, max_de, max_df_qm, max_df_mm, max_dq);
+    std::fflush(stdout);
+    require(max_de < 1e-10, label + ": batch QM/MM energy parity failed");
+    require(max_df_qm < 1e-8, label + ": batch QM/MM QM force parity failed");
+    require(max_df_mm < 1e-8, label + ": batch QM/MM MM force parity failed");
+    require(max_dq < 1e-8, label + ": batch QM/MM Mulliken parity failed");
+  }
+
+  generativeqc_batch_destroy(batch);
+  for (auto* s : sys_handles) generativeqc_system_destroy(s);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -484,6 +664,46 @@ int main(int argc, char** argv) {
   };
 
   if (!run_cuda) {
+    // Detect whether CPU GFN2-xTB's LP64 OpenBLAS runtime is available in this environment
+    // (minimal C++ CI containers without OpenBLAS run HF/DFT checks only).
+    bool cpu_gfn2_available = true;
+    {
+      generativeqc_system* probe_sys = nullptr;
+      generativeqc_system_descriptor sdesc{};
+      sdesc.struct_size = sizeof(sdesc);
+      sdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+      sdesc.atoms = h2o.data();
+      sdesc.atom_count = static_cast<uint32_t>(h2o.size());
+      sdesc.charge = 0;
+      sdesc.multiplicity = 1;
+      if (generativeqc_system_create(ctx, &sdesc, &probe_sys) == GENERATIVEQC_STATUS_SUCCESS) {
+        generativeqc_method_descriptor mdesc{};
+        mdesc.struct_size = sizeof(mdesc);
+        mdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+        mdesc.method = GENERATIVEQC_METHOD_GFN2_XTB;
+        mdesc.max_iterations = 50;
+        mdesc.diis_history = 8;
+        mdesc.energy_tolerance = 1e-8;
+        mdesc.density_tolerance = 1e-7;
+        mdesc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+        generativeqc_calculation* probe_calc = nullptr;
+        if (generativeqc_calculation_prepare(ctx, probe_sys, &mdesc, &probe_calc) ==
+            GENERATIVEQC_STATUS_SUCCESS) {
+          generativeqc_result_descriptor rdesc{};
+          rdesc.struct_size = sizeof(rdesc);
+          rdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+          const auto st = generativeqc_calculation_execute(probe_calc, &rdesc);
+          if (st != GENERATIVEQC_STATUS_SUCCESS) {
+            const char* d = generativeqc_context_get_last_detail(ctx);
+            if (d != nullptr && std::strstr(d, "OpenBLAS") != nullptr) {
+              cpu_gfn2_available = false;
+            }
+          }
+          generativeqc_calculation_destroy(probe_calc);
+        }
+        generativeqc_system_destroy(probe_sys);
+      }
+    }
     verify_case(ctx, "RHF/sto-3g point-charge", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 0, 1,
                 GENERATIVEQC_METHOD_RHF, mm_xyz, mm_q, {}, {}, 1e-6);
     verify_case(ctx, "RHF/sto-3g periodic+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 0, 1,
@@ -498,10 +718,15 @@ int main(int argc, char** argv) {
                 0, 1, GENERATIVEQC_METHOD_R2SCAN_RKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
     verify_case(ctx, "PBE-UKS/sto-3g H2O+ per+pc", h2o, "sto-3g", GENERATIVEQC_BASIS_CARTESIAN, 1,
                 2, GENERATIVEQC_METHOD_PBE_UKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
-    verify_case(ctx, "GFN2-xTB point-charge", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
-                GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, {}, {}, 1e-6);
-    verify_case(ctx, "GFN2-xTB periodic+pc", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
-                GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, b_h2o, a_h2o, 1e-6);
+    if (cpu_gfn2_available) {
+      verify_case(ctx, "GFN2-xTB point-charge", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+                  GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, {}, {}, 1e-6);
+      verify_case(ctx, "GFN2-xTB periodic+pc", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
+                  GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, b_h2o, a_h2o, 1e-6);
+      test_gfn2_batch_qmmm(ctx, "CPU GFN2-xTB B=4 QM/MM");
+    } else {
+      std::printf("[SKIP-CHECK] CPU GFN2-xTB QM/MM (LP64 OpenBLAS runtime unavailable)\n");
+    }
     verify_case(ctx, "PBE-D4/def2-svp sph per+pc", h2o, "def2-svp", GENERATIVEQC_BASIS_SPHERICAL, 0,
                 1, GENERATIVEQC_METHOD_PBE_D4_RKS, mm_xyz, mm_q, b_h2o, a_h2o, 1e-5);
     verify_case(ctx, "PBE/def2-tzvp (f-shell) per+pc", h2o, "def2-tzvp",
@@ -607,6 +832,7 @@ int main(int argc, char** argv) {
                GENERATIVEQC_METHOD_GFN2_XTB, mm_xyz, mm_q, b_h2o, a_h2o);
   check_parity("GFN2-xTB 512-MM periodic+pc", h2o, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
                GENERATIVEQC_METHOD_GFN2_XTB, many_xyz, many_q, b_h2o, a_h2o);
+  test_gfn2_batch_qmmm(gpu_ctx, "CUDA GFN2-xTB B=4 QM/MM");
   if (!cuda_parity_only) {
     verify_case(gpu_ctx, "CUDA PBE/def2-svp periodic+pc", h2o, "def2-svp",
                 GENERATIVEQC_BASIS_SPHERICAL, 0, 1, GENERATIVEQC_METHOD_PBE_RKS, mm_xyz, mm_q,

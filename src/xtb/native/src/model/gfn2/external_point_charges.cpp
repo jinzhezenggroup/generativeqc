@@ -394,11 +394,15 @@ generativeqc_xtb_status_t add_external_point_charge_forces_cpu(
         }
         const double inv_eta = 2.0 / (sh_gam + point_hardnesses[point_index]);
         const double inv_r = softened_inv_distance_cpu(dx, dy, dz, inv_eta);
-        const double inv_r3 = inv_r * inv_r * inv_r;
-        const double weight = qsh * point_charges[point_index] * inv_r3;
-        const double fx = weight * dx;
-        const double fy = weight * dy;
-        const double fz = weight * dz;
+        double fx = 0.0;
+        double fy = 0.0;
+        double fz = 0.0;
+        if (!std::isfinite(inv_r) ||
+            !generativeqc::xtb::generated::evaluate_gfn2_external_point_charge_force(
+                inv_r, qsh, point_charges[point_index], dx, dy, dz, fx, fy, fz)) {
+          error = "compiler-generated external point-charge force arithmetic failed";
+          return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+        }
         sum_fx += fx;
         sum_fy += fy;
         sum_fz += fz;

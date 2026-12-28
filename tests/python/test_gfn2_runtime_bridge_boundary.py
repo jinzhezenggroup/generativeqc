@@ -82,17 +82,17 @@ def test_cpu_runtime_does_not_stage_rejected_attachments() -> None:
     assert "validate_molecular_request(batch, options, error)" in source
     for retired in (
         "stage_electric_fields",
-        "total_point_charges",
-        "point_charge_positions",
-        "periodic_shifts",
-        "periodic_response",
-        "GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES",
         "GENERATIVEQC_XTB_COMPUTE_DIPOLE_MOMENTS",
         "GENERATIVEQC_XTB_COMPUTE_STRAIN_DERIVATIVES",
-        "ExternalPointChargePlan",
-        "PeriodicEmbeddingPlan",
     ):
         assert retired not in source
+    # External point-charge and periodic APCE QM/MM embedding are admitted.
+    for admitted in (
+        "ExternalPointChargePlan",
+        "PeriodicEmbeddingPlan",
+        "GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES",
+    ):
+        assert admitted in source
 
 
 def test_cuda_runtime_ingress_matches_molecular_contract() -> None:
@@ -101,14 +101,9 @@ def test_cuda_runtime_ingress_matches_molecular_contract() -> None:
     ingress = source.split(
         "generativeqc_xtb_status_t stage_numerical_ingress_locked(", 1
     )[1].split("generativeqc_xtb_status_t execute_numerical_body_locked(", 1)[0]
-    assert "const generativeqc_xtb_const_buffer_t& positions" in ingress
+    assert "const generativeqc_xtb_batch_t& batch" in ingress
     assert "sources.positions" in ingress
     for retired in (
-        "input.point_charge_positions",
-        "input.point_charge_values",
-        "input.point_charge_gammas",
-        "input.atomic_potential_shifts",
-        "input.charge_response_matrix",
         "input.interaction_descriptors",
         "input.interaction_payload",
         "input.total_interactions",
@@ -121,7 +116,7 @@ def test_cuda_runtime_ingress_matches_molecular_contract() -> None:
     assert public.index(
         "validate_molecular_request(batch, options, error)"
     ) < public.index("refresh_numerical_locked")
-    assert "refresh_numerical_locked(*working, batch.positions, error)" in public
+    assert "refresh_numerical_locked(*working, batch, error)" in public
 
 
 def test_cuda_runtime_retires_unreachable_host_attachment_staging() -> None:
@@ -132,17 +127,7 @@ def test_cuda_runtime_retires_unreachable_host_attachment_staging() -> None:
     assert "double* host_positions = nullptr;" in state
     assert "double* owned_host_positions = nullptr;" in state
     for retired in (
-        "host_point_positions",
-        "host_point_values",
-        "host_point_gammas",
-        "host_periodic_shifts",
-        "host_periodic_response",
         "host_requested",
-        "owned_host_point_positions",
-        "owned_host_point_values",
-        "owned_host_point_gammas",
-        "owned_host_periodic_shifts",
-        "owned_host_periodic_response",
         "owned_host_requested",
         "owned_host_interaction_descriptors",
         "owned_host_interaction_payload",
@@ -269,28 +254,27 @@ int main() {
   const auto original = batch;
   const generativeqc_xtb_const_buffer_t poison{reinterpret_cast<void*>(1), 8,
                                        GENERATIVEQC_XTB_MEMORY_HOST, 0};
-  for (auto member : {&generativeqc_xtb_batch_t::point_charge_offsets,
-                      &generativeqc_xtb_batch_t::point_charge_positions,
-                      &generativeqc_xtb_batch_t::point_charge_values,
-                      &generativeqc_xtb_batch_t::point_charge_gammas,
-                      &generativeqc_xtb_batch_t::charge_response_offsets,
-                      &generativeqc_xtb_batch_t::cell_matrices,
+  for (auto member : {&generativeqc_xtb_batch_t::cell_matrices,
                       &generativeqc_xtb_batch_t::periodic_axes,
-                      &generativeqc_xtb_batch_t::atomic_potential_shifts,
-                      &generativeqc_xtb_batch_t::charge_response_matrix,
                       &generativeqc_xtb_batch_t::interaction_descriptors,
                       &generativeqc_xtb_batch_t::interaction_payload}) {
     batch.*member = poison;
     assert(validate() == GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED);
     batch = original;
   }
-  for (auto member : {&generativeqc_xtb_batch_t::total_point_charges,
-                      &generativeqc_xtb_batch_t::total_charge_response_elements,
-                      &generativeqc_xtb_batch_t::total_interactions}) {
-    batch.*member = 1;
-    assert(validate() == GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED);
-    batch = original;
-  }
+  batch.total_interactions = 1;
+  assert(validate() == GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED);
+  batch = original;
+  // External point-charge and periodic APCE buffers are admitted by the molecular contract.
+  batch.total_point_charges = 1;
+  assert(validate() == GENERATIVEQC_XTB_STATUS_SUCCESS);
+  batch = original;
+  batch.total_charge_response_elements = 1;
+  assert(validate() == GENERATIVEQC_XTB_STATUS_SUCCESS);
+  batch = original;
+  options.flags |= GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES;
+  assert(validate() == GENERATIVEQC_XTB_STATUS_SUCCESS);
+  options.flags &= ~GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES;
   batch.batch_size = 0;
   assert(validate() == GENERATIVEQC_XTB_STATUS_NOT_SUPPORTED);
   batch.batch_size = -1;

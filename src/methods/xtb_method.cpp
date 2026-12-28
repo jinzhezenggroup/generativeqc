@@ -248,7 +248,9 @@ class Gfn2PreparedCalculation final : public PreparedCalculation {
   std::shared_ptr<Gfn2RuntimeBridge> runtime_;
 };
 
-class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartControls {
+class Gfn2PreparedBatch final : public PreparedBatch,
+                                public BatchWarmStartControls,
+                                public BatchExternalElectrostaticsControls {
  public:
   Gfn2PreparedBatch(const Capabilities& capabilities, core::ContextState& context,
                     std::vector<core::System> systems,
@@ -322,6 +324,19 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
 
   void set_warm_start_updates(bool enabled) override { warm_updates_ = enabled; }
 
+  void set_item_external_electrostatics(
+      std::size_t index, core::ExternalElectrostatics electrostatics) override {
+    if (index >= systems_.size()) {
+      throw MethodError(GENERATIVEQC_STATUS_INVALID_ARGUMENT,
+                        "GFN2-xTB batch item index out of range");
+    }
+    if (periodic_batch_) {
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "external electrostatics is not supported on periodic GFN2-xTB batches");
+    }
+    systems_[index].external_electrostatics = std::move(electrostatics);
+  }
+
  protected:
   std::vector<BatchItemResult> execute_impl(const Coordinates& coordinates,
                                             bool compute_forces) override {
@@ -346,9 +361,18 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
     std::vector<std::vector<double>> target_positions(count);
     std::vector<Gfn2RuntimeBatchItemRequest> runtime_items(count);
     bool any_valid = false;
+    bool any_qmmm = false;
+    bool any_point_charges = false;
 
     for (std::size_t i = 0u; i < count; ++i) {
       auto& result = results[i];
+      const core::ExternalElectrostatics* ext =
+          systems_[i].external_electrostatics.active() ? &systems_[i].external_electrostatics
+                                                       : nullptr;
+      if (ext != nullptr) {
+        any_qmmm = true;
+        if (ext->has_point_charges()) any_point_charges = true;
+      }
       try {
         auto target = geometry::bind_batch_item(systems_[i], coordinates, i, result, backend_,
                                                 bucket_ids_[i]);
@@ -362,7 +386,8 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
                             /*active=*/true,
                             /*warm_start=*/warm_enabled_,
                             /*update_warm_state=*/warm_enabled_ && warm_updates_,
-                            systems_[i].periodic};
+                            systems_[i].periodic,
+                            ext};
       } catch (const std::invalid_argument& error) {
         // Isolate malformed coordinates without mutating this slot's retained
         // warm checkpoint or rebuilding the ragged batch topology.
@@ -381,7 +406,8 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
                             /*active=*/false,
                             /*warm_start=*/false,
                             /*update_warm_state=*/false,
-                            systems_[i].periodic};
+                            systems_[i].periodic,
+                            ext};
       }
     }
 
@@ -390,6 +416,8 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
     Gfn2RuntimeBatchRequest batch_request;
     batch_request.items = runtime_items;
     batch_request.compute_forces = compute_forces;
+    batch_request.compute_atomic_charges = any_qmmm;
+    batch_request.compute_point_charge_forces = compute_forces && any_point_charges;
     batch_request.compute_stress = compute_stress;
     batch_request.allow_warm_fallback = true;
     batch_request.maximum_iterations = static_cast<std::int32_t>(maximum_iterations_);
@@ -433,6 +461,10 @@ class Gfn2PreparedBatch final : public PreparedBatch, public BatchWarmStartContr
         dst.calculation.energy = src.energy;
         dst.calculation.forces = std::move(src.forces);
         dst.calculation.stress = src.stress;
+        if (systems_[i].external_electrostatics.active()) {
+          dst.calculation.mulliken_charges = std::move(src.atomic_charges);
+          dst.calculation.external_point_forces = std::move(src.point_charge_forces);
+        }
         if (src.periodic_energy_diagnostic && src.periodic_energy_diagnostic->available) {
           dst.calculation.gfn2_periodic_energy_diagnostic =
               to_c_periodic_diagnostic(*src.periodic_energy_diagnostic);
