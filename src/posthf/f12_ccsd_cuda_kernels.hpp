@@ -255,6 +255,10 @@ class RhfCcsdCudaEngine {
   [[nodiscard]] std::size_t resident_vvvv_bytes() const noexcept;
   void release_resident_vvvv_cache() noexcept;
 
+  /** Enable or disable batched abcijk tiling for RHF (T) triples primal & VJP. */
+  void set_batched_triples_enabled(bool enabled) noexcept;
+  [[nodiscard]] bool batched_triples_enabled() const noexcept;
+
   void eval_triples_primal(std::span<const double> eps_occ, std::span<const double> eps_vir,
                            std::span<const double> t1, std::span<const double> t2,
                            std::span<const double> ovov_oo, std::span<const double> vo_oov,
@@ -369,6 +373,18 @@ class UhfCcsdCudaEngine {
                               bool packed_lambda = false);
 
   void release_lambda_fp32_cache() noexcept;
+
+  /** Enable or disable budget-adaptive resident FP32 vvvv (aa/bb antisym + ab) contractions. */
+  void set_resident_vvvv_enabled(bool enabled) noexcept;
+  [[nodiscard]] bool has_resident_vvvv_f32_aa() const noexcept;
+  [[nodiscard]] bool has_resident_vvvv_f32_bb() const noexcept;
+  [[nodiscard]] bool has_resident_vvvv_f32_ab() const noexcept;
+  [[nodiscard]] std::size_t resident_vvvv_bytes() const noexcept;
+  void release_resident_vvvv_cache() noexcept;
+
+  /** Enable or disable batched abcijk tiling for UHF (T) triples (aaa/bbb/aab/abb). */
+  void set_batched_triples_enabled(bool enabled) noexcept;
+  [[nodiscard]] bool batched_triples_enabled() const noexcept;
 
   void eval_triples(std::span<const double> eps_oa, std::span<const double> eps_va,
                     std::span<const double> eps_ob, std::span<const double> eps_vb,

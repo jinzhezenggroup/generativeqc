@@ -19,6 +19,7 @@
 #include "runtime/cuda_stack_lease.hpp"
 #include "tensor/cuda_contraction.cuh"
 #include "tensor/cuda_dense_operations.hpp"
+#include "tensor/cuda_ozaki_ii.hpp"
 
 namespace generativeqc::f12::detail::cc_cuda {
 
@@ -49,6 +50,55 @@ inline void cc_col_gemm(cublasHandle_t handle, bool trans_a, bool trans_b, int m
       ops.product(trans_a, trans_b, m, n, k, &alpha, a, lda, b, ldb, &beta, c, ldc);
   ops.detach_borrowed();
   check_cublas(status, context);
+}
+
+/// Unified row-major FP64 GEMM dispatch for RHF/UHF (T) triples contractions.
+/// Routes large batched (T) GEMMs through Ozaki-II CRT+ESC (s=16, 16 INT8 MACs, >=55-bit ESC
+/// guard + transparent native FP64 fallback on small shapes/anomalies), while CuMetal builds
+/// dispatch directly through `tensor::borrowed_dgemm`.
+inline void triples_dgemm_dispatch(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
+                                   std::size_t n, std::size_t k, double alpha, const double* a,
+                                   std::size_t lda, const double* b, std::size_t ldb, double beta,
+                                   double* c, std::size_t ldc, const char* context) {
+  if (m == 0 || n == 0 || k == 0) return;
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasStatus_t st = tensor::borrowed_dgemm(
+      handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha, b,
+      static_cast<int>(ldb), a, static_cast<int>(lda), beta, c, static_cast<int>(ldc));
+#else
+  const cublasStatus_t st = tensor::ozaki_ii::ozaki_ii_dgemm_row_major_if_profitable(
+      handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+      static_cast<int>(k), alpha, a, static_cast<int>(lda), b, static_cast<int>(ldb), beta, c,
+      static_cast<int>(ldc));
+#endif
+  check_cublas(st, context);
+}
+
+/// Unified row-major strided-batched FP64 GEMM dispatch for RHF/UHF (T) triples contractions.
+inline void triples_dgemm_batched_dispatch(cublasHandle_t handle, bool trans_a, bool trans_b,
+                                           std::size_t m, std::size_t n, std::size_t k,
+                                           double alpha, const double* a, std::size_t lda,
+                                           long long stride_a, const double* b, std::size_t ldb,
+                                           long long stride_b, double beta, double* c,
+                                           std::size_t ldc, long long stride_c,
+                                           std::size_t batch_count, const char* context) {
+  if (m == 0 || n == 0 || k == 0 || batch_count == 0) return;
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasStatus_t st = tensor::borrowed_dgemm_strided_batched(
+      handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha, b,
+      static_cast<int>(ldb), stride_b, a, static_cast<int>(lda), stride_a, beta, c,
+      static_cast<int>(ldc), stride_c, static_cast<int>(batch_count));
+#else
+  const cublasStatus_t st = tensor::ozaki_ii::ozaki_ii_dgemm_strided_batched_rm_if_profitable(
+      handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+      static_cast<int>(k), alpha, a, static_cast<int>(lda), stride_a, b, static_cast<int>(ldb),
+      stride_b, beta, c, static_cast<int>(ldc), stride_c, static_cast<int>(batch_count));
+#endif
+  check_cublas(st, context);
 }
 
 template <typename T>

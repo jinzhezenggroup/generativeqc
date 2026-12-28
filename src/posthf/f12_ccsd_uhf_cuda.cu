@@ -4,20 +4,28 @@
 #include <limits>
 #include <stdexcept>
 
-// Keep all UHF (T), MP2-F12, and UCCSD FP64 contractions on native cublasDgemm so
-// ill-conditioned open-shell radical CCSD/Lambda iterations remain bit-exact vs baseline;
-// UHF still retains the full S=16 dd_gemm_cuda speedup.
-#include "f12/generated_f12_df_uccsd_core_cuda.cuh"
+// clang-format off
+// Keep unbatched tall-skinny AOT (T) fallback and MP2-F12 on native FP64; UCCSD/Lambda core,
+// ladder, F12, and batched (T) route large FP64 GEMMs through Ozaki-II CRT+ESC (s=16, >=55-bit
+// ESC guard + transparent native FP64 fallback) on NVIDIA CUDA, while CuMetal retains direct
+// tensor::borrowed_* dispatch.
 #include "f12/generated_f12_mp2_opp_spin_cuda.cuh"
 #include "f12/generated_f12_mp2_same_spin_cuda.cuh"
+#include "f12/generated_f12_uhf_triples_aab_cuda.cuh"
+#include "f12/generated_f12_uhf_triples_ss_cuda.cuh"
+#include "tensor/cuda_ozaki_ii.hpp"
+#include "tensor/cuda_ozaki_int8.cuh"
+#if !defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) || !GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+#define GENERATIVEQC_AOT_CUDA_DGEMM_HOOK generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_if_profitable
+#endif
+#include "f12/generated_f12_df_uccsd_core_cuda.cuh"
 #include "f12/generated_f12_ucc_df_ladder_cuda.cuh"
 #include "f12/generated_f12_ucc_f12_ab_cuda.cuh"
 #include "f12/generated_f12_ucc_f12_ss_cuda.cuh"
-#include "f12/generated_f12_uhf_triples_aab_cuda.cuh"
-#include "f12/generated_f12_uhf_triples_ss_cuda.cuh"
 #include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/f12_ccsd_cuda_kernels.hpp"
 #include "runtime/f12_profile.hpp"
+// clang-format on
 
 namespace generativeqc::f12::detail {
 using namespace cc_cuda;
@@ -99,6 +107,537 @@ __global__ void k_uhf_cast_f64_to_f32(const double* src, float* dst, std::size_t
   if (i < n) dst[i] = static_cast<float>(src[i]);
 }
 
+// --- UHF resident FP32 vvvv (aa/bb antisymmetric + ab) & q-batched cross kernels ---
+
+__global__ void k_uhf_transpose_q_vv_to_vv_q(const float* src, float* dst, std::size_t n_aux,
+                                             std::size_t vv) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= n_aux * vv) return;
+  const std::size_t q = idx / vv;
+  const std::size_t ab = idx - q * vv;
+  dst[ab * n_aux + q] = src[idx];
+}
+
+// Given K_a[(b - a) * v + c, d] = sum_q B_vv[q, a, c] * B_vv[q, b, d] for b in [a+1, v-1],
+// scatter W_asym[(a<b), (c<d)] = K_a[(b-a)*v + d, c] - K_a[(b-a)*v + c, d].
+__global__ void k_uhf_scatter_ka_to_vvvv_asym(const float* ka, float* w_asym, std::size_t a,
+                                              std::size_t v, std::size_t n_asym) {
+  const std::size_t n_b = v - 1 - a;
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= n_b * n_asym) return;
+  const std::size_t db = idx / n_asym;
+  const std::size_t col = idx - db * n_asym;
+  const std::size_t b = a + 1 + db;
+  std::size_t c = 0, d = 0;
+  decode_strict_upper_pair(col, v, c, d);
+  const std::size_t row = encode_strict_upper_pair(a, b, v);
+  const std::size_t base = (db + 1) * v * v;
+  w_asym[row * n_asym + col] = ka[base + d * v + c] - ka[base + c * v + d];
+}
+
+// Pack antisymmetric [pblk, v, v] -> [pblk, n_asym] via 0.5 * (x[c,d] - x[d,c]).
+__global__ void k_uhf_pack_vv_asym(const float* x_p, float* x_asym, std::size_t pblk, std::size_t v,
+                                   std::size_t n_asym) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= pblk * n_asym) return;
+  const std::size_t p = idx / n_asym;
+  const std::size_t col = idx - p * n_asym;
+  std::size_t c = 0, d = 0;
+  decode_strict_upper_pair(col, v, c, d);
+  const std::size_t base = p * v * v;
+  x_asym[idx] = 0.5f * (x_p[base + c * v + d] - x_p[base + d * v + c]);
+}
+
+// Unpack antisymmetric [pblk, n_asym] -> FP64 [pblk, v, v] (a<b: +val, b<a: -val, a==b: 0).
+__global__ void k_uhf_unpack_vv_asym_to_f64(const float* y_asym, double* y_p, std::size_t pblk,
+                                            std::size_t v, std::size_t n_asym, bool accum) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= pblk * n_asym) return;
+  const std::size_t p = idx / n_asym;
+  const std::size_t col = idx - p * n_asym;
+  std::size_t a = 0, b = 0;
+  decode_strict_upper_pair(col, v, a, b);
+  const double val = static_cast<double>(y_asym[idx]);
+  const std::size_t base = p * v * v;
+  if (accum) {
+    y_p[base + a * v + b] += val;
+    y_p[base + b * v + a] -= val;
+  } else {
+    y_p[base + a * v + b] = val;
+    y_p[base + b * v + a] = -val;
+  }
+}
+
+// Scatter K_ab_a[c, b, d] = sum_q B_vv_a[q, a, c] * B_vv_b[q, b, d] into W_ab[(a*vb+b), (c*vb+d)].
+__global__ void k_uhf_scatter_ab_slice(const float* kab_a, float* w_ab, std::size_t a,
+                                       std::size_t va, std::size_t vb) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vab = va * vb;
+  const std::size_t total = va * vb * vb;
+  if (idx >= total) return;
+  const std::size_t c = idx / (vb * vb);
+  const std::size_t rem = idx - c * (vb * vb);
+  const std::size_t b = rem / vb;
+  const std::size_t d = rem - b * vb;
+  w_ab[(a * vb + b) * vab + (c * vb + d)] = kab_a[idx];
+}
+
+__global__ void k_uhf_tr_q_p_ov_to_p_q_ov(const float* src, float* dst, std::size_t qblk,
+                                          std::size_t pblk, std::size_t ov) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= qblk * pblk * ov) return;
+  const std::size_t q = idx / (pblk * ov);
+  const std::size_t rem = idx - q * (pblk * ov);
+  const std::size_t p = rem / ov;
+  const std::size_t x = rem - p * ov;
+  dst[(p * qblk + q) * ov + x] = src[idx];
+}
+
+__global__ void k_uhf_tr_p_v_o_to_v_p_o(const float* src, float* dst, std::size_t pblk,
+                                        std::size_t v, std::size_t o) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= pblk * v * o) return;
+  const std::size_t k = idx % o;
+  const std::size_t rem = idx / o;
+  const std::size_t a = rem % v;
+  const std::size_t p = rem / v;
+  dst[(a * pblk + p) * o + k] = src[idx];
+}
+
+__global__ void k_uhf_tr_q_v_p_o_to_p_v_q_o(const float* src, float* dst, std::size_t qblk,
+                                            std::size_t v, std::size_t pblk, std::size_t o) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= qblk * v * pblk * o) return;
+  const std::size_t k = idx % o;
+  const std::size_t r1 = idx / o;
+  const std::size_t p = r1 % pblk;
+  const std::size_t r2 = r1 / pblk;
+  const std::size_t c = r2 % v;
+  const std::size_t q = r2 / v;
+  dst[((p * v + c) * qblk + q) * o + k] = src[idx];
+}
+
+// --- Batched abcijk UHF (T) kernels (aaa/bbb and aab/abb) ---
+
+// Pack B matrices X[k_b, r, c] (strided by k_stride) contiguously into [B * r, c].
+__global__ void k_uhf_tri_pack_k_rows(const double* base, std::size_t k_stride, double* dst,
+                                      std::size_t B, std::size_t rows, std::size_t cols,
+                                      bool transpose_rc) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t rc = rows * cols;
+  if (idx >= B * rc) return;
+  const std::size_t b = idx / rc;
+  const std::size_t rem = idx - b * rc;
+  if (!transpose_rc) {
+    dst[idx] = base[b * k_stride + rem];
+  } else {
+    // src is [rows, cols], dst is [B * cols, rows]
+    const std::size_t c = rem / rows;
+    const std::size_t r = rem - c * rows;
+    dst[idx] = base[b * k_stride + r * cols + c];
+  }
+}
+
+__global__ void k_uhf_tri_unpack_k_rows_add(const double* src, double* base, std::size_t k_stride,
+                                            std::size_t B, std::size_t rows, std::size_t cols,
+                                            bool transpose_rc) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t rc = rows * cols;
+  if (idx >= B * rc) return;
+  const std::size_t b = idx / rc;
+  const std::size_t rem = idx - b * rc;
+  if (!transpose_rc) {
+    base[b * k_stride + rem] += src[idx];
+  } else {
+    const std::size_t c = rem / rows;
+    const std::size_t r = rem - c * rows;
+    base[b * k_stride + r * cols + c] += src[idx];
+  }
+}
+
+// UHF same-spin (aaa/bbb): scatter src[bk, a, c, b] (swap_bc=true) or src[bk, a, b, c] into
+// w_sum[bk, a, b, c].
+__global__ void k_uhf_tri_ss_accum_w(const double* src, double* w_sum, std::size_t B, std::size_t v,
+                                     double sign, bool swap_bc, bool overwrite) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vv = v * v;
+  const std::size_t vvv = vv * v;
+  if (idx >= B * vvv) return;
+  const std::size_t bk = idx / vvv;
+  const std::size_t r0 = idx - bk * vvv;
+  const std::size_t a = r0 / vv;
+  const std::size_t r1 = r0 - a * vv;
+  const std::size_t b = r1 / v;
+  const std::size_t c = r1 - b * v;
+  const std::size_t sidx = swap_bc ? (((bk * v + a) * v + c) * v + b) : idx;
+  const double val = sign * src[sidx];
+  if (overwrite) {
+    w_sum[idx] = val;
+  } else {
+    w_sum[idx] += val;
+  }
+}
+
+// Transpose [B, v0, v1, v2] along (b, c): dst[bk, a, c, b] = src[bk, a, b, c].
+__global__ void k_uhf_tri_swap_bc(const double* src, double* dst, std::size_t B, std::size_t v0,
+                                  std::size_t v1, std::size_t v2) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t cube = v0 * v1 * v2;
+  if (idx >= B * cube) return;
+  const std::size_t bk = idx / cube;
+  const std::size_t r0 = idx - bk * cube;
+  const std::size_t a = r0 / (v1 * v2);
+  const std::size_t r1 = r0 - a * (v1 * v2);
+  const std::size_t b = r1 / v2;
+  const std::size_t c = r1 - b * v2;
+  dst[((bk * v0 + a) * v2 + c) * v1 + b] = src[idx];
+}
+
+__global__ void k_det_reduce_uhf_tri_ss_e_batch(const double* blk_e, const double* blk_bd,
+                                                std::size_t n_blk, std::size_t B, std::size_t i_occ,
+                                                std::size_t j_occ, std::size_t k0_occ,
+                                                bool do_energy, bool do_rev, double* d_sec_e,
+                                                double* d_e_occ, double* d_beo) {
+  if (threadIdx.x != 0 || blockIdx.x != 0) return;
+  for (std::size_t bk = 0; bk < B; ++bk) {
+    if (do_energy) {
+      double se = 0.0;
+      const double* row = blk_e + bk * n_blk;
+      for (std::size_t b = 0; b < n_blk; ++b) se += row[b];
+      *d_sec_e += se;
+      const double sh = se / 3.0;
+      d_e_occ[i_occ] += sh;
+      d_e_occ[j_occ] += sh;
+      d_e_occ[k0_occ + bk] += sh;
+    }
+    if (do_rev) {
+      double sbd = 0.0;
+      const double* row = blk_bd + bk * n_blk;
+      for (std::size_t b = 0; b < n_blk; ++b) sbd += row[b];
+      d_beo[i_occ] += sbd;
+      d_beo[j_occ] += sbd;
+      d_beo[k0_occ + bk] += sbd;
+    }
+  }
+}
+
+__global__ void k_det_reduce_uhf_tri_aab_e_batch(
+    const double* blk_e, const double* blk_bd, std::size_t n_blk, std::size_t B, std::size_t i_occ,
+    std::size_t j_occ, std::size_t k0_occ, bool do_energy, bool do_rev, double* d_sec_e,
+    double* d_e_occ_maj, double* d_e_occ_min, double* d_beo_maj, double* d_beo_min) {
+  if (threadIdx.x != 0 || blockIdx.x != 0) return;
+  for (std::size_t bk = 0; bk < B; ++bk) {
+    if (do_energy) {
+      double se = 0.0;
+      const double* row = blk_e + bk * n_blk;
+      for (std::size_t b = 0; b < n_blk; ++b) se += row[b];
+      *d_sec_e += se;
+      const double sh = se / 3.0;
+      d_e_occ_maj[i_occ] += sh;
+      d_e_occ_maj[j_occ] += sh;
+      d_e_occ_min[k0_occ + bk] += sh;
+    }
+    if (do_rev) {
+      double sbd = 0.0;
+      const double* row = blk_bd + bk * n_blk;
+      for (std::size_t b = 0; b < n_blk; ++b) sbd += row[b];
+      d_beo_maj[i_occ] += sbd;
+      d_beo_maj[j_occ] += sbd;
+      d_beo_min[k0_occ + bk] += sbd;
+    }
+  }
+}
+
+// Fused batched UHF same-spin (aaa/bbb) energy + VJP kernel over B triples (i < j < k0..k0+B-1).
+// Grid = (blocks_per_triple, B), blockDim = 256.
+__global__ void k_uhf_tri_ss_energy_vjp_batch(
+    const double* w_sum_b, const double* eps_v, const double* eo_sum_b, const double* w_wt_b,
+    const double* t1_i, const double* t1_j, const double* t1_k_b, const double* fov_i,
+    const double* fov_j, const double* fov_k_b, const double* goovv_ij, const double* goovv_jk_b,
+    const double* goovv_ki_b, std::size_t ki_stride, const double* t2_ij, const double* t2_jk_b,
+    const double* t2_ki_b, std::size_t t2ki_stride, std::size_t B, std::size_t v, bool do_energy,
+    bool do_rev, double* d_blk_e, double* d_blk_bd, double* bar_w_sum_b, double* d_bev,
+    double* d_bt1_i, double* d_bt1_j, double* d_bt1_k_b, double* d_bfov_i, double* d_bfov_j,
+    double* d_bfov_k_b, double* d_bgoovv_ij, double* d_bgoovv_jk_b, double* d_bgoovv_ki_b,
+    double* d_bt2_ij, double* d_bt2_jk_b, double* d_bt2_ki_b) {
+  const std::size_t bk = static_cast<std::size_t>(blockIdx.y);
+  const std::size_t r0 =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vv = v * v;
+  const std::size_t vvv = vv * v;
+  __shared__ double sh_e[256];
+  __shared__ double sh_bd[256];
+  double my_e = 0.0;
+  double my_bd = 0.0;
+
+  if (bk < B && r0 < vvv) {
+    const std::size_t idx = bk * vvv + r0;
+    const std::size_t a = r0 / vv;
+    const std::size_t r1 = r0 - a * vv;
+    const std::size_t b = r1 / v;
+    const std::size_t c = r1 - b * v;
+
+    const double* ws = w_sum_b + bk * vvv;
+    const double* t1k = t1_k_b + bk * v;
+    const double* fovk = fov_k_b + bk * v;
+    const double* gjk = goovv_jk_b + bk * vv;
+    const double* gki = goovv_ki_b + bk * ki_stride;
+    const double* t2jk = t2_jk_b + bk * vv;
+    const double* t2ki = t2_ki_b + bk * t2ki_stride;
+
+    const double denom = eo_sum_b[bk] - eps_v[a] - eps_v[b] - eps_v[c];
+    const double inv_d = 1.0 / denom;
+
+    const double w_abc =
+        ws[(a * v + b) * v + c] + ws[(b * v + c) * v + a] + ws[(c * v + a) * v + b];
+    auto v_sum_at = [&](std::size_t p, std::size_t q, std::size_t r) -> double {
+      const std::size_t qr = q * v + r;
+      return t1_i[p] * gjk[qr] + fov_i[p] * t2jk[qr] + t1_j[p] * gki[qr] + fov_j[p] * t2ki[qr] +
+             t1k[p] * goovv_ij[qr] + fovk[p] * t2_ij[qr];
+    };
+    const double v_abc = v_sum_at(a, b, c) + v_sum_at(b, c, a) + v_sum_at(c, a, b);
+
+    if (do_energy) {
+      my_e = (1.0 / 6.0) * w_abc * (w_abc + v_abc) * inv_d;
+    }
+    if (do_rev) {
+      const double wt6 = w_wt_b[bk] / 6.0;
+      // Cyclic symmetry: denom(a,b,c) == denom(b,c,a) == denom(c,a,b), W(a,b,c) == W(b,c,a) ==
+      // W(c,a,b), and V(a,b,c) == V(b,c,a) == V(c,a,b). Hence bar_W and bar_V are cyclic-invariant,
+      // giving bar_w_sum = 3 * bar_W and bar_v_sum = 3 * bar_V.
+      const double bar_w = wt6 * (2.0 * w_abc + v_abc) * inv_d;
+      const double bar_v = wt6 * w_abc * inv_d;
+      bar_w_sum_b[idx] = 3.0 * bar_w;
+      const double bvs = 3.0 * bar_v;
+
+      my_bd = -wt6 * w_abc * (w_abc + v_abc) * inv_d * inv_d;
+      atomicAdd(d_bev + a, -my_bd);
+      atomicAdd(d_bev + b, -my_bd);
+      atomicAdd(d_bev + c, -my_bd);
+
+      const std::size_t bc = b * v + c;
+      atomicAdd(d_bt1_i + a, bvs * gjk[bc]);
+      atomicAdd(d_bgoovv_jk_b + bk * vv + bc, bvs * t1_i[a]);
+      atomicAdd(d_bfov_i + a, bvs * t2jk[bc]);
+      atomicAdd(d_bt2_jk_b + bk * vv + bc, bvs * fov_i[a]);
+
+      atomicAdd(d_bt1_j + a, bvs * gki[bc]);
+      atomicAdd(d_bgoovv_ki_b + bk * ki_stride + bc, bvs * t1_j[a]);
+      atomicAdd(d_bfov_j + a, bvs * t2ki[bc]);
+      atomicAdd(d_bt2_ki_b + bk * t2ki_stride + bc, bvs * fov_j[a]);
+
+      atomicAdd(d_bt1_k_b + bk * v + a, bvs * goovv_ij[bc]);
+      atomicAdd(d_bgoovv_ij + bc, bvs * t1k[a]);
+      atomicAdd(d_bfov_k_b + bk * v + a, bvs * t2_ij[bc]);
+      atomicAdd(d_bt2_ij + bc, bvs * fovk[a]);
+    }
+  }
+  sh_e[threadIdx.x] = my_e;
+  sh_bd[threadIdx.x] = my_bd;
+  __syncthreads();
+  for (unsigned int s = 128; s > 0; s >>= 1) {
+    if (threadIdx.x < s) {
+      sh_e[threadIdx.x] += sh_e[threadIdx.x + s];
+      sh_bd[threadIdx.x] += sh_bd[threadIdx.x + s];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0 && bk < B) {
+    const std::size_t bidx =
+        bk * static_cast<std::size_t>(gridDim.x) + static_cast<std::size_t>(blockIdx.x);
+    if (do_energy) d_blk_e[bidx] = sh_e[0];
+    if (do_rev) d_blk_bd[bidx] = sh_bd[0];
+  }
+}
+
+// UHF mixed-spin (aab/abb): scatter into W[bk, a, b, c] (shape [B, vmaj, vmaj, vmin]).
+// mode 0: W[bk,a,b,c] += sign * (src[bk,a,b,c] - src[bk,b,a,c])       (src shape [B, va, va, vb])
+// mode 1: W[bk,a,b,c] += sign * src[bk,c,b,a]                         (src shape [B, vb, va, va])
+// mode 2: W[bk,a,b,c] += sign * (src[bk,a,c,b] - src[bk,b,c,a])       (src shape [B, va, vb, va])
+// mode 3: W[bk,a,b,c] += sign * src[bk,c,a,b]                         (src shape [B, vb, va, va])
+__global__ void k_uhf_tri_aab_accum_w(const double* src, double* w_b, std::size_t B, std::size_t va,
+                                      std::size_t vb, double sign, int mode, bool overwrite) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vab = va * vb;
+  const std::size_t cube = va * vab;
+  if (idx >= B * cube) return;
+  const std::size_t bk = idx / cube;
+  const std::size_t r0 = idx - bk * cube;
+  const std::size_t a = r0 / vab;
+  const std::size_t r1 = r0 - a * vab;
+  const std::size_t b = r1 / vb;
+  const std::size_t c = r1 - b * vb;
+  double val = 0.0;
+  if (mode == 0) {
+    const double* sb = src + bk * cube;
+    val = sign * (sb[(a * va + b) * vb + c] - sb[(b * va + a) * vb + c]);
+  } else if (mode == 1) {
+    const double* sb = src + bk * (vb * va * va);
+    val = sign * sb[(c * va + b) * va + a];
+  } else if (mode == 2) {
+    const double* sb = src + bk * (va * vb * va);
+    val = sign * (sb[(a * vb + c) * va + b] - sb[(b * vb + c) * va + a]);
+  } else {
+    const double* sb = src + bk * (vb * va * va);
+    val = sign * sb[(c * va + a) * va + b];
+  }
+  if (overwrite) {
+    w_b[idx] = val;
+  } else {
+    w_b[idx] += val;
+  }
+}
+
+// Gather bar_W[bk, a, b, c] for UHF aab reverse GEMMs (exact even when input t2aa is
+// non-antisymmetric):
+// mode 0: dst[bk, a, b, c] = scale * (bar_W[bk, a, b, c] - bar_W[bk, b, a, c])  (shape
+// [B,va,va,vb]) mode 1: dst[bk, c, b, a] = scale * bar_W[bk, a, b, c] (shape [B,vb,va,va]) mode 2:
+// dst[bk, a, c, b] = scale * (bar_W[bk, a, b, c] - bar_W[bk, b, a, c])  (shape [B,va,vb,va]) mode
+// 3: dst[bk, c, a, b] = scale * bar_W[bk, a, b, c]                          (shape [B,vb,va,va])
+__global__ void k_uhf_tri_aab_gather_barw(const double* bar_w, double* dst, std::size_t B,
+                                          std::size_t va, std::size_t vb, double scale, int mode) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vab = va * vb;
+  const std::size_t cube = va * vab;
+  if (idx >= B * cube) return;
+  const std::size_t bk = idx / cube;
+  const std::size_t r0 = idx - bk * cube;
+  const std::size_t a = r0 / vab;
+  const std::size_t r1 = r0 - a * vab;
+  const std::size_t b = r1 / vb;
+  const std::size_t c = r1 - b * vb;
+  const double* bw = bar_w + bk * cube;
+  if (mode == 0) {
+    dst[idx] = scale * (bw[(a * va + b) * vb + c] - bw[(b * va + a) * vb + c]);
+  } else if (mode == 1) {
+    dst[bk * (vb * va * va) + (c * va + b) * va + a] = scale * bw[r0];
+  } else if (mode == 2) {
+    dst[bk * (va * vb * va) + (a * vb + c) * va + b] =
+        scale * (bw[(a * va + b) * vb + c] - bw[(b * va + a) * vb + c]);
+  } else {
+    dst[bk * (vb * va * va) + (c * va + a) * va + b] = scale * bw[r0];
+  }
+}
+
+// Fused batched UHF mixed-spin (aab/abb) energy + VJP kernel over B triples (i < j, k =
+// k0..k0+B-1). Grid = (blocks_per_triple, B), blockDim = 256.
+__global__ void k_uhf_tri_aab_energy_vjp_batch(
+    const double* w_b, const double* eps_va, const double* eps_vb, const double* eo_sum_b,
+    const double* w_wt_b, const double* t1a_i, const double* t1a_j, const double* t1b_k_b,
+    const double* fov_a_i, const double* fov_a_j, const double* fov_b_k_b,
+    const double* goovv_aa_ij, const double* goovv_ab_ik_b, const double* goovv_ab_jk_b,
+    const double* t2aa_ij, const double* t2ab_ik_b, const double* t2ab_jk_b, std::size_t B,
+    std::size_t va, std::size_t vb, bool do_energy, bool do_rev, double* d_blk_e, double* d_blk_bd,
+    double* bar_w_b, double* d_bev_maj, double* d_bev_min, double* d_bt1a_i, double* d_bt1a_j,
+    double* d_bt1b_k_b, double* d_bfov_a_i, double* d_bfov_a_j, double* d_bfov_b_k_b,
+    double* d_bgoovv_aa_ij, double* d_bgoovv_ab_ik_b, double* d_bgoovv_ab_jk_b, double* d_bt2aa_ij,
+    double* d_bt2ab_ik_b, double* d_bt2ab_jk_b) {
+  const std::size_t bk = static_cast<std::size_t>(blockIdx.y);
+  const std::size_t r0 =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vab = va * vb;
+  const std::size_t cube = va * vab;
+  __shared__ double sh_e[256];
+  __shared__ double sh_bd[256];
+  double my_e = 0.0;
+  double my_bd = 0.0;
+
+  if (bk < B && r0 < cube) {
+    const std::size_t idx = bk * cube + r0;
+    const std::size_t a = r0 / vab;
+    const std::size_t r1 = r0 - a * vab;
+    const std::size_t b = r1 / vb;
+    const std::size_t c = r1 - b * vb;
+
+    const double* gik = goovv_ab_ik_b + bk * vab;
+    const double* gjk = goovv_ab_jk_b + bk * vab;
+    const double* t2ik = t2ab_ik_b + bk * vab;
+    const double* t2jk = t2ab_jk_b + bk * vab;
+    const double* t1bk = t1b_k_b + bk * vb;
+    const double* fovbk = fov_b_k_b + bk * vb;
+
+    const double denom = eo_sum_b[bk] - eps_va[a] - eps_va[b] - eps_vb[c];
+    const double inv_d = 1.0 / denom;
+    const double w_val = w_b[idx];
+    const std::size_t bc = b * vb + c;
+    const std::size_t ac = a * vb + c;
+    const std::size_t ab = a * va + b;
+    const double v_val = (t1a_i[a] * gjk[bc] + fov_a_i[a] * t2jk[bc]) -
+                         (t1a_i[b] * gjk[ac] + fov_a_i[b] * t2jk[ac]) -
+                         (t1a_j[a] * gik[bc] + fov_a_j[a] * t2ik[bc]) +
+                         (t1a_j[b] * gik[ac] + fov_a_j[b] * t2ik[ac]) + t1bk[c] * goovv_aa_ij[ab] +
+                         fovbk[c] * t2aa_ij[ab];
+
+    if (do_energy) {
+      my_e = 0.5 * w_val * (w_val + v_val) * inv_d;
+    }
+    if (do_rev) {
+      const double wt2 = 0.5 * w_wt_b[bk];
+      const double bar_w = wt2 * (2.0 * w_val + v_val) * inv_d;
+      const double bar_v = wt2 * w_val * inv_d;
+      bar_w_b[idx] = bar_w;
+
+      my_bd = -wt2 * w_val * (w_val + v_val) * inv_d * inv_d;
+      atomicAdd(d_bev_maj + a, -my_bd);
+      atomicAdd(d_bev_maj + b, -my_bd);
+      atomicAdd(d_bev_min + c, -my_bd);
+
+      atomicAdd(d_bt1a_i + a, bar_v * gjk[bc]);
+      atomicAdd(d_bt1a_i + b, -bar_v * gjk[ac]);
+      atomicAdd(d_bgoovv_ab_jk_b + bk * vab + bc, bar_v * t1a_i[a]);
+      atomicAdd(d_bgoovv_ab_jk_b + bk * vab + ac, -bar_v * t1a_i[b]);
+      atomicAdd(d_bfov_a_i + a, bar_v * t2jk[bc]);
+      atomicAdd(d_bfov_a_i + b, -bar_v * t2jk[ac]);
+      atomicAdd(d_bt2ab_jk_b + bk * vab + bc, bar_v * fov_a_i[a]);
+      atomicAdd(d_bt2ab_jk_b + bk * vab + ac, -bar_v * fov_a_i[b]);
+
+      atomicAdd(d_bt1a_j + a, -bar_v * gik[bc]);
+      atomicAdd(d_bt1a_j + b, bar_v * gik[ac]);
+      atomicAdd(d_bgoovv_ab_ik_b + bk * vab + bc, -bar_v * t1a_j[a]);
+      atomicAdd(d_bgoovv_ab_ik_b + bk * vab + ac, bar_v * t1a_j[b]);
+      atomicAdd(d_bfov_a_j + a, -bar_v * t2ik[bc]);
+      atomicAdd(d_bfov_a_j + b, bar_v * t2ik[ac]);
+      atomicAdd(d_bt2ab_ik_b + bk * vab + bc, -bar_v * fov_a_j[a]);
+      atomicAdd(d_bt2ab_ik_b + bk * vab + ac, bar_v * fov_a_j[b]);
+
+      atomicAdd(d_bt1b_k_b + bk * vb + c, bar_v * goovv_aa_ij[ab]);
+      atomicAdd(d_bgoovv_aa_ij + ab, bar_v * t1bk[c]);
+      atomicAdd(d_bfov_b_k_b + bk * vb + c, bar_v * t2aa_ij[ab]);
+      atomicAdd(d_bt2aa_ij + ab, bar_v * fovbk[c]);
+    }
+  }
+  sh_e[threadIdx.x] = my_e;
+  sh_bd[threadIdx.x] = my_bd;
+  __syncthreads();
+  for (unsigned int s = 128; s > 0; s >>= 1) {
+    if (threadIdx.x < s) {
+      sh_e[threadIdx.x] += sh_e[threadIdx.x + s];
+      sh_bd[threadIdx.x] += sh_bd[threadIdx.x + s];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0 && bk < B) {
+    const std::size_t bidx =
+        bk * static_cast<std::size_t>(gridDim.x) + static_cast<std::size_t>(blockIdx.x);
+    if (do_energy) d_blk_e[bidx] = sh_e[0];
+    if (do_rev) d_blk_bd[bidx] = sh_bd[0];
+  }
+}
+
 __global__ void k_uhf_accum_f32_to_f64(double* dst, const float* src, std::size_t n) {
   const std::size_t i =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
@@ -172,28 +711,42 @@ inline void uhf_rm_gemm_f64(cublasHandle_t handle, bool trans_a, bool trans_b, s
                             std::size_t n, std::size_t k, double alpha, const double* a,
                             const double* b, double beta, double* c, const char* context) {
   if (m == 0 || n == 0 || k == 0) return;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   const int lda = static_cast<int>(trans_a ? m : k);
   const int ldb = static_cast<int>(trans_b ? k : n);
   const int ldc = static_cast<int>(n);
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   check_cublas(tensor::borrowed_dgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
                                       static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
                context);
+#else
+  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_row_major_if_profitable(
+                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+                   static_cast<int>(k), alpha, a, lda, b, ldb, beta, c, ldc),
+               context);
+#endif
 }
 
 inline void uhf_rm_gemm_f32(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
                             std::size_t n, std::size_t k, float alpha, const float* a,
                             const float* b, float beta, float* c, const char* context) {
   if (m == 0 || n == 0 || k == 0) return;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   const int lda = static_cast<int>(trans_a ? m : k);
   const int ldb = static_cast<int>(trans_b ? k : n);
   const int ldc = static_cast<int>(n);
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   check_cublas(tensor::borrowed_sgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
                                       static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
                context);
+#else
+  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_sgemm_row_major_if_enabled(
+                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+                   static_cast<int>(k), alpha, a, lda, b, ldb, beta, c, ldc),
+               context);
+#endif
 }
 
 inline void uhf_rm_gemm_batched_f64(cublasHandle_t handle, bool trans_a, bool trans_b,
@@ -203,16 +756,24 @@ inline void uhf_rm_gemm_batched_f64(cublasHandle_t handle, bool trans_a, bool tr
                                     std::size_t batch, const char* context, int row_pitch_a = 0,
                                     int row_pitch_b = 0) {
   if (m == 0 || n == 0 || k == 0 || batch == 0) return;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   const int lda = row_pitch_a ? row_pitch_a : static_cast<int>(trans_a ? m : k);
   const int ldb = row_pitch_b ? row_pitch_b : static_cast<int>(trans_b ? k : n);
   const int ldc = static_cast<int>(n);
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   check_cublas(
       tensor::borrowed_dgemm_strided_batched(
           handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha,
           b, ldb, stride_b, a, lda, stride_a, beta, c, ldc, stride_c, static_cast<int>(batch)),
       context);
+#else
+  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_strided_batched_rm_if_profitable(
+                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+                   static_cast<int>(k), alpha, a, lda, stride_a, b, ldb, stride_b, beta, c, ldc,
+                   stride_c, static_cast<int>(batch)),
+               context);
+#endif
 }
 
 // [Q, row, col] -> [row, Q, col]. Inputs are resident DF slices. Outputs
@@ -542,9 +1103,25 @@ struct UhfCcsdCudaEngine::Impl {
   CcDeviceBuffer<float> d_lam_f32_bwex_aa, d_lam_f32_bwex_bb, d_lam_f32_bwex_ba_b,
       d_lam_f32_bwex_ab_a;
   CcDeviceBuffer<float> d_lam_f32_arena;
+  CcDeviceBuffer<float> d_lam_f32_ul_eff_aa, d_lam_f32_ul_eff_bb;
+  CcDeviceBuffer<float> d_lam_f32_ul_eff_ab, d_lam_f32_ur_eff_ab;
   CcDeviceBuffer<double> d_lam_bt1a, d_lam_bt1b, d_lam_bt2aa, d_lam_bt2ab, d_lam_bt2bb;
   bool lam_f32_integrals_ready{false};
   bool lam_f32_state_ready{false};
+  bool lam_f32_u_eff_ready{false};
+
+  // Budget-adaptive UHF resident FP32 vvvv caches (aa/bb antisymmetric + ab).
+  CcDeviceBuffer<float> d_f32_vvvv_aa_asym;
+  CcDeviceBuffer<float> d_f32_vvvv_bb_asym;
+  CcDeviceBuffer<float> d_f32_vvvv_ab;
+  bool resident_vvvv_enabled{true};
+  bool batched_triples_enabled{true};
+  bool vvvv_f32_aa_attempted{false};
+  bool vvvv_f32_aa_ready{false};
+  bool vvvv_f32_bb_attempted{false};
+  bool vvvv_f32_bb_ready{false};
+  bool vvvv_f32_ab_attempted{false};
+  bool vvvv_f32_ab_ready{false};
 
   struct HoistPlan {
     std::size_t q_aux{0};
@@ -556,6 +1133,323 @@ struct UhfCcsdCudaEngine::Impl {
     std::size_t fp32_arena{0};
     bool generated_primal{false};
   };
+
+  void release_resident_vvvv_cache() noexcept {
+    if (ctx.stream != nullptr) (void)cudaStreamSynchronize(ctx.stream);
+    d_f32_vvvv_aa_asym = {};
+    d_f32_vvvv_bb_asym = {};
+    d_f32_vvvv_ab = {};
+    vvvv_f32_aa_ready = false;
+    vvvv_f32_aa_attempted = false;
+    vvvv_f32_bb_ready = false;
+    vvvv_f32_bb_attempted = false;
+    vvvv_f32_ab_ready = false;
+    vvvv_f32_ab_attempted = false;
+  }
+
+  std::size_t resident_vvvv_bytes() const noexcept {
+    return (d_f32_vvvv_aa_asym.size() + d_f32_vvvv_bb_asym.size() + d_f32_vvvv_ab.size()) *
+           sizeof(float);
+  }
+
+  bool check_uhf_vvvv_admission(std::size_t vvvv_bytes,
+                                std::size_t build_scratch_bytes) const noexcept {
+    constexpr std::size_t kHardTotalVramCapBytes = 40000ULL * (1ULL << 20);
+    constexpr std::size_t kSafetyReserveBytes = 3ULL << 30;
+    const std::size_t peak_need = vvvv_bytes + build_scratch_bytes;
+    std::size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) {
+      (void)cudaGetLastError();
+      return false;
+    }
+    if (peak_need > (free_b * 80) / 100) return false;
+    const std::size_t used_b = (total_b > free_b) ? (total_b - free_b) : 0;
+    if (used_b + peak_need + kSafetyReserveBytes > kHardTotalVramCapBytes) return false;
+    if (device_memory_budget_bytes > 0) {
+      const std::size_t margin =
+          std::min<std::size_t>(256ULL << 20, device_memory_budget_bytes / 10);
+      if (used_b + peak_need + margin > device_memory_budget_bytes) return false;
+    }
+    return true;
+  }
+
+  bool ensure_uhf_vvvv_ss_f32(bool is_alpha, const float* d_bvv_f32) {
+    if (!resident_vvvv_enabled || d_bvv_f32 == nullptr) return false;
+    bool& ready = is_alpha ? vvvv_f32_aa_ready : vvvv_f32_bb_ready;
+    bool& attempted = is_alpha ? vvvv_f32_aa_attempted : vvvv_f32_bb_attempted;
+    CcDeviceBuffer<float>& dst = is_alpha ? d_f32_vvvv_aa_asym : d_f32_vvvv_bb_asym;
+    if (ready) return true;
+    if (attempted) return false;
+    attempted = true;
+    const std::size_t v_s = is_alpha ? va : vb;
+    if (v_s < 12 || n_aux == 0 || 2 * n_aux <= v_s) return false;
+    const std::size_t vv_s = v_s * v_s;
+    const std::size_t n_asym = v_s * (v_s - 1) / 2;
+    if (n_asym > std::numeric_limits<std::size_t>::max() / n_asym) return false;
+    const std::size_t elems = n_asym * n_asym;
+    if (elems > std::numeric_limits<std::size_t>::max() / sizeof(float)) return false;
+    const std::size_t vvvv_bytes = elems * sizeof(float);
+    const std::size_t scratch_bytes = (n_aux * vv_s + v_s * vv_s) * sizeof(float);
+    if (!check_uhf_vvvv_admission(vvvv_bytes, scratch_bytes)) return false;
+    F12ProfileScope prof_vb(is_alpha ? "uhf_vvvv_f32_aa_build" : "uhf_vvvv_f32_bb_build",
+                            /*gpu_sync=*/false);
+    try {
+      CcDeviceBuffer<float> w_asym(elems);
+      CcDeviceBuffer<float> d_bt(vv_s * n_aux);
+      CcDeviceBuffer<float> d_ka(v_s * vv_s);
+      StreamSyncOnUnwind build_guard(ctx.stream);
+      constexpr unsigned int kThreads = 256;
+      k_uhf_transpose_q_vv_to_vv_q<<<static_cast<unsigned>((n_aux * vv_s + kThreads - 1) /
+                                                           kThreads),
+                                     kThreads, 0, ctx.stream>>>(d_bvv_f32, d_bt.data(), n_aux,
+                                                                vv_s);
+      cublasHandle_t bh = ctx.blas_ctx.handle();
+      for (std::size_t a = 0; a + 1 < v_s; ++a) {
+        const std::size_t n_b = v_s - a;
+        const float* bt_a = d_bt.data() + a * v_s * n_aux;
+        uhf_rm_gemm_f32(bh, false, true, n_b * v_s, v_s, n_aux, 1.0f, bt_a, bt_a, 0.0f, d_ka.data(),
+                        "uhf_build_vvvv_ss K_a");
+        const std::size_t n_out = (v_s - 1 - a) * n_asym;
+        k_uhf_scatter_ka_to_vvvv_asym<<<static_cast<unsigned>((n_out + kThreads - 1) / kThreads),
+                                        kThreads, 0, ctx.stream>>>(d_ka.data(), w_asym.data(), a,
+                                                                   v_s, n_asym);
+      }
+      check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_build_vvvv_ss");
+      build_guard.dismiss();
+      dst = std::move(w_asym);
+      ready = true;
+      return true;
+    } catch (...) {
+      (void)cudaGetLastError();
+      dst = {};
+      ready = false;
+      return false;
+    }
+  }
+
+  bool ensure_uhf_vvvv_ab_f32(const float* d_ba_vv_f32, const float* d_bb_vv_f32) {
+    if (!resident_vvvv_enabled || d_ba_vv_f32 == nullptr || d_bb_vv_f32 == nullptr) return false;
+    if (vvvv_f32_ab_ready) return true;
+    if (vvvv_f32_ab_attempted) return false;
+    vvvv_f32_ab_attempted = true;
+    if (va < 12 || vb < 12 || n_aux == 0 || 2 * n_aux <= std::min(va, vb)) return false;
+    const std::size_t vaa = va * va, vbb = vb * vb, vab = va * vb;
+    if (vab > std::numeric_limits<std::size_t>::max() / vab) return false;
+    const std::size_t elems = vab * vab;
+    if (elems > std::numeric_limits<std::size_t>::max() / sizeof(float)) return false;
+    const std::size_t vvvv_bytes = elems * sizeof(float);
+    const std::size_t scratch_bytes = (n_aux * (vaa + vbb) + va * vbb) * sizeof(float);
+    if (!check_uhf_vvvv_admission(vvvv_bytes, scratch_bytes)) return false;
+    F12ProfileScope prof_vb("uhf_vvvv_f32_ab_build", /*gpu_sync=*/false);
+    try {
+      CcDeviceBuffer<float> w_ab(elems);
+      CcDeviceBuffer<float> d_bta(vaa * n_aux);
+      CcDeviceBuffer<float> d_btb(vbb * n_aux);
+      CcDeviceBuffer<float> d_kab_a(va * vbb);
+      StreamSyncOnUnwind build_guard(ctx.stream);
+      constexpr unsigned int kThreads = 256;
+      k_uhf_transpose_q_vv_to_vv_q<<<static_cast<unsigned>((n_aux * vaa + kThreads - 1) / kThreads),
+                                     kThreads, 0, ctx.stream>>>(d_ba_vv_f32, d_bta.data(), n_aux,
+                                                                vaa);
+      k_uhf_transpose_q_vv_to_vv_q<<<static_cast<unsigned>((n_aux * vbb + kThreads - 1) / kThreads),
+                                     kThreads, 0, ctx.stream>>>(d_bb_vv_f32, d_btb.data(), n_aux,
+                                                                vbb);
+      cublasHandle_t bh = ctx.blas_ctx.handle();
+      const unsigned int blk_s = static_cast<unsigned>((va * vbb + kThreads - 1) / kThreads);
+      for (std::size_t a = 0; a < va; ++a) {
+        const float* bta_a = d_bta.data() + a * va * n_aux;
+        uhf_rm_gemm_f32(bh, false, true, va, vbb, n_aux, 1.0f, bta_a, d_btb.data(), 0.0f,
+                        d_kab_a.data(), "uhf_build_vvvv_ab K_a");
+        k_uhf_scatter_ab_slice<<<blk_s, kThreads, 0, ctx.stream>>>(d_kab_a.data(), w_ab.data(), a,
+                                                                   va, vb);
+      }
+      check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_build_vvvv_ab");
+      build_guard.dismiss();
+      d_f32_vvvv_ab = std::move(w_ab);
+      vvvv_f32_ab_ready = true;
+      return true;
+    } catch (...) {
+      (void)cudaGetLastError();
+      d_f32_vvvv_ab = {};
+      vvvv_f32_ab_ready = false;
+      return false;
+    }
+  }
+
+  void contract_uhf_vvvv_ss_f32_to_f64(const float* w_asym, const float* x_p, double* y_p_f64,
+                                       std::size_t n_p, std::size_t v_s, bool accum,
+                                       bool transpose_w) {
+    if (n_p == 0 || v_s < 2) return;
+    F12ProfileScope prof_vc("uhf_vvvv_f32_ss_contract", /*gpu_sync=*/false);
+    const std::size_t vv_s = v_s * v_s;
+    const std::size_t n_asym = v_s * (v_s - 1) / 2;
+    constexpr std::size_t kScratchCap = 192ULL << 20;
+    const std::size_t p_chunk =
+        std::max<std::size_t>(1, std::min(n_p, kScratchCap / (2 * n_asym * sizeof(float))));
+    CcDeviceBuffer<float> d_xa(p_chunk * n_asym);
+    CcDeviceBuffer<float> d_ya(p_chunk * n_asym);
+    StreamSyncOnUnwind contract_guard(ctx.stream);
+    cublasHandle_t bh = ctx.blas_ctx.handle();
+    constexpr unsigned int kThreads = 256;
+    for (std::size_t p0 = 0; p0 < n_p; p0 += p_chunk) {
+      const std::size_t pb = std::min(p_chunk, n_p - p0);
+      const unsigned int blk = static_cast<unsigned>((pb * n_asym + kThreads - 1) / kThreads);
+      k_uhf_pack_vv_asym<<<blk, kThreads, 0, ctx.stream>>>(x_p + p0 * vv_s, d_xa.data(), pb, v_s,
+                                                           n_asym);
+      uhf_rm_gemm_f32(bh, false, transpose_w, pb, n_asym, n_asym, 1.0f, d_xa.data(), w_asym, 0.0f,
+                      d_ya.data(), "uhf_vvvv_f32 ss");
+      if (!accum) {
+        check_cuda(cudaMemsetAsync(y_p_f64 + p0 * vv_s, 0, pb * vv_s * sizeof(double), ctx.stream),
+                   "zero uhf_vvvv_ss diag");
+      }
+      k_uhf_unpack_vv_asym_to_f64<<<blk, kThreads, 0, ctx.stream>>>(
+          d_ya.data(), y_p_f64 + p0 * vv_s, pb, v_s, n_asym, accum);
+    }
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_vvvv_f32 ss");
+    contract_guard.dismiss();
+  }
+
+  void contract_uhf_vvvv_ab_f32_to_f64(const float* x_p, double* y_p_f64, std::size_t n_p,
+                                       bool accum, bool transpose_w) {
+    if (n_p == 0 || va == 0 || vb == 0) return;
+    F12ProfileScope prof_vc("uhf_vvvv_f32_ab_contract", /*gpu_sync=*/false);
+    const std::size_t vab = va * vb;
+    constexpr std::size_t kScratchCap = 192ULL << 20;
+    const std::size_t p_chunk =
+        std::max<std::size_t>(1, std::min(n_p, kScratchCap / (vab * sizeof(float))));
+    CcDeviceBuffer<float> d_y_tmp(p_chunk * vab);
+    StreamSyncOnUnwind contract_guard(ctx.stream);
+    cublasHandle_t bh = ctx.blas_ctx.handle();
+    for (std::size_t p0 = 0; p0 < n_p; p0 += p_chunk) {
+      const std::size_t pb = std::min(p_chunk, n_p - p0);
+      uhf_rm_gemm_f32(bh, false, transpose_w, pb, vab, vab, 1.0f, x_p + p0 * vab,
+                      d_f32_vvvv_ab.data(), 0.0f, d_y_tmp.data(), "uhf_vvvv_f32 ab");
+      if (!accum) {
+        check_cuda(cudaMemsetAsync(y_p_f64 + p0 * vab, 0, pb * vab * sizeof(double), ctx.stream),
+                   "zero uhf_vvvv_ab");
+      }
+      launch_uhf_accum_f32_to_f64(y_p_f64 + p0 * vab, d_y_tmp.data(), pb * vab, ctx.stream);
+    }
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_vvvv_f32 ab");
+    contract_guard.dismiss();
+  }
+
+  // O(Q P O V^2) t1 cross-terms + H_p for UHF same-spin forward resident-vvvv_f32.
+  void accum_uhf_ss_cross_and_hp_f32(std::size_t o_s, std::size_t v_s, std::size_t p_tot,
+                                     const float* tau_p, const float* t1, const float* bov_f32,
+                                     const float* bvv_f32, double* yp_f64, double* hp_f64,
+                                     std::size_t p_tile) {
+    if (p_tot == 0 || o_s == 0 || v_s == 0) return;
+    const std::size_t oo_s = o_s * o_s, ov_s = o_s * v_s, vv_s = v_s * v_s;
+    const std::size_t pblk_max = std::min(p_tot, std::max<std::size_t>(1, p_tile));
+    CcDeviceBuffer<float> d_gl(pblk_max * ov_s);
+    CcDeviceBuffer<float> d_gr(pblk_max * ov_s);
+    CcDeviceBuffer<float> d_ul(pblk_max * ov_s);
+    CcDeviceBuffer<float> d_ur(pblk_max * ov_s);
+    CcDeviceBuffer<float> d_dh(pblk_max * oo_s);
+    CcDeviceBuffer<float> d_dy(pblk_max * vv_s);
+    StreamSyncOnUnwind cross_guard(ctx.stream);
+    cublasHandle_t bh = ctx.blas_ctx.handle();
+    for (std::size_t p0 = 0; p0 < p_tot; p0 += pblk_max) {
+      const std::size_t pb = std::min(pblk_max, p_tot - p0);
+      const float* tp = tau_p + p0 * vv_s;
+      check_cuda(cudaMemsetAsync(d_ul.data(), 0, pb * ov_s * sizeof(float), ctx.stream), "zero ul");
+      check_cuda(cudaMemsetAsync(d_ur.data(), 0, pb * ov_s * sizeof(float), ctx.stream), "zero ur");
+      check_cuda(cudaMemsetAsync(d_dh.data(), 0, pb * oo_s * sizeof(float), ctx.stream), "zero dh");
+      for (std::size_t q = 0; q < n_aux; ++q) {
+        const float* bov_q = bov_f32 + q * ov_s;
+        const float* bvv_q = bvv_f32 + q * vv_s;
+        uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tp,
+                                static_cast<long long>(vv_s), 0.0f, d_gl.data(),
+                                static_cast<long long>(ov_s), pb, "uhf_vvvv_ss GL");
+        uhf_rm_gemm_f32(bh, false, true, pb * o_s, o_s, v_s, 1.0f, d_gl.data(), bov_q, 1.0f,
+                        d_dh.data(), "uhf_vvvv_ss dH");
+        uhf_rm_gemm_f32(bh, false, true, pb * o_s, v_s, v_s, 1.0f, d_gl.data(), bvv_q, 1.0f,
+                        d_ul.data(), "uhf_vvvv_ss UL");
+        uhf_rm_gemm_f32(bh, false, true, pb * v_s, o_s, v_s, 1.0f, tp, bov_q, 0.0f, d_gr.data(),
+                        "uhf_vvvv_ss GR");
+        uhf_rm_gemm_batched_f32(bh, false, false, v_s, o_s, v_s, 1.0f, bvv_q, 0, d_gr.data(),
+                                static_cast<long long>(ov_s), 1.0f, d_ur.data(),
+                                static_cast<long long>(ov_s), pb, "uhf_vvvv_ss UR");
+      }
+      launch_uhf_accum_f32_to_f64(hp_f64 + p0 * oo_s, d_dh.data(), pb * oo_s, ctx.stream);
+      uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1, 0, d_ul.data(),
+                              static_cast<long long>(ov_s), 0.0f, d_dy.data(),
+                              static_cast<long long>(vv_s), pb, "uhf_vvvv_ss -t1T*UL");
+      uhf_rm_gemm_f32(bh, false, false, pb * v_s, v_s, o_s, -1.0f, d_ur.data(), t1, 1.0f,
+                      d_dy.data(), "uhf_vvvv_ss -UR*t1");
+      uhf_rm_gemm_f32(bh, false, false, pb * o_s, v_s, o_s, 1.0f, d_dh.data(), t1, 0.0f,
+                      d_gl.data(), "uhf_vvvv_ss dH*t1");
+      uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, 1.0f, t1, 0, d_gl.data(),
+                              static_cast<long long>(ov_s), 1.0f, d_dy.data(),
+                              static_cast<long long>(vv_s), pb, "uhf_vvvv_ss +t1T*dH*t1");
+      launch_uhf_accum_f32_to_f64(yp_f64 + p0 * vv_s, d_dy.data(), pb * vv_s, ctx.stream);
+    }
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_vvvv_ss cross");
+    cross_guard.dismiss();
+  }
+
+  // O(Q P O V^2) t1 cross-terms + H_p for UHF opposite-spin (ab) forward resident-vvvv_f32.
+  void accum_uhf_ab_cross_and_hp_f32(const float* tau_ab, const float* t1a, const float* t1b,
+                                     const float* ba_ov, const float* ba_vv, const float* bb_ov,
+                                     const float* bb_vv, double* yp_f64, double* hp_f64,
+                                     std::size_t p_tile) {
+    const std::size_t pab = oa * ob;
+    if (pab == 0 || va == 0 || vb == 0) return;
+    const std::size_t oaob = oa * ob, oavb = oa * vb, vaob = va * ob;
+    const std::size_t s1a = oa * va, s1b = ob * vb, vaa = va * va, vbb = vb * vb, vab = va * vb;
+    const std::size_t pblk_max = std::min(pab, std::max<std::size_t>(1, p_tile));
+    CcDeviceBuffer<float> d_gl(pblk_max * oavb);
+    CcDeviceBuffer<float> d_gr(pblk_max * vaob);
+    CcDeviceBuffer<float> d_ul(pblk_max * oavb);
+    CcDeviceBuffer<float> d_ur(pblk_max * vaob);
+    CcDeviceBuffer<float> d_dh(pblk_max * oaob);
+    CcDeviceBuffer<float> d_dy(pblk_max * vab);
+    StreamSyncOnUnwind cross_guard(ctx.stream);
+    cublasHandle_t bh = ctx.blas_ctx.handle();
+    for (std::size_t p0 = 0; p0 < pab; p0 += pblk_max) {
+      const std::size_t pb = std::min(pblk_max, pab - p0);
+      const float* tp = tau_ab + p0 * vab;
+      check_cuda(cudaMemsetAsync(d_ul.data(), 0, pb * oavb * sizeof(float), ctx.stream),
+                 "zero ab ul");
+      check_cuda(cudaMemsetAsync(d_ur.data(), 0, pb * vaob * sizeof(float), ctx.stream),
+                 "zero ab ur");
+      check_cuda(cudaMemsetAsync(d_dh.data(), 0, pb * oaob * sizeof(float), ctx.stream),
+                 "zero ab dh");
+      for (std::size_t q = 0; q < n_aux; ++q) {
+        const float* ba_q = ba_ov + q * s1a;
+        const float* bva_q = ba_vv + q * vaa;
+        const float* bb_q = bb_ov + q * s1b;
+        const float* bvb_q = bb_vv + q * vbb;
+        uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tp,
+                                static_cast<long long>(vab), 0.0f, d_gl.data(),
+                                static_cast<long long>(oavb), pb, "uhf_vvvv_ab GL");
+        uhf_rm_gemm_f32(bh, false, true, pb * oa, ob, vb, 1.0f, d_gl.data(), bb_q, 1.0f,
+                        d_dh.data(), "uhf_vvvv_ab dH");
+        uhf_rm_gemm_f32(bh, false, true, pb * oa, vb, vb, 1.0f, d_gl.data(), bvb_q, 1.0f,
+                        d_ul.data(), "uhf_vvvv_ab UL");
+        uhf_rm_gemm_f32(bh, false, true, pb * va, ob, vb, 1.0f, tp, bb_q, 0.0f, d_gr.data(),
+                        "uhf_vvvv_ab GR");
+        uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, bva_q, 0, d_gr.data(),
+                                static_cast<long long>(vaob), 1.0f, d_ur.data(),
+                                static_cast<long long>(vaob), pb, "uhf_vvvv_ab UR");
+      }
+      launch_uhf_accum_f32_to_f64(hp_f64 + p0 * oaob, d_dh.data(), pb * oaob, ctx.stream);
+      uhf_rm_gemm_batched_f32(bh, true, false, va, vb, oa, -1.0f, t1a, 0, d_ul.data(),
+                              static_cast<long long>(oavb), 0.0f, d_dy.data(),
+                              static_cast<long long>(vab), pb, "uhf_vvvv_ab -t1aT*UL");
+      uhf_rm_gemm_f32(bh, false, false, pb * va, vb, ob, -1.0f, d_ur.data(), t1b, 1.0f, d_dy.data(),
+                      "uhf_vvvv_ab -UR*t1b");
+      uhf_rm_gemm_f32(bh, false, false, pb * oa, vb, ob, 1.0f, d_dh.data(), t1b, 0.0f, d_gl.data(),
+                      "uhf_vvvv_ab dH*t1b");
+      uhf_rm_gemm_batched_f32(bh, true, false, va, vb, oa, 1.0f, t1a, 0, d_gl.data(),
+                              static_cast<long long>(oavb), 1.0f, d_dy.data(),
+                              static_cast<long long>(vab), pb, "uhf_vvvv_ab +t1aT*dH*t1b");
+      launch_uhf_accum_f32_to_f64(yp_f64 + p0 * vab, d_dy.data(), pb * vab, ctx.stream);
+    }
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_vvvv_ab cross");
+    cross_guard.dismiss();
+  }
 
   std::size_t resident_integral_bytes() const noexcept {
     std::size_t elems = 0;
@@ -670,6 +1564,10 @@ struct UhfCcsdCudaEngine::Impl {
     d_lam_f32_bwex_ba_b = {};
     d_lam_f32_bwex_ab_a = {};
     d_lam_f32_arena = {};
+    d_lam_f32_ul_eff_aa = {};
+    d_lam_f32_ul_eff_bb = {};
+    d_lam_f32_ul_eff_ab = {};
+    d_lam_f32_ur_eff_ab = {};
     d_lam_bt1a = {};
     d_lam_bt1b = {};
     d_lam_bt2aa = {};
@@ -677,6 +1575,7 @@ struct UhfCcsdCudaEngine::Impl {
     d_lam_bt2bb = {};
     lam_f32_integrals_ready = false;
     lam_f32_state_ready = false;
+    lam_f32_u_eff_ready = false;
   }
 
   void release_hoist_scratch() noexcept {
@@ -1331,11 +2230,12 @@ struct UhfCcsdCudaEngine::Impl {
         // (error strictly O(eps_f32 * ||dt||) with zero cancellation floor).
         launch_uhf_cast_f64_to_f32(d_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
         launch_uhf_cast_f64_to_f32(d_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
-        auto run_ss_delta_f32 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot,
-                                    const float* bov_f32, const float* bvv_f32, const float* t1_f32,
-                                    const double* tau_p, const double* anch_tau,
-                                    CcDeviceBuffer<float>& dtau32_buf, const double* anch_y,
-                                    const double* anch_h, double* yp, double* hp) {
+        auto run_ss_delta_f32 = [&](bool is_alpha, std::size_t o_s, std::size_t v_s,
+                                    std::size_t p_tot, const float* bov_f32, const float* bvv_f32,
+                                    const float* t1_f32, const double* tau_p,
+                                    const double* anch_tau, CcDeviceBuffer<float>& dtau32_buf,
+                                    const double* anch_y, const double* anch_h, double* yp,
+                                    double* hp) {
           if (p_tot == 0 || v_s == 0) return;
           const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
           check_cuda(cudaMemcpyAsync(yp, anch_y, p_tot * vv_s * sizeof(double),
@@ -1346,6 +2246,16 @@ struct UhfCcsdCudaEngine::Impl {
                      "copy ss anch_h");
           dtau32_buf.ensure_capacity(p_tot * vv_s);
           launch_uhf_sub_f64_to_f32(tau_p, anch_tau, dtau32_buf.data(), p_tot * vv_s, ctx.stream);
+
+          if (ensure_uhf_vvvv_ss_f32(is_alpha, bvv_f32)) {
+            const float* w_asym = is_alpha ? d_f32_vvvv_aa_asym.data() : d_f32_vvvv_bb_asym.data();
+            contract_uhf_vvvv_ss_f32_to_f64(w_asym, dtau32_buf.data(), yp, p_tot, v_s,
+                                            /*accum=*/true, /*transpose_w=*/true);
+            accum_uhf_ss_cross_and_hp_f32(o_s, v_s, p_tot, dtau32_buf.data(), t1_f32, bov_f32,
+                                          bvv_f32, yp, hp, plan.p_ss);
+            work_acc += ss_aot::df_uccsd_ladder_ss_tile_contraction_work(p_tot, o_s, v_s, n_aux);
+            return;
+          }
 
           const std::size_t p_max = std::min(plan.p_ss, p_tot);
           float* const m_cur_f32 = d_f32_arena.data();
@@ -1390,12 +2300,12 @@ struct UhfCcsdCudaEngine::Impl {
           }
         };
 
-        run_ss_delta_f32(oa, va, paa, d_f32_ba_ov.data(), d_f32_ba_vv.data(), d_f32_t1a.data(),
-                         d_h_tau_aa_p.data(), d_anch_tau_aa.data(), d_f32_dtau_aa,
+        run_ss_delta_f32(true, oa, va, paa, d_f32_ba_ov.data(), d_f32_ba_vv.data(),
+                         d_f32_t1a.data(), d_h_tau_aa_p.data(), d_anch_tau_aa.data(), d_f32_dtau_aa,
                          d_anch_y_aa.data(), d_anch_h_aa.data(), d_h_y_aa_p.data(),
                          d_h_h_aa_p.data());
-        run_ss_delta_f32(ob, vb, pbb, d_f32_bb_ov.data(), d_f32_bb_vv.data(), d_f32_t1b.data(),
-                         d_h_tau_bb_p.data(), d_anch_tau_bb.data(), d_f32_dtau_bb,
+        run_ss_delta_f32(false, ob, vb, pbb, d_f32_bb_ov.data(), d_f32_bb_vv.data(),
+                         d_f32_t1b.data(), d_h_tau_bb_p.data(), d_anch_tau_bb.data(), d_f32_dtau_bb,
                          d_anch_y_bb.data(), d_anch_h_bb.data(), d_h_y_bb_p.data(),
                          d_h_h_bb_p.data());
 
@@ -1413,60 +2323,71 @@ struct UhfCcsdCudaEngine::Impl {
           launch_uhf_sub_f64_to_f32(d_h_tau_ab.data(), d_anch_tau_ab.data(), d_f32_dtau_ab.data(),
                                     pab * vab, ctx.stream);
 
-          const std::size_t p_max = std::min(plan.p_ab, pab);
-          float* const ma_cur = d_f32_arena.data();
-          float* const mb_cur = ma_cur + plan.q_ab * vaa;
-          float* const z_f32 = mb_cur + plan.q_ab * vbb;
-          float* const yp_tile = z_f32 + p_max * vab;
-          float* const g_f32 = yp_tile + p_max * vab;
-          float* const hp_tile = g_f32 + p_max * oavb;
-          for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
-            const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
-            check_cuda(
-                cudaMemcpyAsync(ma_cur, d_f32_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(float),
-                                cudaMemcpyDeviceToDevice, ctx.stream),
-                "copy ab ma_cur");
-            check_cuda(
-                cudaMemcpyAsync(mb_cur, d_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
-                                cudaMemcpyDeviceToDevice, ctx.stream),
-                "copy ab mb_cur");
-            uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
-                                    d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a),
-                                    1.0f, ma_cur, static_cast<long long>(vaa), qblk,
-                                    "uhf_ab_delta ma_cur");
-            uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
-                                    d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b),
-                                    1.0f, mb_cur, static_cast<long long>(vbb), qblk,
-                                    "uhf_ab_delta mb_cur");
-            for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
-              const std::size_t pblk = std::min(plan.p_ab, pab - p0);
-              check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vab * sizeof(float), ctx.stream),
-                         "zero ab yp_tile");
-              check_cuda(cudaMemsetAsync(hp_tile, 0, pblk * oaob * sizeof(float), ctx.stream),
-                         "zero ab hp_tile");
-              const float* const dtau_sl = d_f32_dtau_ab.data() + p0 * vab;
-              for (std::size_t qi = 0; qi < qblk; ++qi) {
-                const float* const ma32 = ma_cur + qi * vaa;
-                const float* const mb32 = mb_cur + qi * vbb;
-                const float* const ba_q = d_f32_ba_ov.data() + (q0 + qi) * s1a;
-                const float* const bb_q = d_f32_bb_ov.data() + (q0 + qi) * s1b;
-                uhf_rm_gemm_f32(bh, false, true, pblk * va, vb, vb, 1.0f, dtau_sl, mb32, 0.0f,
-                                z_f32, "uhf_ab_delta Z");
-                uhf_rm_gemm_batched_f32(bh, false, false, va, vb, va, 1.0f, ma32, 0, z_f32,
-                                        static_cast<long long>(vab), 1.0f, yp_tile,
-                                        static_cast<long long>(vab), pblk, "uhf_ab_delta Y");
-                uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, dtau_sl,
-                                        static_cast<long long>(vab), 0.0f, g_f32,
-                                        static_cast<long long>(oavb), pblk, "uhf_ab_delta Gd");
-                uhf_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, g_f32, bb_q, 1.0f,
-                                hp_tile, "uhf_ab_delta dH");
+          if (ensure_uhf_vvvv_ab_f32(d_f32_ba_vv.data(), d_f32_bb_vv.data())) {
+            contract_uhf_vvvv_ab_f32_to_f64(d_f32_dtau_ab.data(), d_h_y_ab.data(), pab,
+                                            /*accum=*/true, /*transpose_w=*/true);
+            accum_uhf_ab_cross_and_hp_f32(d_f32_dtau_ab.data(), d_f32_t1a.data(), d_f32_t1b.data(),
+                                          d_f32_ba_ov.data(), d_f32_ba_vv.data(),
+                                          d_f32_bb_ov.data(), d_f32_bb_vv.data(), d_h_y_ab.data(),
+                                          d_h_h_ab.data(), plan.p_ab);
+            work_acc +=
+                ab_aot::df_uccsd_ladder_ab_tile_contraction_work(pab, oa, ob, va, vb, n_aux);
+          } else {
+            const std::size_t p_max = std::min(plan.p_ab, pab);
+            float* const ma_cur = d_f32_arena.data();
+            float* const mb_cur = ma_cur + plan.q_ab * vaa;
+            float* const z_f32 = mb_cur + plan.q_ab * vbb;
+            float* const yp_tile = z_f32 + p_max * vab;
+            float* const g_f32 = yp_tile + p_max * vab;
+            float* const hp_tile = g_f32 + p_max * oavb;
+            for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+              const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+              check_cuda(
+                  cudaMemcpyAsync(ma_cur, d_f32_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(float),
+                                  cudaMemcpyDeviceToDevice, ctx.stream),
+                  "copy ab ma_cur");
+              check_cuda(
+                  cudaMemcpyAsync(mb_cur, d_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
+                                  cudaMemcpyDeviceToDevice, ctx.stream),
+                  "copy ab mb_cur");
+              uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
+                                      d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a),
+                                      1.0f, ma_cur, static_cast<long long>(vaa), qblk,
+                                      "uhf_ab_delta ma_cur");
+              uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
+                                      d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b),
+                                      1.0f, mb_cur, static_cast<long long>(vbb), qblk,
+                                      "uhf_ab_delta mb_cur");
+              for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+                const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+                check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vab * sizeof(float), ctx.stream),
+                           "zero ab yp_tile");
+                check_cuda(cudaMemsetAsync(hp_tile, 0, pblk * oaob * sizeof(float), ctx.stream),
+                           "zero ab hp_tile");
+                const float* const dtau_sl = d_f32_dtau_ab.data() + p0 * vab;
+                for (std::size_t qi = 0; qi < qblk; ++qi) {
+                  const float* const ma32 = ma_cur + qi * vaa;
+                  const float* const mb32 = mb_cur + qi * vbb;
+                  const float* const ba_q = d_f32_ba_ov.data() + (q0 + qi) * s1a;
+                  const float* const bb_q = d_f32_bb_ov.data() + (q0 + qi) * s1b;
+                  uhf_rm_gemm_f32(bh, false, true, pblk * va, vb, vb, 1.0f, dtau_sl, mb32, 0.0f,
+                                  z_f32, "uhf_ab_delta Z");
+                  uhf_rm_gemm_batched_f32(bh, false, false, va, vb, va, 1.0f, ma32, 0, z_f32,
+                                          static_cast<long long>(vab), 1.0f, yp_tile,
+                                          static_cast<long long>(vab), pblk, "uhf_ab_delta Y");
+                  uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, dtau_sl,
+                                          static_cast<long long>(vab), 0.0f, g_f32,
+                                          static_cast<long long>(oavb), pblk, "uhf_ab_delta Gd");
+                  uhf_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, g_f32, bb_q, 1.0f,
+                                  hp_tile, "uhf_ab_delta dH");
+                }
+                launch_uhf_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, yp_tile, pblk * vab,
+                                            ctx.stream);
+                launch_uhf_accum_f32_to_f64(d_h_h_ab.data() + p0 * oaob, hp_tile, pblk * oaob,
+                                            ctx.stream);
+                work_acc +=
+                    ab_aot::df_uccsd_ladder_ab_tile_contraction_work(pblk, oa, ob, va, vb, qblk);
               }
-              launch_uhf_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, yp_tile, pblk * vab,
-                                          ctx.stream);
-              launch_uhf_accum_f32_to_f64(d_h_h_ab.data() + p0 * oaob, hp_tile, pblk * oaob,
-                                          ctx.stream);
-              work_acc +=
-                  ab_aot::df_uccsd_ladder_ab_tile_contraction_work(pblk, oa, ob, va, vb, qblk);
             }
           }
         }
@@ -1591,11 +2512,19 @@ struct UhfCcsdCudaEngine::Impl {
         launch_uhf_accum_f32_to_f64(d_h_wex_ab_a.data(), aout.wex_ab_a, oa * oa * vbb, ctx.stream);
       }
       // 3b. Zero-transpose batched FP32 symmetric ss & ab ladders -> FP64 accumulators
-      auto run_ss_f32 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const float* bov,
-                            const float* bvv, const float* t1, const float* tau_p, double* yp,
-                            double* hp) {
+      auto run_ss_f32 = [&](bool is_alpha, std::size_t o_s, std::size_t v_s, std::size_t p_tot,
+                            const float* bov, const float* bvv, const float* t1, const float* tau_p,
+                            double* yp, double* hp) {
         if (p_tot == 0 || v_s == 0) return;
         const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+        if (ensure_uhf_vvvv_ss_f32(is_alpha, bvv)) {
+          const float* w_asym = is_alpha ? d_f32_vvvv_aa_asym.data() : d_f32_vvvv_bb_asym.data();
+          contract_uhf_vvvv_ss_f32_to_f64(w_asym, tau_p, yp, p_tot, v_s, /*accum=*/false,
+                                          /*transpose_w=*/true);
+          accum_uhf_ss_cross_and_hp_f32(o_s, v_s, p_tot, tau_p, t1, bov, bvv, yp, hp, plan.p_ss);
+          work_acc += ss_f32::df_uccsd_ladder_ss_tile_fp32_contraction_work(p_tot, o_s, v_s, n_aux);
+          return;
+        }
         if (plan.generated_primal) {
           for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
             const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
@@ -1658,11 +2587,21 @@ struct UhfCcsdCudaEngine::Impl {
           }
         }
       };
-      run_ss_f32(oa, va, paa, d_f32_ba_ov.data(), d_f32_ba_vv.data(), d_f32_t1a.data(),
+      run_ss_f32(true, oa, va, paa, d_f32_ba_ov.data(), d_f32_ba_vv.data(), d_f32_t1a.data(),
                  d_f32_tau_aa_p.data(), d_h_y_aa_p.data(), d_h_h_aa_p.data());
-      run_ss_f32(ob, vb, pbb, d_f32_bb_ov.data(), d_f32_bb_vv.data(), d_f32_t1b.data(),
+      run_ss_f32(false, ob, vb, pbb, d_f32_bb_ov.data(), d_f32_bb_vv.data(), d_f32_t1b.data(),
                  d_f32_tau_bb_p.data(), d_h_y_bb_p.data(), d_h_h_bb_p.data());
-      if (pab > 0 && va > 0 && vb > 0 && plan.generated_primal) {
+      if (pab > 0 && va > 0 && vb > 0 &&
+          ensure_uhf_vvvv_ab_f32(d_f32_ba_vv.data(), d_f32_bb_vv.data())) {
+        contract_uhf_vvvv_ab_f32_to_f64(d_f32_tau_ab.data(), d_h_y_ab.data(), pab, /*accum=*/false,
+                                        /*transpose_w=*/true);
+        accum_uhf_ab_cross_and_hp_f32(d_f32_tau_ab.data(), d_f32_t1a.data(), d_f32_t1b.data(),
+                                      d_f32_ba_ov.data(), d_f32_ba_vv.data(), d_f32_bb_ov.data(),
+                                      d_f32_bb_vv.data(), d_h_y_ab.data(), d_h_h_ab.data(),
+                                      plan.p_ab);
+        work_acc +=
+            ab_f32::df_uccsd_ladder_ab_tile_fp32_contraction_work(pab, oa, ob, va, vb, n_aux);
+      } else if (pab > 0 && va > 0 && vb > 0 && plan.generated_primal) {
         for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
           const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
           for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
@@ -2962,6 +3901,7 @@ UhfCcsdCudaEngine::~UhfCcsdCudaEngine() noexcept {
   if (impl_) {
     (void)cudaStreamSynchronize(impl_->ctx.stream);
   }
+  generativeqc::tensor::release_thread_ozaki_workspace();
   impl_.reset();
 }
 
@@ -3325,7 +4265,10 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
   namespace core_aot = generativeqc::cc::df_uccsd_core_cuda_aot;
   namespace ladder_aot = generativeqc::cc::ucc_df_ladder_cuda_aot;
   auto& st = *impl_;
-  if (bg != nullptr) st.release_lambda_fp32_cache();
+  if (bg != nullptr) {
+    st.release_lambda_fp32_cache();
+    st.release_resident_vvvv_cache();
+  }
   const auto hplan = st.select_hoist_plan(/*fp32_aux=*/false, /*is_vjp=*/true, bg != nullptr);
   if (hplan.q_aux >= 1) {
     const bool packed_ladder = packed_lambda && bg == nullptr &&
@@ -3712,6 +4655,39 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
 }
 
 void UhfCcsdCudaEngine::release_lambda_fp32_cache() noexcept { impl_->release_lambda_fp32_cache(); }
+
+void UhfCcsdCudaEngine::set_resident_vvvv_enabled(bool enabled) noexcept {
+  impl_->resident_vvvv_enabled = enabled;
+  if (!enabled) impl_->release_resident_vvvv_cache();
+}
+
+bool UhfCcsdCudaEngine::has_resident_vvvv_f32_aa() const noexcept {
+  return impl_->vvvv_f32_aa_ready;
+}
+
+bool UhfCcsdCudaEngine::has_resident_vvvv_f32_bb() const noexcept {
+  return impl_->vvvv_f32_bb_ready;
+}
+
+bool UhfCcsdCudaEngine::has_resident_vvvv_f32_ab() const noexcept {
+  return impl_->vvvv_f32_ab_ready;
+}
+
+std::size_t UhfCcsdCudaEngine::resident_vvvv_bytes() const noexcept {
+  return impl_->resident_vvvv_bytes();
+}
+
+void UhfCcsdCudaEngine::release_resident_vvvv_cache() noexcept {
+  impl_->release_resident_vvvv_cache();
+}
+
+void UhfCcsdCudaEngine::set_batched_triples_enabled(bool enabled) noexcept {
+  impl_->batched_triples_enabled = enabled;
+}
+
+bool UhfCcsdCudaEngine::batched_triples_enabled() const noexcept {
+  return impl_->batched_triples_enabled;
+}
 
 bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
     std::span<const double> t1a, std::span<const double> t1b, std::span<const double> t2aa,
@@ -4103,6 +5079,7 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
       cast_buf(st.d_h_h_bb_p, st.d_lam_f32_h_h_bb_p);
       cast_buf(st.d_h_h_ab, st.d_lam_f32_h_h_ab);
       st.lam_f32_state_ready = true;
+      st.lam_f32_u_eff_ready = false;
     }
 
     upload_into(st.d_br1a, bar_r1a, st.ctx.stream);
@@ -4263,10 +5240,11 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
     }
 
     // 4. Strict i<j same-spin (aa & bb) ladder + Xooov VJP in IEEE FP32 -> FP64 accumulators.
-    auto run_ss_vjp_f32 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const float* bov,
-                              const float* bvv, const float* t1_f32, const double* t1_f64,
-                              const float* tau_p, const float* hp, const float* bar_r2,
-                              double* d_bt1_dst, double* d_bt2_dst) {
+    auto run_ss_vjp_f32 = [&](bool is_alpha, std::size_t o_s, std::size_t v_s, std::size_t p_tot,
+                              const float* bov, const float* bvv, const float* t1_f32,
+                              const double* t1_f64, const float* tau_p, const float* hp,
+                              const float* bar_r2, double* d_bt1_dst, double* d_bt2_dst,
+                              CcDeviceBuffer<float>& d_ul_eff) {
       if (p_tot == 0 || v_s == 0 || (packed_lambda && v_s == 1)) return;
       const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
       CcDeviceBuffer<float> d_br2_p(p_tot * vv_s);
@@ -4311,61 +5289,204 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
         tau_for_t1 = d_scratch.data();
       }
 
-      float* const m_eff = st.d_lam_f32_arena.data();
-      float* const t_y = m_eff + q_ss * vv_s;
-      float* const buf_ov_1 = t_y + q_ss * vv_s;
-      float* const bt1_q = buf_ov_1 + q_ss * ov_s;
-      float* const buf_ov_2 = bt1_q + q_ss * ov_s;
-      float* const btau_tile = buf_ov_2 + q_ss * ov_s;
-      for (std::size_t q0 = 0; q0 < n_aux; q0 += q_ss) {
-        const std::size_t qblk = std::min(q_ss, n_aux - q0);
-        const float* const bov_q0 = bov + q0 * ov_s;
-        check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(float),
-                                   cudaMemcpyDeviceToDevice, st.ctx.stream),
-                   "copy ss_vjp_f32 m_eff");
-        uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, 0, bov_q0,
-                                static_cast<long long>(ov_s), 1.0f, m_eff,
-                                static_cast<long long>(vv_s), qblk, "uhf_ss_vjp_f32 m_eff");
-        check_cuda(cudaMemsetAsync(bt1_q, 0, qblk * ov_s * sizeof(float), st.ctx.stream),
-                   "zero ss_vjp_f32 bt1_q");
-        for (std::size_t p = 0; p < p_tot; ++p) {
-          const float* const byp_p = bar_y + p * vv_s;
-          const float* const bhp_p = d_bhp.data() + p * oo_s;
-          const float* const tau_sl = tau_for_t1 + p * vv_s;
-          uhf_rm_gemm_batched_f32(bh, false, false, v_s, v_s, v_s, 1.0f, byp_p, 0, m_eff,
-                                  static_cast<long long>(vv_s), 0.0f, t_y,
-                                  static_cast<long long>(vv_s), qblk, "uhf_ss_vjp_f32 T_y");
-          uhf_rm_gemm_f32(bh, true, false, v_s, v_s, qblk * v_s, 1.0f, m_eff, t_y, 0.0f, btau_tile,
-                          "uhf_ss_vjp_f32 btau_y");
-          uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, o_s, 1.0f, bhp_p, 0, bov_q0,
-                                  static_cast<long long>(ov_s), 0.0f, buf_ov_1,
-                                  static_cast<long long>(ov_s), qblk, "uhf_ss_vjp_f32 T_h");
-          uhf_rm_gemm_f32(bh, true, false, v_s, v_s, qblk * o_s, 1.0f, bov_q0, buf_ov_1, 1.0f,
-                          btau_tile, "uhf_ss_vjp_f32 btau_h");
-          launch_uhf_accum_f32_to_f64(d_btau_p.data() + p * vv_s, btau_tile, vv_s, st.ctx.stream);
-          uhf_rm_gemm_f32(bh, false, false, qblk * o_s, v_s, v_s, 1.0f, bov_q0, tau_sl, 0.0f,
-                          buf_ov_1, "uhf_ss_vjp_f32 GL");
-          uhf_rm_gemm_batched_f32(bh, false, true, o_s, v_s, v_s, -1.0f, buf_ov_1,
-                                  static_cast<long long>(ov_s), t_y, static_cast<long long>(vv_s),
-                                  1.0f, bt1_q, static_cast<long long>(ov_s), qblk,
-                                  "uhf_ss_vjp_f32 bt1_1");
-          if (!packed_lambda) {
-            uhf_rm_gemm_batched_f32(bh, false, true, v_s, o_s, v_s, 1.0f, tau_sl, 0, bov_q0,
-                                    static_cast<long long>(ov_s), 0.0f, buf_ov_1,
-                                    static_cast<long long>(ov_s), qblk, "uhf_ss_vjp_f32 GR");
-            uhf_rm_gemm_batched_f32(bh, false, false, v_s, o_s, v_s, 1.0f, m_eff,
-                                    static_cast<long long>(vv_s), buf_ov_1,
-                                    static_cast<long long>(ov_s), 0.0f, buf_ov_2,
-                                    static_cast<long long>(ov_s), qblk, "uhf_ss_vjp_f32 S2");
-            uhf_rm_gemm_batched_f32(bh, true, false, o_s, v_s, v_s, -1.0f, buf_ov_2,
-                                    static_cast<long long>(ov_s), byp_p, 0, 1.0f, bt1_q,
-                                    static_cast<long long>(ov_s), qblk, "uhf_ss_vjp_f32 bt1_2");
+      // Resident antisymmetric vvvv_f32 fast path for packed_lambda UHF Lambda.
+      if (packed_lambda && st.ensure_uhf_vvvv_ss_f32(is_alpha, bvv)) {
+        const float* const w_asym =
+            is_alpha ? st.d_f32_vvvv_aa_asym.data() : st.d_f32_vvvv_bb_asym.data();
+        // Build cached U_{L,eff}[p, o, v] = sum_q (B_ov[q]*tau_for_t1[p]) * M_eff[q]^T once per
+        // state.
+        if (!st.lam_f32_u_eff_ready || d_ul_eff.size() < p_tot * ov_s) {
+          d_ul_eff.ensure_capacity(p_tot * ov_s);
+          check_cuda(
+              cudaMemsetAsync(d_ul_eff.data(), 0, p_tot * ov_s * sizeof(float), st.ctx.stream),
+              "zero uhf ul_eff");
+          CcDeviceBuffer<float> d_mq(vv_s);
+          CcDeviceBuffer<float> d_gl(p_tot * ov_s);
+          StreamSyncOnUnwind ueff_guard(st.ctx.stream);
+          for (std::size_t q = 0; q < n_aux; ++q) {
+            const float* bov_q = bov + q * ov_s;
+            check_cuda(cudaMemcpyAsync(d_mq.data(), bvv + q * vv_s, vv_s * sizeof(float),
+                                       cudaMemcpyDeviceToDevice, st.ctx.stream),
+                       "copy bvv -> d_mq");
+            uhf_rm_gemm_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, bov_q, 1.0f, d_mq.data(),
+                            "uhf_ul_eff M_q");
+            uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau_for_t1,
+                                    static_cast<long long>(vv_s), 0.0f, d_gl.data(),
+                                    static_cast<long long>(ov_s), p_tot, "uhf_ul_eff GL");
+            uhf_rm_gemm_f32(bh, false, true, p_tot * o_s, v_s, v_s, 1.0f, d_gl.data(), d_mq.data(),
+                            1.0f, d_ul_eff.data(), "uhf_ul_eff accum");
           }
+          check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf ul_eff");
+          ueff_guard.dismiss();
         }
-        launch_uhf_reduce_sum_p_f32_to_f64(bt1_q, d_bt1_dst, qblk, ov_s, st.ctx.stream);
-        const std::size_t ovv = o_s * vv_s;
-        work_acc +=
-            qblk * (ovv + p_tot * (2 * v_s * vv_s + oo_s * v_s + (packed_lambda ? 3 : 6) * ovv));
+        // Pure O(P V^4) contraction via 1 large SGEMM on resident antisymmetric vvvv_f32.
+        st.contract_uhf_vvvv_ss_f32_to_f64(w_asym, bar_y, d_btau_p.data(), p_tot, v_s,
+                                           /*accum=*/false, /*transpose_w=*/false);
+        // Zero-Q-loop bar_t1 + q-batched O(Q P O V^2) cross & bar_h terms.
+        const std::size_t pblk_c = std::min<std::size_t>(
+            p_tot, std::max<std::size_t>(
+                       1, (128ULL << 20) /
+                              std::max<std::size_t>(1, (vv_s + 4 * ov_s + oo_s) * sizeof(float))));
+        const std::size_t q_cross = std::min<std::size_t>(
+            n_aux, std::max<std::size_t>(
+                       1, (48ULL << 20) / std::max<std::size_t>(1, pblk_c * ov_s * sizeof(float))));
+        CcDeviceBuffer<float> d_btau_c(pblk_c * vv_s);
+        CcDeviceBuffer<float> d_tul(pblk_c * ov_s);
+        CcDeviceBuffer<float> d_tur(pblk_c * ov_s);
+        CcDeviceBuffer<float> d_tur_t(pblk_c * ov_s);
+        CcDeviceBuffer<float> d_heff(pblk_c * oo_s);
+        CcDeviceBuffer<float> d_z1(q_cross * pblk_c * ov_s);
+        CcDeviceBuffer<float> d_z1_t(q_cross * pblk_c * ov_s);
+        StreamSyncOnUnwind ss_vvvv_guard(st.ctx.stream);
+        for (std::size_t p0 = 0; p0 < p_tot; p0 += pblk_c) {
+          const std::size_t pblk = std::min(pblk_c, p_tot - p0);
+          const float* const byp = bar_y + p0 * vv_s;
+          // bar_t1 -= sum_p U_{L,eff}[p] * bar_y[p]^T
+          uhf_rm_gemm_batched_f32(bh, false, true, o_s, v_s, v_s, -1.0f,
+                                  d_ul_eff.data() + p0 * ov_s, static_cast<long long>(ov_s), byp,
+                                  static_cast<long long>(vv_s), 0.0f, d_tul.data(),
+                                  static_cast<long long>(ov_s), pblk, "uhf_ss_vjp_vvvv bt1");
+          launch_uhf_reduce_sum_p_f32_to_f64(d_tul.data(), d_bt1_dst, pblk, ov_s, st.ctx.stream);
+
+          // tilde_UL = t1 * byp, tilde_UR = byp * t1^T, bar_h_eff = d_bhp + tilde_UL * t1^T
+          uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, t1_f32, 0, byp,
+                                  static_cast<long long>(vv_s), 0.0f, d_tul.data(),
+                                  static_cast<long long>(ov_s), pblk, "uhf_ss_vjp_vvvv tilde_UL");
+          uhf_rm_gemm_f32(bh, false, true, pblk * v_s, o_s, v_s, 1.0f, byp, t1_f32, 0.0f,
+                          d_tur.data(), "uhf_ss_vjp_vvvv tilde_UR");
+          k_uhf_tr_p_v_o_to_v_p_o<<<static_cast<unsigned>((pblk * ov_s + kThreads - 1) / kThreads),
+                                    kThreads, 0, st.ctx.stream>>>(d_tur.data(), d_tur_t.data(),
+                                                                  pblk, v_s, o_s);
+          check_cuda(
+              cudaMemcpyAsync(d_heff.data(), d_bhp.data() + p0 * oo_s, pblk * oo_s * sizeof(float),
+                              cudaMemcpyDeviceToDevice, st.ctx.stream),
+              "copy d_bhp -> d_heff");
+          uhf_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, d_tul.data(), t1_f32, 1.0f,
+                          d_heff.data(), "uhf_ss_vjp_vvvv bar_h_eff");
+
+          check_cuda(
+              cudaMemsetAsync(d_btau_c.data(), 0, pblk * vv_s * sizeof(float), st.ctx.stream),
+              "zero uhf_ss d_btau_c");
+          for (std::size_t q0 = 0; q0 < n_aux; q0 += q_cross) {
+            const std::size_t qblk = std::min(q_cross, n_aux - q0);
+            const float* const bov_q0 = bov + q0 * ov_s;
+            const float* const bvv_q0 = bvv + q0 * vv_s;
+            const unsigned int blk_qpo =
+                static_cast<unsigned>((qblk * pblk * ov_s + kThreads - 1) / kThreads);
+            // Term 1: -B_ov^T * (tilde_UL * B_vv)
+            uhf_rm_gemm_batched_f32(bh, false, false, pblk * o_s, v_s, v_s, 1.0f, d_tul.data(), 0,
+                                    bvv_q0, static_cast<long long>(vv_s), 0.0f, d_z1.data(),
+                                    static_cast<long long>(pblk * ov_s), qblk,
+                                    "uhf_ss_vjp_vvvv UL*Bvv");
+            k_uhf_tr_q_p_ov_to_p_q_ov<<<blk_qpo, kThreads, 0, st.ctx.stream>>>(
+                d_z1.data(), d_z1_t.data(), qblk, pblk, ov_s);
+            uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, qblk * o_s, -1.0f, bov_q0, 0,
+                                    d_z1_t.data(), static_cast<long long>(qblk * ov_s), 1.0f,
+                                    d_btau_c.data(), static_cast<long long>(vv_s), pblk,
+                                    "uhf_ss_vjp_vvvv -BovT*Z1");
+            // Term 2: -(B_vv^T * tilde_UR) * B_ov
+            uhf_rm_gemm_batched_f32(bh, true, false, v_s, pblk * o_s, v_s, 1.0f, bvv_q0,
+                                    static_cast<long long>(vv_s), d_tur_t.data(), 0, 0.0f,
+                                    d_z1.data(), static_cast<long long>(pblk * ov_s), qblk,
+                                    "uhf_ss_vjp_vvvv BvvT*UR");
+            k_uhf_tr_q_v_p_o_to_p_v_q_o<<<blk_qpo, kThreads, 0, st.ctx.stream>>>(
+                d_z1.data(), d_z1_t.data(), qblk, v_s, pblk, o_s);
+            uhf_rm_gemm_f32(bh, false, false, pblk * v_s, v_s, qblk * o_s, -1.0f, d_z1_t.data(),
+                            bov_q0, 1.0f, d_btau_c.data(), "uhf_ss_vjp_vvvv -Z2*Bov");
+            // Term 3: +B_ov^T * (bar_h_eff * B_ov)
+            uhf_rm_gemm_batched_f32(bh, false, false, pblk * o_s, v_s, o_s, 1.0f, d_heff.data(), 0,
+                                    bov_q0, static_cast<long long>(ov_s), 0.0f, d_z1.data(),
+                                    static_cast<long long>(pblk * ov_s), qblk,
+                                    "uhf_ss_vjp_vvvv heff*Bov");
+            k_uhf_tr_q_p_ov_to_p_q_ov<<<blk_qpo, kThreads, 0, st.ctx.stream>>>(
+                d_z1.data(), d_z1_t.data(), qblk, pblk, ov_s);
+            uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, qblk * o_s, 1.0f, bov_q0, 0,
+                                    d_z1_t.data(), static_cast<long long>(qblk * ov_s), 1.0f,
+                                    d_btau_c.data(), static_cast<long long>(vv_s), pblk,
+                                    "uhf_ss_vjp_vvvv +BovT*Z3");
+          }
+          launch_uhf_accum_f32_to_f64(d_btau_p.data() + p0 * vv_s, d_btau_c.data(), pblk * vv_s,
+                                      st.ctx.stream);
+        }
+        check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ss_vjp_vvvv");
+        ss_vvvv_guard.dismiss();
+        work_acc += n_aux * (ov_s + p_tot * (2 * v_s * vv_s + oo_s * v_s + 3 * o_s * vv_s));
+      } else {
+        // p-blocked Q-slicing (replaces p=1 single-pair loop with large SGEMMs).
+        const std::size_t per_p_f32 = 2 * vv_s + 3 * ov_s;
+        const std::size_t pblk_ss = std::min<std::size_t>(
+            p_tot, std::max<std::size_t>(
+                       1, (256ULL << 20) / std::max<std::size_t>(1, per_p_f32 * sizeof(float))));
+        CcDeviceBuffer<float> d_pwork(pblk_ss * per_p_f32);
+        StreamSyncOnUnwind ss_pblk_guard(st.ctx.stream);
+        float* const t_y_p = d_pwork.data();
+        float* const btau_tile_p = t_y_p + pblk_ss * vv_s;
+        float* const buf_ov1_p = btau_tile_p + pblk_ss * vv_s;
+        float* const buf_ov2_p = buf_ov1_p + pblk_ss * ov_s;
+        float* const bt1_p = buf_ov2_p + pblk_ss * ov_s;
+
+        float* const m_eff = st.d_lam_f32_arena.data();
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += q_ss) {
+          const std::size_t qblk = std::min(q_ss, n_aux - q0);
+          const float* const bov_q0 = bov + q0 * ov_s;
+          check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(float),
+                                     cudaMemcpyDeviceToDevice, st.ctx.stream),
+                     "copy ss_vjp_f32 m_eff");
+          uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, 0, bov_q0,
+                                  static_cast<long long>(ov_s), 1.0f, m_eff,
+                                  static_cast<long long>(vv_s), qblk, "uhf_ss_vjp_f32 m_eff");
+          for (std::size_t p0 = 0; p0 < p_tot; p0 += pblk_ss) {
+            const std::size_t pblk = std::min(pblk_ss, p_tot - p0);
+            const float* const byp = bar_y + p0 * vv_s;
+            const float* const bhp = d_bhp.data() + p0 * oo_s;
+            const float* const tau_sl = tau_for_t1 + p0 * vv_s;
+            check_cuda(cudaMemsetAsync(btau_tile_p, 0, pblk * vv_s * sizeof(float), st.ctx.stream),
+                       "zero ss_vjp btau_tile_p");
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const float* const mq = m_eff + qi * vv_s;
+              const float* const bov_q = bov_q0 + qi * ov_s;
+              uhf_rm_gemm_f32(bh, false, false, pblk * v_s, v_s, v_s, 1.0f, byp, mq, 0.0f, t_y_p,
+                              "uhf_ss_vjp_f32 pblk T_y");
+              uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, v_s, 1.0f, mq, 0, t_y_p,
+                                      static_cast<long long>(vv_s), 1.0f, btau_tile_p,
+                                      static_cast<long long>(vv_s), pblk,
+                                      "uhf_ss_vjp_f32 pblk btau_y");
+              uhf_rm_gemm_f32(bh, false, false, pblk * o_s, v_s, o_s, 1.0f, bhp, bov_q, 0.0f,
+                              buf_ov1_p, "uhf_ss_vjp_f32 pblk T_h");
+              uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, 1.0f, bov_q, 0, buf_ov1_p,
+                                      static_cast<long long>(ov_s), 1.0f, btau_tile_p,
+                                      static_cast<long long>(vv_s), pblk,
+                                      "uhf_ss_vjp_f32 pblk btau_h");
+              uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau_sl,
+                                      static_cast<long long>(vv_s), 0.0f, buf_ov1_p,
+                                      static_cast<long long>(ov_s), pblk, "uhf_ss_vjp_f32 pblk GL");
+              uhf_rm_gemm_batched_f32(
+                  bh, false, true, o_s, v_s, v_s, -1.0f, buf_ov1_p, static_cast<long long>(ov_s),
+                  t_y_p, static_cast<long long>(vv_s), 0.0f, bt1_p, static_cast<long long>(ov_s),
+                  pblk, "uhf_ss_vjp_f32 pblk bt1_1");
+              if (!packed_lambda) {
+                uhf_rm_gemm_f32(bh, false, true, pblk * v_s, o_s, v_s, 1.0f, tau_sl, bov_q, 0.0f,
+                                buf_ov1_p, "uhf_ss_vjp_f32 pblk GR");
+                uhf_rm_gemm_batched_f32(bh, false, false, v_s, o_s, v_s, 1.0f, mq, 0, buf_ov1_p,
+                                        static_cast<long long>(ov_s), 0.0f, buf_ov2_p,
+                                        static_cast<long long>(ov_s), pblk,
+                                        "uhf_ss_vjp_f32 pblk S2");
+                uhf_rm_gemm_batched_f32(
+                    bh, true, false, o_s, v_s, v_s, -1.0f, buf_ov2_p, static_cast<long long>(ov_s),
+                    byp, static_cast<long long>(vv_s), 1.0f, bt1_p, static_cast<long long>(ov_s),
+                    pblk, "uhf_ss_vjp_f32 pblk bt1_2");
+              }
+              launch_uhf_reduce_sum_p_f32_to_f64(bt1_p, d_bt1_dst, pblk, ov_s, st.ctx.stream);
+            }
+            launch_uhf_accum_f32_to_f64(d_btau_p.data() + p0 * vv_s, btau_tile_p, pblk * vv_s,
+                                        st.ctx.stream);
+          }
+          const std::size_t ovv = o_s * vv_s;
+          work_acc +=
+              qblk * (ovv + p_tot * (2 * v_s * vv_s + oo_s * v_s + (packed_lambda ? 3 : 6) * ovv));
+        }
+        check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ss_vjp_f32 pblk");
+        ss_pblk_guard.dismiss();
       }
 
       k_uhf_pullback_bar_tau_ss_t2<<<static_cast<unsigned>((p_tot * vv_s + kThreads - 1) /
@@ -4379,14 +5500,14 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
       ss_f32_guard.dismiss();
     };
 
-    run_ss_vjp_f32(oa, va, paa, st.d_lam_f32_ba_ov.data(), st.d_lam_f32_ba_vv.data(),
+    run_ss_vjp_f32(true, oa, va, paa, st.d_lam_f32_ba_ov.data(), st.d_lam_f32_ba_vv.data(),
                    st.d_lam_f32_t1a.data(), st.d_t1a.data(), st.d_lam_f32_h_tau_aa_p.data(),
                    st.d_lam_f32_h_h_aa_p.data(), st.d_lam_f32_br2aa.data(), st.d_lam_bt1a.data(),
-                   st.d_lam_bt2aa.data());
-    run_ss_vjp_f32(ob, vb, pbb, st.d_lam_f32_bb_ov.data(), st.d_lam_f32_bb_vv.data(),
+                   st.d_lam_bt2aa.data(), st.d_lam_f32_ul_eff_aa);
+    run_ss_vjp_f32(false, ob, vb, pbb, st.d_lam_f32_bb_ov.data(), st.d_lam_f32_bb_vv.data(),
                    st.d_lam_f32_t1b.data(), st.d_t1b.data(), st.d_lam_f32_h_tau_bb_p.data(),
                    st.d_lam_f32_h_h_bb_p.data(), st.d_lam_f32_br2bb.data(), st.d_lam_bt1b.data(),
-                   st.d_lam_bt2bb.data());
+                   st.d_lam_bt2bb.data(), st.d_lam_f32_ul_eff_bb);
 
     // 5. Opposite-spin (ab) ladder + Xooov VJP in IEEE FP32 -> FP64 accumulators.
     if (pab > 0 && va > 0 && vb > 0) {
@@ -4422,73 +5543,247 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
       }
 
       const std::size_t oaob = oa * ob, oavb = oa * vb, vaob = va * ob;
-      float* const ma = st.d_lam_f32_arena.data();
-      float* const mb = ma + q_ab * vaa;
-      float* const t_y = mb + q_ab * vbb;
-      float* const buf_oavb = t_y + q_ab * vab;
-      float* const buf_vaob_1 = buf_oavb + q_ab * oavb;
-      float* const buf_vaob_2 = buf_vaob_1 + q_ab * vaob;
-      float* const bt1a_q = buf_vaob_2 + q_ab * vaob;
-      float* const bt1b_q = bt1a_q + q_ab * s1a;
-      float* const btau_tile = bt1b_q + q_ab * s1b;
-      for (std::size_t q0 = 0; q0 < n_aux; q0 += q_ab) {
-        const std::size_t qblk = std::min(q_ab, n_aux - q0);
-        const float* const ba_q0 = st.d_lam_f32_ba_ov.data() + q0 * s1a;
-        const float* const bb_q0 = st.d_lam_f32_bb_ov.data() + q0 * s1b;
-        check_cuda(
-            cudaMemcpyAsync(ma, st.d_lam_f32_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(float),
-                            cudaMemcpyDeviceToDevice, st.ctx.stream),
-            "copy ab_vjp_f32 ma");
-        check_cuda(
-            cudaMemcpyAsync(mb, st.d_lam_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
-                            cudaMemcpyDeviceToDevice, st.ctx.stream),
-            "copy ab_vjp_f32 mb");
-        uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, st.d_lam_f32_t1a.data(), 0,
-                                ba_q0, static_cast<long long>(s1a), 1.0f, ma,
-                                static_cast<long long>(vaa), qblk, "uhf_ab_vjp_f32 ma");
-        uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, st.d_lam_f32_t1b.data(), 0,
-                                bb_q0, static_cast<long long>(s1b), 1.0f, mb,
-                                static_cast<long long>(vbb), qblk, "uhf_ab_vjp_f32 mb");
-        check_cuda(cudaMemsetAsync(bt1a_q, 0, qblk * s1a * sizeof(float), st.ctx.stream),
-                   "zero ab_vjp_f32 bt1a_q");
-        check_cuda(cudaMemsetAsync(bt1b_q, 0, qblk * s1b * sizeof(float), st.ctx.stream),
-                   "zero ab_vjp_f32 bt1b_q");
-        for (std::size_t p = 0; p < pab; ++p) {
-          const float* const byp_p = bar_y + p * vab;
-          const float* const bhp_p = d_bhp.data() + p * oaob;
-          const float* const tau_sl = st.d_lam_f32_h_tau_ab.data() + p * vab;
-          uhf_rm_gemm_batched_f32(bh, false, false, va, vb, vb, 1.0f, byp_p, 0, mb,
-                                  static_cast<long long>(vbb), 0.0f, t_y,
-                                  static_cast<long long>(vab), qblk, "uhf_ab_vjp_f32 T_y");
-          uhf_rm_gemm_f32(bh, true, false, va, vb, qblk * va, 1.0f, ma, t_y, 0.0f, btau_tile,
-                          "uhf_ab_vjp_f32 btau_y");
-          uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, ob, 1.0f, bhp_p, 0, bb_q0,
-                                  static_cast<long long>(s1b), 0.0f, buf_oavb,
-                                  static_cast<long long>(oavb), qblk, "uhf_ab_vjp_f32 T_h");
-          uhf_rm_gemm_f32(bh, true, false, va, vb, qblk * oa, 1.0f, ba_q0, buf_oavb, 1.0f,
-                          btau_tile, "uhf_ab_vjp_f32 btau_h");
-          launch_uhf_accum_f32_to_f64(d_btau_ab.data() + p * vab, btau_tile, vab, st.ctx.stream);
-          uhf_rm_gemm_f32(bh, false, false, qblk * oa, vb, va, 1.0f, ba_q0, tau_sl, 0.0f, buf_oavb,
-                          "uhf_ab_vjp_f32 GL");
-          uhf_rm_gemm_batched_f32(bh, false, true, oa, va, vb, -1.0f, buf_oavb,
-                                  static_cast<long long>(oavb), t_y, static_cast<long long>(vab),
-                                  1.0f, bt1a_q, static_cast<long long>(s1a), qblk,
-                                  "uhf_ab_vjp_f32 bt1a");
-          uhf_rm_gemm_batched_f32(bh, false, true, va, ob, vb, 1.0f, tau_sl, 0, bb_q0,
-                                  static_cast<long long>(s1b), 0.0f, buf_vaob_1,
-                                  static_cast<long long>(vaob), qblk, "uhf_ab_vjp_f32 GR");
-          uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, ma,
-                                  static_cast<long long>(vaa), buf_vaob_1,
-                                  static_cast<long long>(vaob), 0.0f, buf_vaob_2,
-                                  static_cast<long long>(vaob), qblk, "uhf_ab_vjp_f32 Sb");
-          uhf_rm_gemm_batched_f32(bh, true, false, ob, vb, va, -1.0f, buf_vaob_2,
-                                  static_cast<long long>(vaob), byp_p, 0, 1.0f, bt1b_q,
-                                  static_cast<long long>(s1b), qblk, "uhf_ab_vjp_f32 bt1b");
+      if (st.ensure_uhf_vvvv_ab_f32(st.d_lam_f32_ba_vv.data(), st.d_lam_f32_bb_vv.data())) {
+        // Build cached U_{La,eff}[p, oa, vb] & U_{Rb,eff}[p, va, ob] once per (t1, t2) state.
+        if (!st.lam_f32_u_eff_ready || st.d_lam_f32_ul_eff_ab.size() < pab * oavb ||
+            st.d_lam_f32_ur_eff_ab.size() < pab * vaob) {
+          st.d_lam_f32_ul_eff_ab.ensure_capacity(pab * oavb);
+          st.d_lam_f32_ur_eff_ab.ensure_capacity(pab * vaob);
+          check_cuda(cudaMemsetAsync(st.d_lam_f32_ul_eff_ab.data(), 0, pab * oavb * sizeof(float),
+                                     st.ctx.stream),
+                     "zero uhf ul_eff_ab");
+          check_cuda(cudaMemsetAsync(st.d_lam_f32_ur_eff_ab.data(), 0, pab * vaob * sizeof(float),
+                                     st.ctx.stream),
+                     "zero uhf ur_eff_ab");
+          CcDeviceBuffer<float> d_ma(vaa);
+          CcDeviceBuffer<float> d_mb(vbb);
+          CcDeviceBuffer<float> d_gl(pab * oavb);
+          CcDeviceBuffer<float> d_gr(pab * vaob);
+          StreamSyncOnUnwind ab_ueff_guard(st.ctx.stream);
+          for (std::size_t q = 0; q < n_aux; ++q) {
+            const float* ba_q = st.d_lam_f32_ba_ov.data() + q * s1a;
+            const float* bb_q = st.d_lam_f32_bb_ov.data() + q * s1b;
+            check_cuda(
+                cudaMemcpyAsync(d_ma.data(), st.d_lam_f32_ba_vv.data() + q * vaa,
+                                vaa * sizeof(float), cudaMemcpyDeviceToDevice, st.ctx.stream),
+                "copy bva -> d_ma");
+            check_cuda(
+                cudaMemcpyAsync(d_mb.data(), st.d_lam_f32_bb_vv.data() + q * vbb,
+                                vbb * sizeof(float), cudaMemcpyDeviceToDevice, st.ctx.stream),
+                "copy bvb -> d_mb");
+            uhf_rm_gemm_f32(bh, true, false, va, va, oa, -1.0f, st.d_lam_f32_t1a.data(), ba_q, 1.0f,
+                            d_ma.data(), "uhf_ab_ueff ma");
+            uhf_rm_gemm_f32(bh, true, false, vb, vb, ob, -1.0f, st.d_lam_f32_t1b.data(), bb_q, 1.0f,
+                            d_mb.data(), "uhf_ab_ueff mb");
+            uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0,
+                                    st.d_lam_f32_h_tau_ab.data(), static_cast<long long>(vab), 0.0f,
+                                    d_gl.data(), static_cast<long long>(oavb), pab,
+                                    "uhf_ab_ueff GL");
+            uhf_rm_gemm_f32(bh, false, true, pab * oa, vb, vb, 1.0f, d_gl.data(), d_mb.data(), 1.0f,
+                            st.d_lam_f32_ul_eff_ab.data(), "uhf_ab_ueff UL");
+            uhf_rm_gemm_f32(bh, false, true, pab * va, ob, vb, 1.0f, st.d_lam_f32_h_tau_ab.data(),
+                            bb_q, 0.0f, d_gr.data(), "uhf_ab_ueff GR");
+            uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, d_ma.data(), 0, d_gr.data(),
+                                    static_cast<long long>(vaob), 1.0f,
+                                    st.d_lam_f32_ur_eff_ab.data(), static_cast<long long>(vaob),
+                                    pab, "uhf_ab_ueff UR");
+          }
+          check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ab_ueff");
+          ab_ueff_guard.dismiss();
         }
-        launch_uhf_reduce_sum_p_f32_to_f64(bt1a_q, st.d_lam_bt1a.data(), qblk, s1a, st.ctx.stream);
-        launch_uhf_reduce_sum_p_f32_to_f64(bt1b_q, st.d_lam_bt1b.data(), qblk, s1b, st.ctx.stream);
+        st.contract_uhf_vvvv_ab_f32_to_f64(bar_y, d_btau_ab.data(), pab, /*accum=*/false,
+                                           /*transpose_w=*/false);
+        const std::size_t pblk_c = std::min<std::size_t>(
+            pab, std::max<std::size_t>(
+                     1, (128ULL << 20) / std::max<std::size_t>(
+                                             1, (vab + 2 * oavb + 2 * vaob + oaob + s1a + s1b) *
+                                                    sizeof(float))));
+        const std::size_t max_ov_ab = std::max(oavb, vaob);
+        const std::size_t q_cross = std::min<std::size_t>(
+            n_aux,
+            std::max<std::size_t>(
+                1, (48ULL << 20) / std::max<std::size_t>(1, pblk_c * max_ov_ab * sizeof(float))));
+        CcDeviceBuffer<float> d_btau_c(pblk_c * vab);
+        CcDeviceBuffer<float> d_tul(pblk_c * oavb);
+        CcDeviceBuffer<float> d_tur(pblk_c * vaob);
+        CcDeviceBuffer<float> d_tur_t(pblk_c * vaob);
+        CcDeviceBuffer<float> d_heff(pblk_c * oaob);
+        CcDeviceBuffer<float> d_bt1_tmp(pblk_c * std::max(s1a, s1b));
+        CcDeviceBuffer<float> d_z1(q_cross * pblk_c * max_ov_ab);
+        CcDeviceBuffer<float> d_z1_t(q_cross * pblk_c * max_ov_ab);
+        StreamSyncOnUnwind ab_vvvv_guard(st.ctx.stream);
+        for (std::size_t p0 = 0; p0 < pab; p0 += pblk_c) {
+          const std::size_t pblk = std::min(pblk_c, pab - p0);
+          const float* const byp = bar_y + p0 * vab;
+          // Zero-Q-loop bar_t1a & bar_t1b
+          uhf_rm_gemm_batched_f32(
+              bh, false, true, oa, va, vb, -1.0f, st.d_lam_f32_ul_eff_ab.data() + p0 * oavb,
+              static_cast<long long>(oavb), byp, static_cast<long long>(vab), 0.0f,
+              d_bt1_tmp.data(), static_cast<long long>(s1a), pblk, "uhf_ab_vjp_vvvv bt1a");
+          launch_uhf_reduce_sum_p_f32_to_f64(d_bt1_tmp.data(), st.d_lam_bt1a.data(), pblk, s1a,
+                                             st.ctx.stream);
+          uhf_rm_gemm_batched_f32(
+              bh, true, false, ob, vb, va, -1.0f, st.d_lam_f32_ur_eff_ab.data() + p0 * vaob,
+              static_cast<long long>(vaob), byp, static_cast<long long>(vab), 0.0f,
+              d_bt1_tmp.data(), static_cast<long long>(s1b), pblk, "uhf_ab_vjp_vvvv bt1b");
+          launch_uhf_reduce_sum_p_f32_to_f64(d_bt1_tmp.data(), st.d_lam_bt1b.data(), pblk, s1b,
+                                             st.ctx.stream);
+          // tilde_UL = t1a * byp, tilde_UR = byp * t1b^T, bar_h_eff = d_bhp + tilde_UL * t1b^T
+          uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, st.d_lam_f32_t1a.data(), 0,
+                                  byp, static_cast<long long>(vab), 0.0f, d_tul.data(),
+                                  static_cast<long long>(oavb), pblk, "uhf_ab_vjp_vvvv tilde_UL");
+          uhf_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, byp, st.d_lam_f32_t1b.data(),
+                          0.0f, d_tur.data(), "uhf_ab_vjp_vvvv tilde_UR");
+          k_uhf_tr_p_v_o_to_v_p_o<<<static_cast<unsigned>((pblk * vaob + kThreads - 1) / kThreads),
+                                    kThreads, 0, st.ctx.stream>>>(d_tur.data(), d_tur_t.data(),
+                                                                  pblk, va, ob);
+          check_cuda(
+              cudaMemcpyAsync(d_heff.data(), d_bhp.data() + p0 * oaob, pblk * oaob * sizeof(float),
+                              cudaMemcpyDeviceToDevice, st.ctx.stream),
+              "copy ab d_bhp -> d_heff");
+          uhf_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, d_tul.data(),
+                          st.d_lam_f32_t1b.data(), 1.0f, d_heff.data(),
+                          "uhf_ab_vjp_vvvv bar_h_eff");
+
+          check_cuda(cudaMemsetAsync(d_btau_c.data(), 0, pblk * vab * sizeof(float), st.ctx.stream),
+                     "zero uhf_ab d_btau_c");
+          for (std::size_t q0 = 0; q0 < n_aux; q0 += q_cross) {
+            const std::size_t qblk = std::min(q_cross, n_aux - q0);
+            const float* const ba_q0 = st.d_lam_f32_ba_ov.data() + q0 * s1a;
+            const float* const bb_q0 = st.d_lam_f32_bb_ov.data() + q0 * s1b;
+            const float* const bva_q0 = st.d_lam_f32_ba_vv.data() + q0 * vaa;
+            const float* const bvb_q0 = st.d_lam_f32_bb_vv.data() + q0 * vbb;
+            const unsigned int blk_oavb =
+                static_cast<unsigned>((qblk * pblk * oavb + kThreads - 1) / kThreads);
+            const unsigned int blk_vaob =
+                static_cast<unsigned>((qblk * pblk * vaob + kThreads - 1) / kThreads);
+            // Term 1: -ba_ov^T * (tilde_UL * bb_vv)
+            uhf_rm_gemm_batched_f32(bh, false, false, pblk * oa, vb, vb, 1.0f, d_tul.data(), 0,
+                                    bvb_q0, static_cast<long long>(vbb), 0.0f, d_z1.data(),
+                                    static_cast<long long>(pblk * oavb), qblk,
+                                    "uhf_ab_vjp_vvvv UL*Bvb");
+            k_uhf_tr_q_p_ov_to_p_q_ov<<<blk_oavb, kThreads, 0, st.ctx.stream>>>(
+                d_z1.data(), d_z1_t.data(), qblk, pblk, oavb);
+            uhf_rm_gemm_batched_f32(bh, true, false, va, vb, qblk * oa, -1.0f, ba_q0, 0,
+                                    d_z1_t.data(), static_cast<long long>(qblk * oavb), 1.0f,
+                                    d_btau_c.data(), static_cast<long long>(vab), pblk,
+                                    "uhf_ab_vjp_vvvv -Bov_aT*Z1");
+            // Term 2: -(ba_vv^T * tilde_UR) * bb_ov
+            uhf_rm_gemm_batched_f32(bh, true, false, va, pblk * ob, va, 1.0f, bva_q0,
+                                    static_cast<long long>(vaa), d_tur_t.data(), 0, 0.0f,
+                                    d_z1.data(), static_cast<long long>(pblk * vaob), qblk,
+                                    "uhf_ab_vjp_vvvv BvaT*UR");
+            k_uhf_tr_q_v_p_o_to_p_v_q_o<<<blk_vaob, kThreads, 0, st.ctx.stream>>>(
+                d_z1.data(), d_z1_t.data(), qblk, va, pblk, ob);
+            uhf_rm_gemm_f32(bh, false, false, pblk * va, vb, qblk * ob, -1.0f, d_z1_t.data(), bb_q0,
+                            1.0f, d_btau_c.data(), "uhf_ab_vjp_vvvv -Z2*Bov_b");
+            // Term 3: +ba_ov^T * (bar_h_eff * bb_ov)
+            uhf_rm_gemm_batched_f32(bh, false, false, pblk * oa, vb, ob, 1.0f, d_heff.data(), 0,
+                                    bb_q0, static_cast<long long>(s1b), 0.0f, d_z1.data(),
+                                    static_cast<long long>(pblk * oavb), qblk,
+                                    "uhf_ab_vjp_vvvv heff*Bov_b");
+            k_uhf_tr_q_p_ov_to_p_q_ov<<<blk_oavb, kThreads, 0, st.ctx.stream>>>(
+                d_z1.data(), d_z1_t.data(), qblk, pblk, oavb);
+            uhf_rm_gemm_batched_f32(bh, true, false, va, vb, qblk * oa, 1.0f, ba_q0, 0,
+                                    d_z1_t.data(), static_cast<long long>(qblk * oavb), 1.0f,
+                                    d_btau_c.data(), static_cast<long long>(vab), pblk,
+                                    "uhf_ab_vjp_vvvv +Bov_aT*Z3");
+          }
+          launch_uhf_accum_f32_to_f64(d_btau_ab.data() + p0 * vab, d_btau_c.data(), pblk * vab,
+                                      st.ctx.stream);
+        }
+        check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ab_vjp_vvvv");
+        ab_vvvv_guard.dismiss();
         work_acc +=
-            ab_aot::df_uccsd_ladder_ab_tile_amp_vjp_contraction_work(pab, oa, ob, va, vb, qblk);
+            ab_aot::df_uccsd_ladder_ab_tile_amp_vjp_contraction_work(pab, oa, ob, va, vb, n_aux);
+      } else {
+        // p-blocked Q-slicing for ab (replaces p=1 single-pair loop with large SGEMMs).
+        const std::size_t per_p_f32 = 2 * vab + oavb + 2 * vaob + std::max(s1a, s1b);
+        const std::size_t pblk_ab = std::min<std::size_t>(
+            pab, std::max<std::size_t>(
+                     1, (256ULL << 20) / std::max<std::size_t>(1, per_p_f32 * sizeof(float))));
+        CcDeviceBuffer<float> d_pwork(pblk_ab * per_p_f32);
+        StreamSyncOnUnwind ab_pblk_guard(st.ctx.stream);
+        float* const t_y_p = d_pwork.data();
+        float* const btau_tile_p = t_y_p + pblk_ab * vab;
+        float* const buf_oavb_p = btau_tile_p + pblk_ab * vab;
+        float* const buf_vaob1_p = buf_oavb_p + pblk_ab * oavb;
+        float* const buf_vaob2_p = buf_vaob1_p + pblk_ab * vaob;
+        float* const bt1_p = buf_vaob2_p + pblk_ab * vaob;
+
+        float* const ma = st.d_lam_f32_arena.data();
+        float* const mb = ma + q_ab * vaa;
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += q_ab) {
+          const std::size_t qblk = std::min(q_ab, n_aux - q0);
+          const float* const ba_q0 = st.d_lam_f32_ba_ov.data() + q0 * s1a;
+          const float* const bb_q0 = st.d_lam_f32_bb_ov.data() + q0 * s1b;
+          check_cuda(
+              cudaMemcpyAsync(ma, st.d_lam_f32_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(float),
+                              cudaMemcpyDeviceToDevice, st.ctx.stream),
+              "copy ab_vjp_f32 ma");
+          check_cuda(
+              cudaMemcpyAsync(mb, st.d_lam_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
+                              cudaMemcpyDeviceToDevice, st.ctx.stream),
+              "copy ab_vjp_f32 mb");
+          uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, st.d_lam_f32_t1a.data(), 0,
+                                  ba_q0, static_cast<long long>(s1a), 1.0f, ma,
+                                  static_cast<long long>(vaa), qblk, "uhf_ab_vjp_f32 ma");
+          uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, st.d_lam_f32_t1b.data(), 0,
+                                  bb_q0, static_cast<long long>(s1b), 1.0f, mb,
+                                  static_cast<long long>(vbb), qblk, "uhf_ab_vjp_f32 mb");
+          for (std::size_t p0 = 0; p0 < pab; p0 += pblk_ab) {
+            const std::size_t pblk = std::min(pblk_ab, pab - p0);
+            const float* const byp = bar_y + p0 * vab;
+            const float* const bhp = d_bhp.data() + p0 * oaob;
+            const float* const tau_sl = st.d_lam_f32_h_tau_ab.data() + p0 * vab;
+            check_cuda(cudaMemsetAsync(btau_tile_p, 0, pblk * vab * sizeof(float), st.ctx.stream),
+                       "zero ab_vjp btau_tile_p");
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const float* const ma_q = ma + qi * vaa;
+              const float* const mb_q = mb + qi * vbb;
+              const float* const ba_q = ba_q0 + qi * s1a;
+              const float* const bb_q = bb_q0 + qi * s1b;
+              uhf_rm_gemm_f32(bh, false, false, pblk * va, vb, vb, 1.0f, byp, mb_q, 0.0f, t_y_p,
+                              "uhf_ab_vjp_f32 pblk T_y");
+              uhf_rm_gemm_batched_f32(bh, true, false, va, vb, va, 1.0f, ma_q, 0, t_y_p,
+                                      static_cast<long long>(vab), 1.0f, btau_tile_p,
+                                      static_cast<long long>(vab), pblk,
+                                      "uhf_ab_vjp_f32 pblk btau_y");
+              uhf_rm_gemm_f32(bh, false, false, pblk * oa, vb, ob, 1.0f, bhp, bb_q, 0.0f,
+                              buf_oavb_p, "uhf_ab_vjp_f32 pblk T_h");
+              uhf_rm_gemm_batched_f32(bh, true, false, va, vb, oa, 1.0f, ba_q, 0, buf_oavb_p,
+                                      static_cast<long long>(oavb), 1.0f, btau_tile_p,
+                                      static_cast<long long>(vab), pblk,
+                                      "uhf_ab_vjp_f32 pblk btau_h");
+              uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tau_sl,
+                                      static_cast<long long>(vab), 0.0f, buf_oavb_p,
+                                      static_cast<long long>(oavb), pblk, "uhf_ab_vjp_f32 pblk GL");
+              uhf_rm_gemm_batched_f32(
+                  bh, false, true, oa, va, vb, -1.0f, buf_oavb_p, static_cast<long long>(oavb),
+                  t_y_p, static_cast<long long>(vab), 0.0f, bt1_p, static_cast<long long>(s1a),
+                  pblk, "uhf_ab_vjp_f32 pblk bt1a");
+              launch_uhf_reduce_sum_p_f32_to_f64(bt1_p, st.d_lam_bt1a.data(), pblk, s1a,
+                                                 st.ctx.stream);
+              uhf_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, tau_sl, bb_q, 0.0f,
+                              buf_vaob1_p, "uhf_ab_vjp_f32 pblk GR");
+              uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, ma_q, 0, buf_vaob1_p,
+                                      static_cast<long long>(vaob), 0.0f, buf_vaob2_p,
+                                      static_cast<long long>(vaob), pblk, "uhf_ab_vjp_f32 pblk Sb");
+              uhf_rm_gemm_batched_f32(
+                  bh, true, false, ob, vb, va, -1.0f, buf_vaob2_p, static_cast<long long>(vaob),
+                  byp, static_cast<long long>(vab), 0.0f, bt1_p, static_cast<long long>(s1b), pblk,
+                  "uhf_ab_vjp_f32 pblk bt1b");
+              launch_uhf_reduce_sum_p_f32_to_f64(bt1_p, st.d_lam_bt1b.data(), pblk, s1b,
+                                                 st.ctx.stream);
+            }
+            launch_uhf_accum_f32_to_f64(d_btau_ab.data() + p0 * vab, btau_tile_p, pblk * vab,
+                                        st.ctx.stream);
+          }
+          work_acc +=
+              ab_aot::df_uccsd_ladder_ab_tile_amp_vjp_contraction_work(pab, oa, ob, va, vb, qblk);
+        }
+        check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ab_vjp_f32 pblk");
+        ab_pblk_guard.dismiss();
       }
 
       launch_axpy(st.d_lam_bt2ab.data(), d_btau_ab.data(), s2ab, st.ctx.stream);
@@ -4501,6 +5796,7 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
       check_cuda(cudaStreamSynchronize(st.ctx.stream), "eval_residual_vjp_fp32 ab sync");
       ab_f32_guard.dismiss();
     }
+    st.lam_f32_u_eff_ready = true;
 
     bar_t1a.assign(s1a, 0.0);
     bar_t1b.assign(s1b, 0.0);
@@ -4555,6 +5851,7 @@ void UhfCcsdCudaEngine::eval_triples(
   st.release_hoist_scratch();
   st.release_fp32_cache();
   st.release_lambda_fp32_cache();
+  st.release_resident_vvvv_cache();
   const std::size_t oa = st.oa, ob = st.ob, va = st.va, vb = st.vb, n_aux = st.n_aux;
 
   e_total_out = 0.0;
@@ -4765,148 +6062,339 @@ void UhfCcsdCudaEngine::eval_triples(
       }
     }
 
-    std::size_t idx = 0;
-    for (std::size_t i = 0; i < o; ++i) {
-      const bool i_cached = (i >= ss_cache_start);
-      const double* gi_ptr =
-          i_cached ? (d_g_cache.data() + (i - ss_cache_start) * vvv) : d_gi.data();
-      double* bgi_ptr =
-          do_rev ? (i_cached ? (d_bg_cache.data() + (i - ss_cache_start) * vvv) : d_bgi.data())
-                 : nullptr;
-      if (!i_cached) {
-        build_govvv_slab_gpu(o, v, v, i, true, d_b_ov, d_b_vv, d_gi.data());
-        if (do_rev)
-          check_cuda(cudaMemsetAsync(d_bgi.data(), 0, vvv * sizeof(double), st.ctx.stream),
-                     "zero d_bgi");
+    // Batched abcijk tiling for UHF same-spin (aaa/bbb) triples via triples_dgemm_dispatch.
+    std::size_t B_k_ss = 0;
+    if (st.batched_triples_enabled && ss_cache_slots == o && o >= 3 && v >= 2) {
+      constexpr std::size_t kHardVramCap = 40000ULL * (1ULL << 20);
+      constexpr std::size_t kSafety = 2560ULL << 20;
+      std::size_t free_b = 0, total_b = 0;
+      if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+        const std::size_t used_b = (total_b > free_b) ? (total_b - free_b) : 0;
+        std::size_t avail =
+            (used_b + kSafety < kHardVramCap) ? (kHardVramCap - used_b - kSafety) : 0;
+        avail = std::min(avail, (free_b * 3) / 4);
+        if (st.device_memory_budget_bytes > 0) {
+          const std::size_t owned = st.resident_integral_bytes() + rev_accum_bytes +
+                                    (do_rev ? 2ULL : 1ULL) * vmax * vmax * vmax * sizeof(double) +
+                                    arena_sz * sizeof(double) + ss_cache_slots * ss_slot_bytes;
+          avail = std::min(avail, (st.device_memory_budget_bytes > owned)
+                                      ? (st.device_memory_budget_bytes - owned)
+                                      : 0);
+        }
+        const std::size_t per_b = (3ULL * vvv + 4 * vv + 4 * ov) * sizeof(double);
+        const std::size_t cand_b =
+            std::min<std::size_t>(std::min<std::size_t>(o, 8), avail / per_b);
+        if (cand_b >= 2) B_k_ss = cand_b;
       }
-      for (std::size_t j = i + 1; j < o; ++j) {
-        const bool j_cached = (j >= ss_cache_start);
-        const double* gj_ptr =
-            j_cached ? (d_g_cache.data() + (j - ss_cache_start) * vvv) : d_gj.data();
-        double* bgj_ptr =
-            do_rev ? (j_cached ? (d_bg_cache.data() + (j - ss_cache_start) * vvv) : d_bgj.data())
-                   : nullptr;
-        if (!j_cached) {
-          build_govvv_slab_gpu(o, v, v, j, true, d_b_ov, d_b_vv, d_gj.data());
-          if (do_rev)
-            check_cuda(cudaMemsetAsync(d_bgj.data(), 0, vvv * sizeof(double), st.ctx.stream),
-                       "zero d_bgj");
-        }
-        for (std::size_t k = j + 1; k < o; ++k) {
-          const bool k_cached = (k >= ss_cache_start);
-          const double* gk_ptr =
-              k_cached ? (d_g_cache.data() + (k - ss_cache_start) * vvv) : d_gk.data();
-          if (!k_cached) {
-            build_govvv_slab_gpu(o, v, v, k, true, d_b_ov, d_b_vv, d_gk.data());
-          }
-          ss_aot::uhf_triple_ss_primal_Inputs pin{};
-          pin.e_o_sum = d_eo_sum.data() + idx;
-          pin.eps_v = d_eps_v;
-          pin.fov_i = d_fov + i * v;
-          pin.fov_j = d_fov + j * v;
-          pin.fov_k = d_fov + k * v;
-          pin.gooov_ij = d_gooov + (i * o + j) * ov;
-          pin.gooov_jk = d_gooov + (j * o + k) * ov;
-          pin.gooov_ki = d_gooov + (k * o + i) * ov;
-          pin.goovv_ij = d_goovv + (i * o + j) * vv;
-          pin.goovv_jk = d_goovv + (j * o + k) * vv;
-          pin.goovv_ki = d_goovv + (k * o + i) * vv;
-          pin.govvv_i = gi_ptr;
-          pin.govvv_j = gj_ptr;
-          pin.govvv_k = gk_ptr;
-          pin.t1_i = d_t1 + i * v;
-          pin.t1_j = d_t1 + j * v;
-          pin.t1_k = d_t1 + k * v;
-          pin.t2_i = d_t2 + i * o * vv;
-          pin.t2_j = d_t2 + j * o * vv;
-          pin.t2_k = d_t2 + k * o * vv;
-          pin.t2_ij = d_t2 + (i * o + j) * vv;
-          pin.t2_jk = d_t2 + (j * o + k) * vv;
-          pin.t2_ki = d_t2 + (k * o + i) * vv;
-          if (do_energy && !do_rev) {
-            const auto pout = ss_aot::run_uhf_triple_ss_primal_cuda(
-                o, v, pin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
-                st.ctx.stream, st.ctx.d_nonfinite.data());
-            k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
-                pout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_s, d_e_occ_s);
-            work_acc += p_work;
-          }
+    }
 
-          if (do_rev) {
-            ss_aot::uhf_triple_ss_vjp_Inputs vin{};
-            vin.bar_e_triple = d_w.data() + idx;
-            vin.e_o_sum = pin.e_o_sum;
-            vin.eps_v = pin.eps_v;
-            vin.fov_i = pin.fov_i;
-            vin.fov_j = pin.fov_j;
-            vin.fov_k = pin.fov_k;
-            vin.gooov_ij = pin.gooov_ij;
-            vin.gooov_jk = pin.gooov_jk;
-            vin.gooov_ki = pin.gooov_ki;
-            vin.goovv_ij = pin.goovv_ij;
-            vin.goovv_jk = pin.goovv_jk;
-            vin.goovv_ki = pin.goovv_ki;
-            vin.govvv_i = pin.govvv_i;
-            vin.govvv_j = pin.govvv_j;
-            vin.govvv_k = pin.govvv_k;
-            vin.t1_i = pin.t1_i;
-            vin.t1_j = pin.t1_j;
-            vin.t1_k = pin.t1_k;
-            vin.t2_i = pin.t2_i;
-            vin.t2_j = pin.t2_j;
-            vin.t2_k = pin.t2_k;
-            vin.t2_ij = pin.t2_ij;
-            vin.t2_jk = pin.t2_jk;
-            vin.t2_ki = pin.t2_ki;
-            const auto vout = ss_aot::run_uhf_triple_ss_vjp_cuda(
-                o, v, vin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
-                st.ctx.stream, st.ctx.d_nonfinite.data());
-            work_acc += v_work;
-            if (do_energy) {
-              k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
-                  vout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_s, d_e_occ_s);
+    if (B_k_ss >= 2) {
+      constexpr unsigned int kThreads = 256;
+      const std::size_t n_blk_ss = (vvv + kThreads - 1) / kThreads;
+      CcDeviceBuffer<double> d_wsum_b(B_k_ss * vvv);
+      CcDeviceBuffer<double> d_tmp_b(B_k_ss * vvv);
+      CcDeviceBuffer<double> d_barw_b(do_rev ? B_k_ss * vvv : 0);
+      CcDeviceBuffer<double> d_blk_e(do_energy ? B_k_ss * n_blk_ss : 0);
+      CcDeviceBuffer<double> d_blk_bd(do_rev ? B_k_ss * n_blk_ss : 0);
+      CcDeviceBuffer<double> d_t2_pack(B_k_ss * vv);
+      CcDeviceBuffer<double> d_go_pack(B_k_ss * ov);
+      CcDeviceBuffer<double> d_bt2_pack(do_rev ? B_k_ss * vv : 0);
+      CcDeviceBuffer<double> d_bgo_pack(do_rev ? B_k_ss * ov : 0);
+      StreamSyncOnUnwind ss_batch_guard(st.ctx.stream);
+      cublasHandle_t bh = st.ctx.blas_ctx.handle();
+      std::size_t idx = 0;
+      for (std::size_t i = 0; i < o; ++i) {
+        const double* const gi_p = d_g_cache.data() + i * vvv;
+        double* const bgi_p = do_rev ? (d_bg_cache.data() + i * vvv) : nullptr;
+        const double* const t2i_p = d_t2 + i * o * vv;
+        double* const bt2i_p = do_rev ? (d_bt2 + i * o * vv) : nullptr;
+        for (std::size_t j = i + 1; j < o; ++j) {
+          const double* const gj_p = d_g_cache.data() + j * vvv;
+          double* const bgj_p = do_rev ? (d_bg_cache.data() + j * vvv) : nullptr;
+          const double* const t2j_p = d_t2 + j * o * vv;
+          double* const bt2j_p = do_rev ? (d_bt2 + j * o * vv) : nullptr;
+          for (std::size_t k0 = j + 1; k0 < o; k0 += B_k_ss) {
+            const std::size_t B = std::min(B_k_ss, o - k0);
+            const unsigned int blk_bvvv =
+                static_cast<unsigned int>((B * vvv + kThreads - 1) / kThreads);
+            const unsigned int blk_bvv =
+                static_cast<unsigned int>((B * vv + kThreads - 1) / kThreads);
+            const unsigned int blk_bov =
+                static_cast<unsigned int>((B * ov + kThreads - 1) / kThreads);
+
+            // Term 1 (i; j,k): t2_jk[B*v, v] * govvv_i[v, vv] (swap_bc) - gooov_jk^T[B*v, o] *
+            // t2_i[o, vv]
+            triples_dgemm_dispatch(bh, false, false, B * v, vv, v, 1.0, d_t2 + (j * o + k0) * vv, v,
+                                   gi_p, vv, 0.0, d_tmp_b.data(), vv, "uhf_tri_ss_b fwd t2_jk*gi");
+            k_uhf_tri_ss_accum_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_wsum_b.data(), B, v, 1.0, /*swap_bc=*/true, /*overwrite=*/true);
+            k_uhf_tri_pack_k_rows<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                d_gooov + (j * o + k0) * ov, ov, d_go_pack.data(), B, o, v, /*transpose_rc=*/true);
+            triples_dgemm_dispatch(bh, false, false, B * v, vv, o, -1.0, d_go_pack.data(), o, t2i_p,
+                                   vv, 0.0, d_tmp_b.data(), vv, "uhf_tri_ss_b fwd go_jk*t2i");
+            k_uhf_tri_ss_accum_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_wsum_b.data(), B, v, 1.0, /*swap_bc=*/false, false);
+
+            // Term 2 (j; k,i): t2_ki[B*v, v] * govvv_j[v, vv] (swap_bc) - gooov_ki^T[B*v, o] *
+            // t2_j[o, vv]
+            k_uhf_tri_pack_k_rows<<<blk_bvv, kThreads, 0, st.ctx.stream>>>(
+                d_t2 + (k0 * o + i) * vv, o * vv, d_t2_pack.data(), B, v, v, false);
+            triples_dgemm_dispatch(bh, false, false, B * v, vv, v, 1.0, d_t2_pack.data(), v, gj_p,
+                                   vv, 0.0, d_tmp_b.data(), vv, "uhf_tri_ss_b fwd t2_ki*gj");
+            k_uhf_tri_ss_accum_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_wsum_b.data(), B, v, 1.0, /*swap_bc=*/true, false);
+            k_uhf_tri_pack_k_rows<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                d_gooov + (k0 * o + i) * ov, o * ov, d_go_pack.data(), B, o, v, true);
+            triples_dgemm_dispatch(bh, false, false, B * v, vv, o, -1.0, d_go_pack.data(), o, t2j_p,
+                                   vv, 0.0, d_tmp_b.data(), vv, "uhf_tri_ss_b fwd go_ki*t2j");
+            k_uhf_tri_ss_accum_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_wsum_b.data(), B, v, 1.0, /*swap_bc=*/false, false);
+
+            // Term 3 (k; i,j): batched(t2_ij[v, v] * govvv_k[v, vv]) (swap_bc) -
+            // batched(gooov_ij^T[v, o] * t2_k[o, vv])
+            triples_dgemm_batched_dispatch(
+                bh, false, false, v, vv, v, 1.0, d_t2 + (i * o + j) * vv, v, 0,
+                d_g_cache.data() + k0 * vvv, vv, static_cast<long long>(vvv), 0.0, d_tmp_b.data(),
+                vv, static_cast<long long>(vvv), B, "uhf_tri_ss_b fwd t2_ij*gk");
+            k_uhf_tri_ss_accum_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_wsum_b.data(), B, v, 1.0, /*swap_bc=*/true, false);
+            triples_dgemm_batched_dispatch(
+                bh, true, false, v, vv, o, -1.0, d_gooov + (i * o + j) * ov, v, 0,
+                d_t2 + k0 * o * vv, vv, static_cast<long long>(o * vv), 0.0, d_tmp_b.data(), vv,
+                static_cast<long long>(vvv), B, "uhf_tri_ss_b fwd go_ij*t2k");
+            k_uhf_tri_ss_accum_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_wsum_b.data(), B, v, 1.0, /*swap_bc=*/false, false);
+
+            const dim3 grid_e(static_cast<unsigned int>(n_blk_ss), static_cast<unsigned int>(B));
+            k_uhf_tri_ss_energy_vjp_batch<<<grid_e, kThreads, 0, st.ctx.stream>>>(
+                d_wsum_b.data(), d_eps_v, d_eo_sum.data() + idx,
+                do_rev ? (d_w.data() + idx) : nullptr, d_t1 + i * v, d_t1 + j * v, d_t1 + k0 * v,
+                d_fov + i * v, d_fov + j * v, d_fov + k0 * v, d_goovv + (i * o + j) * vv,
+                d_goovv + (j * o + k0) * vv, d_goovv + (k0 * o + i) * vv, o * vv,
+                d_t2 + (i * o + j) * vv, d_t2 + (j * o + k0) * vv, d_t2 + (k0 * o + i) * vv, o * vv,
+                B, v, do_energy, do_rev, do_energy ? d_blk_e.data() : nullptr,
+                do_rev ? d_blk_bd.data() : nullptr, do_rev ? d_barw_b.data() : nullptr, d_bev,
+                do_rev ? (d_bt1 + i * v) : nullptr, do_rev ? (d_bt1 + j * v) : nullptr,
+                do_rev ? (d_bt1 + k0 * v) : nullptr, do_rev ? (d_bfov + i * v) : nullptr,
+                do_rev ? (d_bfov + j * v) : nullptr, do_rev ? (d_bfov + k0 * v) : nullptr,
+                do_rev ? (d_bgoovv + (i * o + j) * vv) : nullptr,
+                do_rev ? (d_bgoovv + (j * o + k0) * vv) : nullptr,
+                do_rev ? (d_bgoovv + (k0 * o + i) * vv) : nullptr,
+                do_rev ? (d_bt2 + (i * o + j) * vv) : nullptr,
+                do_rev ? (d_bt2 + (j * o + k0) * vv) : nullptr,
+                do_rev ? (d_bt2 + (k0 * o + i) * vv) : nullptr);
+            k_det_reduce_uhf_tri_ss_e_batch<<<1, 1, 0, st.ctx.stream>>>(
+                do_energy ? d_blk_e.data() : nullptr, do_rev ? d_blk_bd.data() : nullptr, n_blk_ss,
+                B, i, j, k0, do_energy, do_rev, d_sec_e.data() + sec_idx, d_e_occ_s, d_beo);
+
+            if (do_rev) {
+              // d_tmp_b = swap_bc(d_barw_b) for the 3 O(V^4) reverse contractions
+              k_uhf_tri_swap_bc<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                  d_barw_b.data(), d_tmp_b.data(), B, v, v, v);
+              // Rev Term 1 (i; j,k):
+              triples_dgemm_dispatch(bh, false, true, B * v, v, vv, 1.0, d_tmp_b.data(), vv, gi_p,
+                                     vv, 1.0, d_bt2 + (j * o + k0) * vv, v,
+                                     "uhf_tri_ss_b rev bt2_jk");
+              triples_dgemm_dispatch(bh, true, false, v, vv, B * v, 1.0, d_t2 + (j * o + k0) * vv,
+                                     v, d_tmp_b.data(), vv, 1.0, bgi_p, vv, "uhf_tri_ss_b rev bgi");
+              k_uhf_tri_pack_k_rows<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                  d_gooov + (j * o + k0) * ov, ov, d_go_pack.data(), B, o, v, true);
+              triples_dgemm_dispatch(bh, true, false, o, vv, B * v, -1.0, d_go_pack.data(), o,
+                                     d_barw_b.data(), vv, 1.0, bt2i_p, vv, "uhf_tri_ss_b rev bt2i");
+              triples_dgemm_dispatch(bh, false, true, B * v, o, vv, -1.0, d_barw_b.data(), vv,
+                                     t2i_p, vv, 0.0, d_bgo_pack.data(), o,
+                                     "uhf_tri_ss_b rev bgo_jk");
+              k_uhf_tri_unpack_k_rows_add<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                  d_bgo_pack.data(), d_bgooov + (j * o + k0) * ov, ov, B, o, v, true);
+
+              // Rev Term 2 (j; k,i):
+              k_uhf_tri_pack_k_rows<<<blk_bvv, kThreads, 0, st.ctx.stream>>>(
+                  d_t2 + (k0 * o + i) * vv, o * vv, d_t2_pack.data(), B, v, v, false);
+              triples_dgemm_dispatch(bh, false, true, B * v, v, vv, 1.0, d_tmp_b.data(), vv, gj_p,
+                                     vv, 0.0, d_bt2_pack.data(), v, "uhf_tri_ss_b rev bt2_ki");
+              k_uhf_tri_unpack_k_rows_add<<<blk_bvv, kThreads, 0, st.ctx.stream>>>(
+                  d_bt2_pack.data(), d_bt2 + (k0 * o + i) * vv, o * vv, B, v, v, false);
+              triples_dgemm_dispatch(bh, true, false, v, vv, B * v, 1.0, d_t2_pack.data(), v,
+                                     d_tmp_b.data(), vv, 1.0, bgj_p, vv, "uhf_tri_ss_b rev bgj");
+              k_uhf_tri_pack_k_rows<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                  d_gooov + (k0 * o + i) * ov, o * ov, d_go_pack.data(), B, o, v, true);
+              triples_dgemm_dispatch(bh, true, false, o, vv, B * v, -1.0, d_go_pack.data(), o,
+                                     d_barw_b.data(), vv, 1.0, bt2j_p, vv, "uhf_tri_ss_b rev bt2j");
+              triples_dgemm_dispatch(bh, false, true, B * v, o, vv, -1.0, d_barw_b.data(), vv,
+                                     t2j_p, vv, 0.0, d_bgo_pack.data(), o,
+                                     "uhf_tri_ss_b rev bgo_ki");
+              k_uhf_tri_unpack_k_rows_add<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                  d_bgo_pack.data(), d_bgooov + (k0 * o + i) * ov, o * ov, B, o, v, true);
+
+              // Rev Term 3 (k; i,j):
+              triples_dgemm_batched_dispatch(
+                  bh, true, false, v, vv, v, 1.0, d_t2 + (i * o + j) * vv, v, 0, d_tmp_b.data(), vv,
+                  static_cast<long long>(vvv), 1.0, d_bg_cache.data() + k0 * vvv, vv,
+                  static_cast<long long>(vvv), B, "uhf_tri_ss_b rev bgk");
+              triples_dgemm_batched_dispatch(
+                  bh, false, false, o, vv, v, -1.0, d_gooov + (i * o + j) * ov, v, 0,
+                  d_barw_b.data(), vv, static_cast<long long>(vvv), 1.0, d_bt2 + k0 * o * vv, vv,
+                  static_cast<long long>(o * vv), B, "uhf_tri_ss_b rev bt2k");
+              for (std::size_t bk = 0; bk < B; ++bk) {
+                triples_dgemm_dispatch(bh, false, true, v, v, vv, 1.0, d_tmp_b.data() + bk * vvv,
+                                       vv, d_g_cache.data() + (k0 + bk) * vvv, vv, 1.0,
+                                       d_bt2 + (i * o + j) * vv, v, "uhf_tri_ss_b rev bt2_ij");
+                triples_dgemm_dispatch(bh, false, true, o, v, vv, -1.0, d_t2 + (k0 + bk) * o * vv,
+                                       vv, d_barw_b.data() + bk * vvv, vv, 1.0,
+                                       d_bgooov + (i * o + j) * ov, v, "uhf_tri_ss_b rev bgo_ij");
+              }
             }
-            k_cc_accum_diag_o_triple<<<1, 1, 0, st.ctx.stream>>>(vout.bar_e_o_sum, i, j, k, d_beo,
-                                                                 d_beo);
-            launch_axpy(d_bev, vout.bar_eps_v, v, st.ctx.stream);
-            launch_axpy(d_bfov + i * v, vout.bar_fov_i, v, st.ctx.stream);
-            launch_axpy(d_bfov + j * v, vout.bar_fov_j, v, st.ctx.stream);
-            launch_axpy(d_bfov + k * v, vout.bar_fov_k, v, st.ctx.stream);
-            launch_axpy(d_bgooov + (i * o + j) * ov, vout.bar_gooov_ij, ov, st.ctx.stream);
-            launch_axpy(d_bgooov + (j * o + k) * ov, vout.bar_gooov_jk, ov, st.ctx.stream);
-            launch_axpy(d_bgooov + (k * o + i) * ov, vout.bar_gooov_ki, ov, st.ctx.stream);
-            launch_axpy(d_bgoovv + (i * o + j) * vv, vout.bar_goovv_ij, vv, st.ctx.stream);
-            launch_axpy(d_bgoovv + (j * o + k) * vv, vout.bar_goovv_jk, vv, st.ctx.stream);
-            launch_axpy(d_bgoovv + (k * o + i) * vv, vout.bar_goovv_ki, vv, st.ctx.stream);
-            launch_axpy(bgi_ptr, vout.bar_govvv_i, vvv, st.ctx.stream);
-            launch_axpy(bgj_ptr, vout.bar_govvv_j, vvv, st.ctx.stream);
-            if (k_cached) {
-              launch_axpy(d_bg_cache.data() + (k - ss_cache_start) * vvv, vout.bar_govvv_k, vvv,
-                          st.ctx.stream);
-            } else {
-              pullback_govvv_slab_gpu(o, v, v, k, true, vout.bar_govvv_k, d_b_ov, d_b_vv,
-                                      d_bar_b_ov, d_bar_b_vv);
-            }
-            launch_axpy(d_bt1 + i * v, vout.bar_t1_i, v, st.ctx.stream);
-            launch_axpy(d_bt1 + j * v, vout.bar_t1_j, v, st.ctx.stream);
-            launch_axpy(d_bt1 + k * v, vout.bar_t1_k, v, st.ctx.stream);
-            launch_axpy(d_bt2 + i * o * vv, vout.bar_t2_i, o * vv, st.ctx.stream);
-            launch_axpy(d_bt2 + j * o * vv, vout.bar_t2_j, o * vv, st.ctx.stream);
-            launch_axpy(d_bt2 + k * o * vv, vout.bar_t2_k, o * vv, st.ctx.stream);
-            launch_axpy(d_bt2 + (i * o + j) * vv, vout.bar_t2_ij, vv, st.ctx.stream);
-            launch_axpy(d_bt2 + (j * o + k) * vv, vout.bar_t2_jk, vv, st.ctx.stream);
-            launch_axpy(d_bt2 + (k * o + i) * vv, vout.bar_t2_ki, vv, st.ctx.stream);
+            idx += B;
+            work_acc += B * (do_rev ? v_work : p_work);
           }
-          ++idx;
         }
-        if (do_rev && !j_cached) {
-          pullback_govvv_slab_gpu(o, v, v, j, true, d_bgj.data(), d_b_ov, d_b_vv, d_bar_b_ov,
+      }
+      check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_tri_ss_batched");
+      ss_batch_guard.dismiss();
+    } else {
+      std::size_t idx = 0;
+      for (std::size_t i = 0; i < o; ++i) {
+        const bool i_cached = (i >= ss_cache_start);
+        const double* gi_ptr =
+            i_cached ? (d_g_cache.data() + (i - ss_cache_start) * vvv) : d_gi.data();
+        double* bgi_ptr =
+            do_rev ? (i_cached ? (d_bg_cache.data() + (i - ss_cache_start) * vvv) : d_bgi.data())
+                   : nullptr;
+        if (!i_cached) {
+          build_govvv_slab_gpu(o, v, v, i, true, d_b_ov, d_b_vv, d_gi.data());
+          if (do_rev)
+            check_cuda(cudaMemsetAsync(d_bgi.data(), 0, vvv * sizeof(double), st.ctx.stream),
+                       "zero d_bgi");
+        }
+        for (std::size_t j = i + 1; j < o; ++j) {
+          const bool j_cached = (j >= ss_cache_start);
+          const double* gj_ptr =
+              j_cached ? (d_g_cache.data() + (j - ss_cache_start) * vvv) : d_gj.data();
+          double* bgj_ptr =
+              do_rev ? (j_cached ? (d_bg_cache.data() + (j - ss_cache_start) * vvv) : d_bgj.data())
+                     : nullptr;
+          if (!j_cached) {
+            build_govvv_slab_gpu(o, v, v, j, true, d_b_ov, d_b_vv, d_gj.data());
+            if (do_rev)
+              check_cuda(cudaMemsetAsync(d_bgj.data(), 0, vvv * sizeof(double), st.ctx.stream),
+                         "zero d_bgj");
+          }
+          for (std::size_t k = j + 1; k < o; ++k) {
+            const bool k_cached = (k >= ss_cache_start);
+            const double* gk_ptr =
+                k_cached ? (d_g_cache.data() + (k - ss_cache_start) * vvv) : d_gk.data();
+            if (!k_cached) {
+              build_govvv_slab_gpu(o, v, v, k, true, d_b_ov, d_b_vv, d_gk.data());
+            }
+            ss_aot::uhf_triple_ss_primal_Inputs pin{};
+            pin.e_o_sum = d_eo_sum.data() + idx;
+            pin.eps_v = d_eps_v;
+            pin.fov_i = d_fov + i * v;
+            pin.fov_j = d_fov + j * v;
+            pin.fov_k = d_fov + k * v;
+            pin.gooov_ij = d_gooov + (i * o + j) * ov;
+            pin.gooov_jk = d_gooov + (j * o + k) * ov;
+            pin.gooov_ki = d_gooov + (k * o + i) * ov;
+            pin.goovv_ij = d_goovv + (i * o + j) * vv;
+            pin.goovv_jk = d_goovv + (j * o + k) * vv;
+            pin.goovv_ki = d_goovv + (k * o + i) * vv;
+            pin.govvv_i = gi_ptr;
+            pin.govvv_j = gj_ptr;
+            pin.govvv_k = gk_ptr;
+            pin.t1_i = d_t1 + i * v;
+            pin.t1_j = d_t1 + j * v;
+            pin.t1_k = d_t1 + k * v;
+            pin.t2_i = d_t2 + i * o * vv;
+            pin.t2_j = d_t2 + j * o * vv;
+            pin.t2_k = d_t2 + k * o * vv;
+            pin.t2_ij = d_t2 + (i * o + j) * vv;
+            pin.t2_jk = d_t2 + (j * o + k) * vv;
+            pin.t2_ki = d_t2 + (k * o + i) * vv;
+            if (do_energy && !do_rev) {
+              const auto pout = ss_aot::run_uhf_triple_ss_primal_cuda(
+                  o, v, pin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                  st.ctx.stream, st.ctx.d_nonfinite.data());
+              k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
+                  pout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_s, d_e_occ_s);
+              work_acc += p_work;
+            }
+
+            if (do_rev) {
+              ss_aot::uhf_triple_ss_vjp_Inputs vin{};
+              vin.bar_e_triple = d_w.data() + idx;
+              vin.e_o_sum = pin.e_o_sum;
+              vin.eps_v = pin.eps_v;
+              vin.fov_i = pin.fov_i;
+              vin.fov_j = pin.fov_j;
+              vin.fov_k = pin.fov_k;
+              vin.gooov_ij = pin.gooov_ij;
+              vin.gooov_jk = pin.gooov_jk;
+              vin.gooov_ki = pin.gooov_ki;
+              vin.goovv_ij = pin.goovv_ij;
+              vin.goovv_jk = pin.goovv_jk;
+              vin.goovv_ki = pin.goovv_ki;
+              vin.govvv_i = pin.govvv_i;
+              vin.govvv_j = pin.govvv_j;
+              vin.govvv_k = pin.govvv_k;
+              vin.t1_i = pin.t1_i;
+              vin.t1_j = pin.t1_j;
+              vin.t1_k = pin.t1_k;
+              vin.t2_i = pin.t2_i;
+              vin.t2_j = pin.t2_j;
+              vin.t2_k = pin.t2_k;
+              vin.t2_ij = pin.t2_ij;
+              vin.t2_jk = pin.t2_jk;
+              vin.t2_ki = pin.t2_ki;
+              const auto vout = ss_aot::run_uhf_triple_ss_vjp_cuda(
+                  o, v, vin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                  st.ctx.stream, st.ctx.d_nonfinite.data());
+              work_acc += v_work;
+              if (do_energy) {
+                k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
+                    vout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_s, d_e_occ_s);
+              }
+              k_cc_accum_diag_o_triple<<<1, 1, 0, st.ctx.stream>>>(vout.bar_e_o_sum, i, j, k, d_beo,
+                                                                   d_beo);
+              launch_axpy(d_bev, vout.bar_eps_v, v, st.ctx.stream);
+              launch_axpy(d_bfov + i * v, vout.bar_fov_i, v, st.ctx.stream);
+              launch_axpy(d_bfov + j * v, vout.bar_fov_j, v, st.ctx.stream);
+              launch_axpy(d_bfov + k * v, vout.bar_fov_k, v, st.ctx.stream);
+              launch_axpy(d_bgooov + (i * o + j) * ov, vout.bar_gooov_ij, ov, st.ctx.stream);
+              launch_axpy(d_bgooov + (j * o + k) * ov, vout.bar_gooov_jk, ov, st.ctx.stream);
+              launch_axpy(d_bgooov + (k * o + i) * ov, vout.bar_gooov_ki, ov, st.ctx.stream);
+              launch_axpy(d_bgoovv + (i * o + j) * vv, vout.bar_goovv_ij, vv, st.ctx.stream);
+              launch_axpy(d_bgoovv + (j * o + k) * vv, vout.bar_goovv_jk, vv, st.ctx.stream);
+              launch_axpy(d_bgoovv + (k * o + i) * vv, vout.bar_goovv_ki, vv, st.ctx.stream);
+              launch_axpy(bgi_ptr, vout.bar_govvv_i, vvv, st.ctx.stream);
+              launch_axpy(bgj_ptr, vout.bar_govvv_j, vvv, st.ctx.stream);
+              if (k_cached) {
+                launch_axpy(d_bg_cache.data() + (k - ss_cache_start) * vvv, vout.bar_govvv_k, vvv,
+                            st.ctx.stream);
+              } else {
+                pullback_govvv_slab_gpu(o, v, v, k, true, vout.bar_govvv_k, d_b_ov, d_b_vv,
+                                        d_bar_b_ov, d_bar_b_vv);
+              }
+              launch_axpy(d_bt1 + i * v, vout.bar_t1_i, v, st.ctx.stream);
+              launch_axpy(d_bt1 + j * v, vout.bar_t1_j, v, st.ctx.stream);
+              launch_axpy(d_bt1 + k * v, vout.bar_t1_k, v, st.ctx.stream);
+              launch_axpy(d_bt2 + i * o * vv, vout.bar_t2_i, o * vv, st.ctx.stream);
+              launch_axpy(d_bt2 + j * o * vv, vout.bar_t2_j, o * vv, st.ctx.stream);
+              launch_axpy(d_bt2 + k * o * vv, vout.bar_t2_k, o * vv, st.ctx.stream);
+              launch_axpy(d_bt2 + (i * o + j) * vv, vout.bar_t2_ij, vv, st.ctx.stream);
+              launch_axpy(d_bt2 + (j * o + k) * vv, vout.bar_t2_jk, vv, st.ctx.stream);
+              launch_axpy(d_bt2 + (k * o + i) * vv, vout.bar_t2_ki, vv, st.ctx.stream);
+            }
+            ++idx;
+          }
+          if (do_rev && !j_cached) {
+            pullback_govvv_slab_gpu(o, v, v, j, true, d_bgj.data(), d_b_ov, d_b_vv, d_bar_b_ov,
+                                    d_bar_b_vv);
+          }
+        }
+        if (do_rev && !i_cached) {
+          pullback_govvv_slab_gpu(o, v, v, i, true, d_bgi.data(), d_b_ov, d_b_vv, d_bar_b_ov,
                                   d_bar_b_vv);
         }
-      }
-      if (do_rev && !i_cached) {
-        pullback_govvv_slab_gpu(o, v, v, i, true, d_bgi.data(), d_b_ov, d_b_vv, d_bar_b_ov,
-                                d_bar_b_vv);
       }
     }
     if (do_rev && ss_cache_slots > 0) {
@@ -5087,196 +6575,563 @@ void UhfCcsdCudaEngine::eval_triples(
       }
     }
 
-    std::size_t idx = 0;
-    for (std::size_t i = 0; i < omaj; ++i) {
-      const bool i_cached = (i >= maj_cache_start);
-      const std::size_t i_slot = i_cached ? (i - maj_cache_start) : 0;
-      const double* gaa_i_p = i_cached ? (d_gaa_cache.data() + i_slot * vmmm) : d_gaa_i.data();
-      const double* gab_i_p = i_cached ? (d_gab_cache.data() + i_slot * vmn_n) : d_gab_i.data();
-      double* bgaa_i_p =
-          do_rev ? (i_cached ? (d_bgaa_cache.data() + i_slot * vmmm) : d_bgaa_i.data()) : nullptr;
-      double* bgab_i_p =
-          do_rev ? (i_cached ? (d_bgab_cache.data() + i_slot * vmn_n) : d_bgab_i.data()) : nullptr;
-      if (!i_cached) {
-        build_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_b_ov_maj, d_b_vv_maj, d_gaa_i.data());
-        build_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_b_ov_maj, d_b_vv_min, d_gab_i.data());
-        if (do_rev) {
-          check_cuda(cudaMemsetAsync(d_bgaa_i.data(), 0, vmmm * sizeof(double), st.ctx.stream),
-                     "zero d_bgaa_i");
-          check_cuda(cudaMemsetAsync(d_bgab_i.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
-                     "zero d_bgab_i");
+    // Batched abcijk tiling for UHF mixed-spin (aab/abb) triples via triples_dgemm_dispatch
+    // exploiting exact a<->b antisymmetry (5 O(V^4) GEMMs instead of 8 = -37.5% FLOPs).
+    std::size_t B_k_mix = 0;
+    if (st.batched_triples_enabled && k_cache_slots == omin && omin >= 2 && vmaj >= 2 &&
+        vmin >= 1) {
+      constexpr std::size_t kHardVramCap = 40000ULL * (1ULL << 20);
+      constexpr std::size_t kSafety = 2560ULL << 20;
+      std::size_t free_b = 0, total_b = 0;
+      if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+        const std::size_t used_b = (total_b > free_b) ? (total_b - free_b) : 0;
+        std::size_t avail =
+            (used_b + kSafety < kHardVramCap) ? (kHardVramCap - used_b - kSafety) : 0;
+        avail = std::min(avail, (free_b * 3) / 4);
+        if (st.device_memory_budget_bytes > 0) {
+          const std::size_t owned = st.resident_integral_bytes() + rev_accum_bytes +
+                                    (do_rev ? 2ULL : 1ULL) * vmax * vmax * vmax * sizeof(double) +
+                                    mix_extra_bytes + maj_cache_slots * maj_slot_bytes +
+                                    k_cache_slots * k_slot_bytes + (need_maj_fb ? maj_fb_bytes : 0);
+          avail = std::min(avail, (st.device_memory_budget_bytes > owned)
+                                      ? (st.device_memory_budget_bytes - owned)
+                                      : 0);
         }
+        const std::size_t cube = vmaj * vmn;
+        const std::size_t per_b =
+            (3ULL * cube + 4 * vmn + 4 * std::max(om_vn, on_vm)) * sizeof(double);
+        const std::size_t cand_b =
+            std::min<std::size_t>(std::min<std::size_t>(omin, 8), avail / per_b);
+        if (cand_b >= 2) B_k_mix = cand_b;
       }
-      for (std::size_t j = i + 1; j < omaj; ++j) {
-        const bool j_cached = (j >= maj_cache_start);
-        const std::size_t j_slot = j_cached ? (j - maj_cache_start) : 0;
-        const double* gaa_j_p = j_cached ? (d_gaa_cache.data() + j_slot * vmmm) : d_gaa_j.data();
-        const double* gab_j_p = j_cached ? (d_gab_cache.data() + j_slot * vmn_n) : d_gab_j.data();
-        double* bgaa_j_p =
-            do_rev ? (j_cached ? (d_bgaa_cache.data() + j_slot * vmmm) : d_bgaa_j.data()) : nullptr;
-        double* bgab_j_p =
-            do_rev ? (j_cached ? (d_bgab_cache.data() + j_slot * vmn_n) : d_bgab_j.data())
+    }
+
+    if (B_k_mix >= 2) {
+      constexpr unsigned int kThreads = 256;
+      const std::size_t cube = vmaj * vmn;
+      const std::size_t n_blk_mix = (cube + kThreads - 1) / kThreads;
+      CcDeviceBuffer<double> d_w_b(B_k_mix * cube);
+      CcDeviceBuffer<double> d_tmp_b(B_k_mix * cube);
+      CcDeviceBuffer<double> d_barw_b(do_rev ? B_k_mix * cube : 0);
+      CcDeviceBuffer<double> d_blk_e(do_energy ? B_k_mix * n_blk_mix : 0);
+      CcDeviceBuffer<double> d_blk_bd(do_rev ? B_k_mix * n_blk_mix : 0);
+      CcDeviceBuffer<double> d_t2_pack(B_k_mix * vmn);
+      CcDeviceBuffer<double> d_go_pack(B_k_mix * std::max(om_vn, on_vm));
+      CcDeviceBuffer<double> d_bt2_pack(do_rev ? B_k_mix * vmn : 0);
+      CcDeviceBuffer<double> d_bgo_pack(do_rev ? B_k_mix * std::max(om_vn, on_vm) : 0);
+      StreamSyncOnUnwind mix_batch_guard(st.ctx.stream);
+      cublasHandle_t bh = st.ctx.blas_ctx.handle();
+      std::size_t idx = 0;
+
+      for (std::size_t i = 0; i < omaj; ++i) {
+        const bool i_cached = (i >= maj_cache_start);
+        const std::size_t i_slot = i_cached ? (i - maj_cache_start) : 0;
+        const double* gaa_i_p = i_cached ? (d_gaa_cache.data() + i_slot * vmmm) : d_gaa_i.data();
+        const double* gab_i_p = i_cached ? (d_gab_cache.data() + i_slot * vmn_n) : d_gab_i.data();
+        double* bgaa_i_p =
+            do_rev ? (i_cached ? (d_bgaa_cache.data() + i_slot * vmmm) : d_bgaa_i.data()) : nullptr;
+        double* bgab_i_p =
+            do_rev ? (i_cached ? (d_bgab_cache.data() + i_slot * vmn_n) : d_bgab_i.data())
                    : nullptr;
-        if (!j_cached) {
-          build_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_b_ov_maj, d_b_vv_maj, d_gaa_j.data());
-          build_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_b_ov_maj, d_b_vv_min, d_gab_j.data());
+        if (!i_cached) {
+          build_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_b_ov_maj, d_b_vv_maj, d_gaa_i.data());
+          build_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_b_ov_maj, d_b_vv_min, d_gab_i.data());
           if (do_rev) {
-            check_cuda(cudaMemsetAsync(d_bgaa_j.data(), 0, vmmm * sizeof(double), st.ctx.stream),
-                       "zero d_bgaa_j");
-            check_cuda(cudaMemsetAsync(d_bgab_j.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
-                       "zero d_bgab_j");
+            check_cuda(cudaMemsetAsync(d_bgaa_i.data(), 0, vmmm * sizeof(double), st.ctx.stream),
+                       "zero d_bgaa_i");
+            check_cuda(cudaMemsetAsync(d_bgab_i.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
+                       "zero d_bgab_i");
           }
         }
-        for (std::size_t k = 0; k < omin; ++k) {
-          const bool k_cached = (k < k_cache_slots);
-          const double* gba_k_p = k_cached ? (d_gba_cache.data() + k * vnm_m) : d_gba_k.data();
-          if (!k_cached) {
-            build_govvv_slab_gpu(omin, vmin, vmaj, k, false, d_b_ov_min, d_b_vv_maj,
-                                 d_gba_k.data());
-          }
-          aab_aot::uhf_triple_aab_primal_Inputs pin{};
-          pin.e_o_sum = d_eo_sum.data() + idx;
-          pin.eps_va = d_eps_vmaj;
-          pin.eps_vb = d_eps_vmin;
-          pin.fov_a_i = d_fov_maj + i * vmaj;
-          pin.fov_a_j = d_fov_maj + j * vmaj;
-          pin.fov_b_k = d_fov_min + k * vmin;
-          pin.gooov_aa_ij = d_gooov_mm + (i * omaj + j) * om_vm;
-          pin.gooov_ab_ik = d_gooov_mn + (i * omin + k) * om_vn;
-          pin.gooov_ab_jk = d_gooov_mn + (j * omin + k) * om_vn;
-          pin.gooov_ba_ki = d_gooov_nm + (k * omaj + i) * on_vm;
-          pin.gooov_ba_kj = d_gooov_nm + (k * omaj + j) * on_vm;
-          pin.goovv_aa_ij = d_goovv_mm + (i * omaj + j) * vmm;
-          pin.goovv_ab_ik = d_goovv_mn + (i * omin + k) * vmn;
-          pin.goovv_ab_jk = d_goovv_mn + (j * omin + k) * vmn;
-          pin.govvv_aa_i = gaa_i_p;
-          pin.govvv_aa_j = gaa_j_p;
-          pin.govvv_ab_i = gab_i_p;
-          pin.govvv_ab_j = gab_j_p;
-          pin.govvv_ba_k = gba_k_p;
-          pin.t1a_i = d_t1_maj + i * vmaj;
-          pin.t1a_j = d_t1_maj + j * vmaj;
-          pin.t1b_k = d_t1_min + k * vmin;
-          pin.t2aa_i = d_t2_mm + i * omaj * vmm;
-          pin.t2aa_ij = d_t2_mm + (i * omaj + j) * vmm;
-          pin.t2aa_j = d_t2_mm + j * omaj * vmm;
-          pin.t2ab_i = d_t2_mn + i * omin * vmn;
-          pin.t2ab_ik = d_t2_mn + (i * omin + k) * vmn;
-          pin.t2ab_j = d_t2_mn + j * omin * vmn;
-          pin.t2ab_jk = d_t2_mn + (j * omin + k) * vmn;
-          pin.t2ab_k = d_t2_mn_by_k.data() + k * omaj * vmn;
-
-          if (do_energy && !do_rev) {
-            const auto pout = aab_aot::run_uhf_triple_aab_primal_cuda(
-                omaj, omin, vmaj, vmin, pin, st.d_arena.data(), st.d_arena.size(),
-                st.ctx.blas_ctx.handle(), st.ctx.stream, st.ctx.d_nonfinite.data());
-            k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
-                pout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_maj, d_e_occ_min);
-            work_acc += p_work;
-          }
-
-          if (do_rev) {
-            aab_aot::uhf_triple_aab_vjp_Inputs vin{};
-            vin.bar_e_triple = d_w.data() + idx;
-            vin.e_o_sum = pin.e_o_sum;
-            vin.eps_va = pin.eps_va;
-            vin.eps_vb = pin.eps_vb;
-            vin.fov_a_i = pin.fov_a_i;
-            vin.fov_a_j = pin.fov_a_j;
-            vin.fov_b_k = pin.fov_b_k;
-            vin.gooov_aa_ij = pin.gooov_aa_ij;
-            vin.gooov_ab_ik = pin.gooov_ab_ik;
-            vin.gooov_ab_jk = pin.gooov_ab_jk;
-            vin.gooov_ba_ki = pin.gooov_ba_ki;
-            vin.gooov_ba_kj = pin.gooov_ba_kj;
-            vin.goovv_aa_ij = pin.goovv_aa_ij;
-            vin.goovv_ab_ik = pin.goovv_ab_ik;
-            vin.goovv_ab_jk = pin.goovv_ab_jk;
-            vin.govvv_aa_i = pin.govvv_aa_i;
-            vin.govvv_aa_j = pin.govvv_aa_j;
-            vin.govvv_ab_i = pin.govvv_ab_i;
-            vin.govvv_ab_j = pin.govvv_ab_j;
-            vin.govvv_ba_k = pin.govvv_ba_k;
-            vin.t1a_i = pin.t1a_i;
-            vin.t1a_j = pin.t1a_j;
-            vin.t1b_k = pin.t1b_k;
-            vin.t2aa_i = pin.t2aa_i;
-            vin.t2aa_ij = pin.t2aa_ij;
-            vin.t2aa_j = pin.t2aa_j;
-            vin.t2ab_i = pin.t2ab_i;
-            vin.t2ab_ik = pin.t2ab_ik;
-            vin.t2ab_j = pin.t2ab_j;
-            vin.t2ab_jk = pin.t2ab_jk;
-            vin.t2ab_k = pin.t2ab_k;
-            const auto vout = aab_aot::run_uhf_triple_aab_vjp_cuda(
-                omaj, omin, vmaj, vmin, vin, st.d_arena.data(), st.d_arena.size(),
-                st.ctx.blas_ctx.handle(), st.ctx.stream, st.ctx.d_nonfinite.data());
-            work_acc += v_work;
-            if (do_energy) {
-              k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
-                  vout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_maj, d_e_occ_min);
+        for (std::size_t j = i + 1; j < omaj; ++j) {
+          const bool j_cached = (j >= maj_cache_start);
+          const std::size_t j_slot = j_cached ? (j - maj_cache_start) : 0;
+          const double* gaa_j_p = j_cached ? (d_gaa_cache.data() + j_slot * vmmm) : d_gaa_j.data();
+          const double* gab_j_p = j_cached ? (d_gab_cache.data() + j_slot * vmn_n) : d_gab_j.data();
+          double* bgaa_j_p =
+              do_rev ? (j_cached ? (d_bgaa_cache.data() + j_slot * vmmm) : d_bgaa_j.data())
+                     : nullptr;
+          double* bgab_j_p =
+              do_rev ? (j_cached ? (d_bgab_cache.data() + j_slot * vmn_n) : d_bgab_j.data())
+                     : nullptr;
+          if (!j_cached) {
+            build_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_b_ov_maj, d_b_vv_maj, d_gaa_j.data());
+            build_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_b_ov_maj, d_b_vv_min,
+                                 d_gab_j.data());
+            if (do_rev) {
+              check_cuda(cudaMemsetAsync(d_bgaa_j.data(), 0, vmmm * sizeof(double), st.ctx.stream),
+                         "zero d_bgaa_j");
+              check_cuda(cudaMemsetAsync(d_bgab_j.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
+                         "zero d_bgab_j");
             }
-            k_cc_accum_diag_o_triple<<<1, 1, 0, st.ctx.stream>>>(vout.bar_e_o_sum, i, j, k,
-                                                                 d_beo_maj, d_beo_min);
-            launch_axpy(d_bev_maj, vout.bar_eps_va, vmaj, st.ctx.stream);
-            launch_axpy(d_bev_min, vout.bar_eps_vb, vmin, st.ctx.stream);
-            launch_axpy(d_bfov_maj + i * vmaj, vout.bar_fov_a_i, vmaj, st.ctx.stream);
-            launch_axpy(d_bfov_maj + j * vmaj, vout.bar_fov_a_j, vmaj, st.ctx.stream);
-            launch_axpy(d_bfov_min + k * vmin, vout.bar_fov_b_k, vmin, st.ctx.stream);
-            launch_axpy(d_bgooov_mm + (i * omaj + j) * om_vm, vout.bar_gooov_aa_ij, om_vm,
-                        st.ctx.stream);
-            launch_axpy(d_bgooov_mn + (i * omin + k) * om_vn, vout.bar_gooov_ab_ik, om_vn,
-                        st.ctx.stream);
-            launch_axpy(d_bgooov_mn + (j * omin + k) * om_vn, vout.bar_gooov_ab_jk, om_vn,
-                        st.ctx.stream);
-            launch_axpy(d_bgooov_nm + (k * omaj + i) * on_vm, vout.bar_gooov_ba_ki, on_vm,
-                        st.ctx.stream);
-            launch_axpy(d_bgooov_nm + (k * omaj + j) * on_vm, vout.bar_gooov_ba_kj, on_vm,
-                        st.ctx.stream);
-            launch_axpy(d_bgoovv_mm + (i * omaj + j) * vmm, vout.bar_goovv_aa_ij, vmm,
-                        st.ctx.stream);
-            launch_axpy(d_bgoovv_mn + (i * omin + k) * vmn, vout.bar_goovv_ab_ik, vmn,
-                        st.ctx.stream);
-            launch_axpy(d_bgoovv_mn + (j * omin + k) * vmn, vout.bar_goovv_ab_jk, vmn,
-                        st.ctx.stream);
-            launch_axpy(bgaa_i_p, vout.bar_govvv_aa_i, vmmm, st.ctx.stream);
-            launch_axpy(bgaa_j_p, vout.bar_govvv_aa_j, vmmm, st.ctx.stream);
-            launch_axpy(bgab_i_p, vout.bar_govvv_ab_i, vmn_n, st.ctx.stream);
-            launch_axpy(bgab_j_p, vout.bar_govvv_ab_j, vmn_n, st.ctx.stream);
-            if (k_cached) {
-              launch_axpy(d_bgba_cache.data() + k * vnm_m, vout.bar_govvv_ba_k, vnm_m,
-                          st.ctx.stream);
-            } else {
-              pullback_govvv_slab_gpu(omin, vmin, vmaj, k, false, vout.bar_govvv_ba_k, d_b_ov_min,
-                                      d_b_vv_maj, d_bar_b_ov_min, d_bar_b_vv_maj);
-            }
-            launch_axpy(d_bt1_maj + i * vmaj, vout.bar_t1a_i, vmaj, st.ctx.stream);
-            launch_axpy(d_bt1_maj + j * vmaj, vout.bar_t1a_j, vmaj, st.ctx.stream);
-            launch_axpy(d_bt1_min + k * vmin, vout.bar_t1b_k, vmin, st.ctx.stream);
-            launch_axpy(d_bt2_mm + i * omaj * vmm, vout.bar_t2aa_i, omaj * vmm, st.ctx.stream);
-            launch_axpy(d_bt2_mm + (i * omaj + j) * vmm, vout.bar_t2aa_ij, vmm, st.ctx.stream);
-            launch_axpy(d_bt2_mm + j * omaj * vmm, vout.bar_t2aa_j, omaj * vmm, st.ctx.stream);
-            launch_axpy(d_bt2_mn + i * omin * vmn, vout.bar_t2ab_i, omin * vmn, st.ctx.stream);
-            launch_axpy(d_bt2_mn + (i * omin + k) * vmn, vout.bar_t2ab_ik, vmn, st.ctx.stream);
-            launch_axpy(d_bt2_mn + j * omin * vmn, vout.bar_t2ab_j, omin * vmn, st.ctx.stream);
-            launch_axpy(d_bt2_mn + (j * omin + k) * vmn, vout.bar_t2ab_jk, vmn, st.ctx.stream);
-            launch_axpy(d_bt2_mn_by_k.data() + k * omaj * vmn, vout.bar_t2ab_k, omaj * vmn,
-                        st.ctx.stream);
           }
-          ++idx;
+          const double* const t2aa_i_p = d_t2_mm + i * omaj * vmm;
+          const double* const t2aa_j_p = d_t2_mm + j * omaj * vmm;
+          const double* const t2ab_i_p = d_t2_mn + i * omin * vmn;
+          const double* const t2ab_j_p = d_t2_mn + j * omin * vmn;
+          double* const bt2aa_i_p = do_rev ? (d_bt2_mm + i * omaj * vmm) : nullptr;
+          double* const bt2aa_j_p = do_rev ? (d_bt2_mm + j * omaj * vmm) : nullptr;
+          double* const bt2ab_i_p = do_rev ? (d_bt2_mn + i * omin * vmn) : nullptr;
+          double* const bt2ab_j_p = do_rev ? (d_bt2_mn + j * omin * vmn) : nullptr;
+
+          for (std::size_t k0 = 0; k0 < omin; k0 += B_k_mix) {
+            const std::size_t B = std::min(B_k_mix, omin - k0);
+            const unsigned int blk_cube =
+                static_cast<unsigned int>((B * cube + kThreads - 1) / kThreads);
+            const unsigned int blk_vmn =
+                static_cast<unsigned int>((B * vmn + kThreads - 1) / kThreads);
+            const unsigned int blk_omvn =
+                static_cast<unsigned int>((B * om_vn + kThreads - 1) / kThreads);
+            const unsigned int blk_onvm =
+                static_cast<unsigned int>((B * on_vm + kThreads - 1) / kThreads);
+
+            // --- 5 O(V^4) forward GEMMs -> d_w_b[B, va, va, vb] ---
+            // T1: -asym(t2ab_jk[B*va, vb] * govvv_ab_i[vb, va*vb])
+            triples_dgemm_dispatch(bh, false, false, B * vmaj, vmn, vmin, 1.0,
+                                   d_t2_mn + (j * omin + k0) * vmn, vmin, gab_i_p, vmn, 0.0,
+                                   d_tmp_b.data(), vmn, "uhf_tri_aab_b fwd T1");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, -1.0, /*mode=*/0, /*overwrite=*/true);
+            // T2: +asym(t2ab_ik[B*va, vb] * govvv_ab_j[vb, va*vb])
+            triples_dgemm_dispatch(bh, false, false, B * vmaj, vmn, vmin, 1.0,
+                                   d_t2_mn + (i * omin + k0) * vmn, vmin, gab_j_p, vmn, 0.0,
+                                   d_tmp_b.data(), vmn, "uhf_tri_aab_b fwd T2");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, 1.0, /*mode=*/0, false);
+            // T3: -t2ab_jk^T[B*vb, va] * govvv_aa_i[va, va*va] (mode 1: [c,b,a]->[a,b,c])
+            k_uhf_tri_pack_k_rows<<<blk_vmn, kThreads, 0, st.ctx.stream>>>(
+                d_t2_mn + (j * omin + k0) * vmn, vmn, d_t2_pack.data(), B, vmaj, vmin, true);
+            triples_dgemm_dispatch(bh, false, false, B * vmin, vmm, vmaj, 1.0, d_t2_pack.data(),
+                                   vmaj, gaa_i_p, vmm, 0.0, d_tmp_b.data(), vmm,
+                                   "uhf_tri_aab_b fwd T3");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, -1.0, /*mode=*/1, false);
+            // T4: +t2ab_ik^T[B*vb, va] * govvv_aa_j[va, va*va] (mode 1)
+            k_uhf_tri_pack_k_rows<<<blk_vmn, kThreads, 0, st.ctx.stream>>>(
+                d_t2_mn + (i * omin + k0) * vmn, vmn, d_t2_pack.data(), B, vmaj, vmin, true);
+            triples_dgemm_dispatch(bh, false, false, B * vmin, vmm, vmaj, 1.0, d_t2_pack.data(),
+                                   vmaj, gaa_j_p, vmm, 0.0, d_tmp_b.data(), vmm,
+                                   "uhf_tri_aab_b fwd T4");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, 1.0, /*mode=*/1, false);
+            // T5: +asym(batched(t2aa_ij[va, va] * govvv_ba_k[va, vb*va])) (mode 2:
+            // [a,c,b]->[a,b,c])
+            triples_dgemm_batched_dispatch(
+                bh, false, false, vmaj, vmn, vmaj, 1.0, d_t2_mm + (i * omaj + j) * vmm, vmaj, 0,
+                d_gba_cache.data() + k0 * vnm_m, vmn, static_cast<long long>(vnm_m), 0.0,
+                d_tmp_b.data(), vmn, static_cast<long long>(cube), B, "uhf_tri_aab_b fwd T5");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, 1.0, /*mode=*/2, false);
+
+            // --- 5 O(O V^3) forward W_m GEMMs -> d_w_b ---
+            // M1: +asym(gooov_ba_kj^T[B*va, omin] * t2ab_i[omin, va*vb])
+            k_uhf_tri_pack_k_rows<<<blk_onvm, kThreads, 0, st.ctx.stream>>>(
+                d_gooov_nm + (k0 * omaj + j) * on_vm, omaj * on_vm, d_go_pack.data(), B, omin, vmaj,
+                true);
+            triples_dgemm_dispatch(bh, false, false, B * vmaj, vmn, omin, 1.0, d_go_pack.data(),
+                                   omin, t2ab_i_p, vmn, 0.0, d_tmp_b.data(), vmn,
+                                   "uhf_tri_aab_b fwd M1");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, 1.0, /*mode=*/0, false);
+            // M2: -asym(gooov_ba_ki^T[B*va, omin] * t2ab_j[omin, va*vb])
+            k_uhf_tri_pack_k_rows<<<blk_onvm, kThreads, 0, st.ctx.stream>>>(
+                d_gooov_nm + (k0 * omaj + i) * on_vm, omaj * on_vm, d_go_pack.data(), B, omin, vmaj,
+                true);
+            triples_dgemm_dispatch(bh, false, false, B * vmaj, vmn, omin, 1.0, d_go_pack.data(),
+                                   omin, t2ab_j_p, vmn, 0.0, d_tmp_b.data(), vmn,
+                                   "uhf_tri_aab_b fwd M2");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, -1.0, /*mode=*/0, false);
+            // M3: +asym(batched(gooov_aa_ij^T[va, omaj] * t2ab_k[omaj, va*vb]))
+            triples_dgemm_batched_dispatch(
+                bh, true, false, vmaj, vmn, omaj, 1.0, d_gooov_mm + (i * omaj + j) * om_vm, vmaj, 0,
+                d_t2_mn_by_k.data() + k0 * omaj * vmn, vmn, static_cast<long long>(omaj * vmn), 0.0,
+                d_tmp_b.data(), vmn, static_cast<long long>(cube), B, "uhf_tri_aab_b fwd M3");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, 1.0, /*mode=*/0, false);
+            // M4: -gooov_ab_jk^T[B*vb, omaj] * t2aa_i[omaj, va*va] (mode 3: [c,a,b]->[a,b,c])
+            k_uhf_tri_pack_k_rows<<<blk_omvn, kThreads, 0, st.ctx.stream>>>(
+                d_gooov_mn + (j * omin + k0) * om_vn, om_vn, d_go_pack.data(), B, omaj, vmin, true);
+            triples_dgemm_dispatch(bh, false, false, B * vmin, vmm, omaj, 1.0, d_go_pack.data(),
+                                   omaj, t2aa_i_p, vmm, 0.0, d_tmp_b.data(), vmm,
+                                   "uhf_tri_aab_b fwd M4");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, -1.0, /*mode=*/3, false);
+            // M5: +gooov_ab_ik^T[B*vb, omaj] * t2aa_j[omaj, va*va] (mode 3)
+            k_uhf_tri_pack_k_rows<<<blk_omvn, kThreads, 0, st.ctx.stream>>>(
+                d_gooov_mn + (i * omin + k0) * om_vn, om_vn, d_go_pack.data(), B, omaj, vmin, true);
+            triples_dgemm_dispatch(bh, false, false, B * vmin, vmm, omaj, 1.0, d_go_pack.data(),
+                                   omaj, t2aa_j_p, vmm, 0.0, d_tmp_b.data(), vmm,
+                                   "uhf_tri_aab_b fwd M5");
+            k_uhf_tri_aab_accum_w<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_b.data(), d_w_b.data(), B, vmaj, vmin, 1.0, /*mode=*/3, false);
+
+            // --- Fused energy + VJP kernel ---
+            const dim3 grid_e(static_cast<unsigned int>(n_blk_mix), static_cast<unsigned int>(B));
+            k_uhf_tri_aab_energy_vjp_batch<<<grid_e, kThreads, 0, st.ctx.stream>>>(
+                d_w_b.data(), d_eps_vmaj, d_eps_vmin, d_eo_sum.data() + idx,
+                do_rev ? (d_w.data() + idx) : nullptr, d_t1_maj + i * vmaj, d_t1_maj + j * vmaj,
+                d_t1_min + k0 * vmin, d_fov_maj + i * vmaj, d_fov_maj + j * vmaj,
+                d_fov_min + k0 * vmin, d_goovv_mm + (i * omaj + j) * vmm,
+                d_goovv_mn + (i * omin + k0) * vmn, d_goovv_mn + (j * omin + k0) * vmn,
+                d_t2_mm + (i * omaj + j) * vmm, d_t2_mn + (i * omin + k0) * vmn,
+                d_t2_mn + (j * omin + k0) * vmn, B, vmaj, vmin, do_energy, do_rev,
+                do_energy ? d_blk_e.data() : nullptr, do_rev ? d_blk_bd.data() : nullptr,
+                do_rev ? d_barw_b.data() : nullptr, d_bev_maj, d_bev_min,
+                do_rev ? (d_bt1_maj + i * vmaj) : nullptr,
+                do_rev ? (d_bt1_maj + j * vmaj) : nullptr,
+                do_rev ? (d_bt1_min + k0 * vmin) : nullptr,
+                do_rev ? (d_bfov_maj + i * vmaj) : nullptr,
+                do_rev ? (d_bfov_maj + j * vmaj) : nullptr,
+                do_rev ? (d_bfov_min + k0 * vmin) : nullptr,
+                do_rev ? (d_bgoovv_mm + (i * omaj + j) * vmm) : nullptr,
+                do_rev ? (d_bgoovv_mn + (i * omin + k0) * vmn) : nullptr,
+                do_rev ? (d_bgoovv_mn + (j * omin + k0) * vmn) : nullptr,
+                do_rev ? (d_bt2_mm + (i * omaj + j) * vmm) : nullptr,
+                do_rev ? (d_bt2_mn + (i * omin + k0) * vmn) : nullptr,
+                do_rev ? (d_bt2_mn + (j * omin + k0) * vmn) : nullptr);
+            k_det_reduce_uhf_tri_aab_e_batch<<<1, 1, 0, st.ctx.stream>>>(
+                do_energy ? d_blk_e.data() : nullptr, do_rev ? d_blk_bd.data() : nullptr, n_blk_mix,
+                B, i, j, k0, do_energy, do_rev, d_sec_e.data() + sec_idx, d_e_occ_maj, d_e_occ_min,
+                d_beo_maj, d_beo_min);
+
+            if (do_rev) {
+              // d_tmp_b = bar_W_asym[bk,a,b,c] = bar_W[bk,a,b,c] - bar_W[bk,b,a,c] (exact for all
+              // inputs).
+              k_uhf_tri_aab_gather_barw<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                  d_barw_b.data(), d_tmp_b.data(), B, vmaj, vmin, 1.0, /*mode=*/0);
+              // Rev T1 (-bar_W_asym):
+              triples_dgemm_dispatch(bh, false, true, B * vmaj, vmin, vmn, -1.0, d_tmp_b.data(),
+                                     vmn, gab_i_p, vmn, 1.0, d_bt2_mn + (j * omin + k0) * vmn, vmin,
+                                     "uhf_tri_aab_b rev T1 bt2ab_jk");
+              triples_dgemm_dispatch(bh, true, false, vmin, vmn, B * vmaj, -1.0,
+                                     d_t2_mn + (j * omin + k0) * vmn, vmin, d_tmp_b.data(), vmn,
+                                     1.0, bgab_i_p, vmn, "uhf_tri_aab_b rev T1 bgab_i");
+              // Rev T2 (+bar_W_asym):
+              triples_dgemm_dispatch(bh, false, true, B * vmaj, vmin, vmn, 1.0, d_tmp_b.data(), vmn,
+                                     gab_j_p, vmn, 1.0, d_bt2_mn + (i * omin + k0) * vmn, vmin,
+                                     "uhf_tri_aab_b rev T2 bt2ab_ik");
+              triples_dgemm_dispatch(bh, true, false, vmin, vmn, B * vmaj, 1.0,
+                                     d_t2_mn + (i * omin + k0) * vmn, vmin, d_tmp_b.data(), vmn,
+                                     1.0, bgab_j_p, vmn, "uhf_tri_aab_b rev T2 bgab_j");
+              // Rev M1 (+bar_W_asym):
+              k_uhf_tri_pack_k_rows<<<blk_onvm, kThreads, 0, st.ctx.stream>>>(
+                  d_gooov_nm + (k0 * omaj + j) * on_vm, omaj * on_vm, d_go_pack.data(), B, omin,
+                  vmaj, true);
+              triples_dgemm_dispatch(bh, true, false, omin, vmn, B * vmaj, 1.0, d_go_pack.data(),
+                                     omin, d_tmp_b.data(), vmn, 1.0, bt2ab_i_p, vmn,
+                                     "uhf_tri_aab_b rev M1 bt2ab_i");
+              triples_dgemm_dispatch(bh, false, true, B * vmaj, omin, vmn, 1.0, d_tmp_b.data(), vmn,
+                                     t2ab_i_p, vmn, 0.0, d_bgo_pack.data(), omin,
+                                     "uhf_tri_aab_b rev M1 bgo_ba_kj");
+              k_uhf_tri_unpack_k_rows_add<<<blk_onvm, kThreads, 0, st.ctx.stream>>>(
+                  d_bgo_pack.data(), d_bgooov_nm + (k0 * omaj + j) * on_vm, omaj * on_vm, B, omin,
+                  vmaj, true);
+              // Rev M2 (-bar_W_asym):
+              k_uhf_tri_pack_k_rows<<<blk_onvm, kThreads, 0, st.ctx.stream>>>(
+                  d_gooov_nm + (k0 * omaj + i) * on_vm, omaj * on_vm, d_go_pack.data(), B, omin,
+                  vmaj, true);
+              triples_dgemm_dispatch(bh, true, false, omin, vmn, B * vmaj, -1.0, d_go_pack.data(),
+                                     omin, d_tmp_b.data(), vmn, 1.0, bt2ab_j_p, vmn,
+                                     "uhf_tri_aab_b rev M2 bt2ab_j");
+              triples_dgemm_dispatch(bh, false, true, B * vmaj, omin, vmn, -1.0, d_tmp_b.data(),
+                                     vmn, t2ab_j_p, vmn, 0.0, d_bgo_pack.data(), omin,
+                                     "uhf_tri_aab_b rev M2 bgo_ba_ki");
+              k_uhf_tri_unpack_k_rows_add<<<blk_onvm, kThreads, 0, st.ctx.stream>>>(
+                  d_bgo_pack.data(), d_bgooov_nm + (k0 * omaj + i) * on_vm, omaj * on_vm, B, omin,
+                  vmaj, true);
+              // Rev M3 (+bar_W_asym):
+              triples_dgemm_batched_dispatch(
+                  bh, false, false, omaj, vmn, vmaj, 1.0, d_gooov_mm + (i * omaj + j) * om_vm, vmaj,
+                  0, d_tmp_b.data(), vmn, static_cast<long long>(cube), 1.0,
+                  d_bt2_mn_by_k.data() + k0 * omaj * vmn, vmn, static_cast<long long>(omaj * vmn),
+                  B, "uhf_tri_aab_b rev M3 bt2ab_k");
+              for (std::size_t bk = 0; bk < B; ++bk) {
+                triples_dgemm_dispatch(bh, false, true, omaj, vmaj, vmn, 1.0,
+                                       d_t2_mn_by_k.data() + (k0 + bk) * omaj * vmn, vmn,
+                                       d_tmp_b.data() + bk * cube, vmn, 1.0,
+                                       d_bgooov_mm + (i * omaj + j) * om_vm, vmaj,
+                                       "uhf_tri_aab_b rev M3 bgo_aa_ij");
+              }
+              // Rev T3 & T4 (mode 1: d_tmp_b[bk, c, b, a] = bar_W[bk, a, b, c]):
+              k_uhf_tri_aab_gather_barw<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                  d_barw_b.data(), d_tmp_b.data(), B, vmaj, vmin, 1.0, /*mode=*/1);
+              k_uhf_tri_pack_k_rows<<<blk_vmn, kThreads, 0, st.ctx.stream>>>(
+                  d_t2_mn + (j * omin + k0) * vmn, vmn, d_t2_pack.data(), B, vmaj, vmin, true);
+              triples_dgemm_dispatch(bh, false, true, B * vmin, vmaj, vmm, -1.0, d_tmp_b.data(),
+                                     vmm, gaa_i_p, vmm, 0.0, d_bt2_pack.data(), vmaj,
+                                     "uhf_tri_aab_b rev T3 bt2ab_jk");
+              k_uhf_tri_unpack_k_rows_add<<<blk_vmn, kThreads, 0, st.ctx.stream>>>(
+                  d_bt2_pack.data(), d_bt2_mn + (j * omin + k0) * vmn, vmn, B, vmaj, vmin, true);
+              triples_dgemm_dispatch(bh, true, false, vmaj, vmm, B * vmin, -1.0, d_t2_pack.data(),
+                                     vmaj, d_tmp_b.data(), vmm, 1.0, bgaa_i_p, vmm,
+                                     "uhf_tri_aab_b rev T3 bgaa_i");
+              k_uhf_tri_pack_k_rows<<<blk_vmn, kThreads, 0, st.ctx.stream>>>(
+                  d_t2_mn + (i * omin + k0) * vmn, vmn, d_t2_pack.data(), B, vmaj, vmin, true);
+              triples_dgemm_dispatch(bh, false, true, B * vmin, vmaj, vmm, 1.0, d_tmp_b.data(), vmm,
+                                     gaa_j_p, vmm, 0.0, d_bt2_pack.data(), vmaj,
+                                     "uhf_tri_aab_b rev T4 bt2ab_ik");
+              k_uhf_tri_unpack_k_rows_add<<<blk_vmn, kThreads, 0, st.ctx.stream>>>(
+                  d_bt2_pack.data(), d_bt2_mn + (i * omin + k0) * vmn, vmn, B, vmaj, vmin, true);
+              triples_dgemm_dispatch(bh, true, false, vmaj, vmm, B * vmin, 1.0, d_t2_pack.data(),
+                                     vmaj, d_tmp_b.data(), vmm, 1.0, bgaa_j_p, vmm,
+                                     "uhf_tri_aab_b rev T4 bgaa_j");
+              // Rev T5 (mode 2: d_tmp_b[bk, a, c, b] = bar_W[bk, a, b, c] - bar_W[bk, b, a, c]):
+              k_uhf_tri_aab_gather_barw<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                  d_barw_b.data(), d_tmp_b.data(), B, vmaj, vmin, 1.0, /*mode=*/2);
+              triples_dgemm_batched_dispatch(
+                  bh, true, false, vmaj, vmn, vmaj, 1.0, d_t2_mm + (i * omaj + j) * vmm, vmaj, 0,
+                  d_tmp_b.data(), vmn, static_cast<long long>(cube), 1.0,
+                  d_bgba_cache.data() + k0 * vnm_m, vmn, static_cast<long long>(vnm_m), B,
+                  "uhf_tri_aab_b rev T5 bgba_k");
+              for (std::size_t bk = 0; bk < B; ++bk) {
+                triples_dgemm_dispatch(
+                    bh, false, true, vmaj, vmaj, vmn, 1.0, d_tmp_b.data() + bk * cube, vmn,
+                    d_gba_cache.data() + (k0 + bk) * vnm_m, vmn, 1.0,
+                    d_bt2_mm + (i * omaj + j) * vmm, vmaj, "uhf_tri_aab_b rev T5 bt2aa_ij");
+              }
+              // Rev M4 & M5 (mode 3: d_tmp_b[bk, c, a, b] = bar_W[bk, a, b, c]):
+              k_uhf_tri_aab_gather_barw<<<blk_cube, kThreads, 0, st.ctx.stream>>>(
+                  d_barw_b.data(), d_tmp_b.data(), B, vmaj, vmin, 1.0, /*mode=*/3);
+              k_uhf_tri_pack_k_rows<<<blk_omvn, kThreads, 0, st.ctx.stream>>>(
+                  d_gooov_mn + (j * omin + k0) * om_vn, om_vn, d_go_pack.data(), B, omaj, vmin,
+                  true);
+              triples_dgemm_dispatch(bh, true, false, omaj, vmm, B * vmin, -1.0, d_go_pack.data(),
+                                     omaj, d_tmp_b.data(), vmm, 1.0, bt2aa_i_p, vmm,
+                                     "uhf_tri_aab_b rev M4 bt2aa_i");
+              triples_dgemm_dispatch(bh, false, true, B * vmin, omaj, vmm, -1.0, d_tmp_b.data(),
+                                     vmm, t2aa_i_p, vmm, 0.0, d_bgo_pack.data(), omaj,
+                                     "uhf_tri_aab_b rev M4 bgo_ab_jk");
+              k_uhf_tri_unpack_k_rows_add<<<blk_omvn, kThreads, 0, st.ctx.stream>>>(
+                  d_bgo_pack.data(), d_bgooov_mn + (j * omin + k0) * om_vn, om_vn, B, omaj, vmin,
+                  true);
+              k_uhf_tri_pack_k_rows<<<blk_omvn, kThreads, 0, st.ctx.stream>>>(
+                  d_gooov_mn + (i * omin + k0) * om_vn, om_vn, d_go_pack.data(), B, omaj, vmin,
+                  true);
+              triples_dgemm_dispatch(bh, true, false, omaj, vmm, B * vmin, 1.0, d_go_pack.data(),
+                                     omaj, d_tmp_b.data(), vmm, 1.0, bt2aa_j_p, vmm,
+                                     "uhf_tri_aab_b rev M5 bt2aa_j");
+              triples_dgemm_dispatch(bh, false, true, B * vmin, omaj, vmm, 1.0, d_tmp_b.data(), vmm,
+                                     t2aa_j_p, vmm, 0.0, d_bgo_pack.data(), omaj,
+                                     "uhf_tri_aab_b rev M5 bgo_ab_ik");
+              k_uhf_tri_unpack_k_rows_add<<<blk_omvn, kThreads, 0, st.ctx.stream>>>(
+                  d_bgo_pack.data(), d_bgooov_mn + (i * omin + k0) * om_vn, om_vn, B, omaj, vmin,
+                  true);
+            }
+            idx += B;
+            work_acc += B * (do_rev ? v_work : p_work);
+          }
+          if (do_rev && !j_cached) {
+            pullback_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_bgaa_j.data(), d_b_ov_maj,
+                                    d_b_vv_maj, d_bar_b_ov_maj, d_bar_b_vv_maj);
+            pullback_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_bgab_j.data(), d_b_ov_maj,
+                                    d_b_vv_min, d_bar_b_ov_maj, d_bar_b_vv_min);
+          }
         }
-        if (do_rev && !j_cached) {
-          pullback_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_bgaa_j.data(), d_b_ov_maj,
+        if (do_rev && !i_cached) {
+          pullback_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_bgaa_i.data(), d_b_ov_maj,
                                   d_b_vv_maj, d_bar_b_ov_maj, d_bar_b_vv_maj);
-          pullback_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_bgab_j.data(), d_b_ov_maj,
+          pullback_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_bgab_i.data(), d_b_ov_maj,
                                   d_b_vv_min, d_bar_b_ov_maj, d_bar_b_vv_min);
         }
       }
-      if (do_rev && !i_cached) {
-        pullback_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_bgaa_i.data(), d_b_ov_maj, d_b_vv_maj,
-                                d_bar_b_ov_maj, d_bar_b_vv_maj);
-        pullback_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_bgab_i.data(), d_b_ov_maj, d_b_vv_min,
-                                d_bar_b_ov_maj, d_bar_b_vv_min);
+      check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_tri_aab_batched");
+      mix_batch_guard.dismiss();
+    } else {
+      std::size_t idx = 0;
+      for (std::size_t i = 0; i < omaj; ++i) {
+        const bool i_cached = (i >= maj_cache_start);
+        const std::size_t i_slot = i_cached ? (i - maj_cache_start) : 0;
+        const double* gaa_i_p = i_cached ? (d_gaa_cache.data() + i_slot * vmmm) : d_gaa_i.data();
+        const double* gab_i_p = i_cached ? (d_gab_cache.data() + i_slot * vmn_n) : d_gab_i.data();
+        double* bgaa_i_p =
+            do_rev ? (i_cached ? (d_bgaa_cache.data() + i_slot * vmmm) : d_bgaa_i.data()) : nullptr;
+        double* bgab_i_p =
+            do_rev ? (i_cached ? (d_bgab_cache.data() + i_slot * vmn_n) : d_bgab_i.data())
+                   : nullptr;
+        if (!i_cached) {
+          build_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_b_ov_maj, d_b_vv_maj, d_gaa_i.data());
+          build_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_b_ov_maj, d_b_vv_min, d_gab_i.data());
+          if (do_rev) {
+            check_cuda(cudaMemsetAsync(d_bgaa_i.data(), 0, vmmm * sizeof(double), st.ctx.stream),
+                       "zero d_bgaa_i");
+            check_cuda(cudaMemsetAsync(d_bgab_i.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
+                       "zero d_bgab_i");
+          }
+        }
+        for (std::size_t j = i + 1; j < omaj; ++j) {
+          const bool j_cached = (j >= maj_cache_start);
+          const std::size_t j_slot = j_cached ? (j - maj_cache_start) : 0;
+          const double* gaa_j_p = j_cached ? (d_gaa_cache.data() + j_slot * vmmm) : d_gaa_j.data();
+          const double* gab_j_p = j_cached ? (d_gab_cache.data() + j_slot * vmn_n) : d_gab_j.data();
+          double* bgaa_j_p =
+              do_rev ? (j_cached ? (d_bgaa_cache.data() + j_slot * vmmm) : d_bgaa_j.data())
+                     : nullptr;
+          double* bgab_j_p =
+              do_rev ? (j_cached ? (d_bgab_cache.data() + j_slot * vmn_n) : d_bgab_j.data())
+                     : nullptr;
+          if (!j_cached) {
+            build_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_b_ov_maj, d_b_vv_maj, d_gaa_j.data());
+            build_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_b_ov_maj, d_b_vv_min,
+                                 d_gab_j.data());
+            if (do_rev) {
+              check_cuda(cudaMemsetAsync(d_bgaa_j.data(), 0, vmmm * sizeof(double), st.ctx.stream),
+                         "zero d_bgaa_j");
+              check_cuda(cudaMemsetAsync(d_bgab_j.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
+                         "zero d_bgab_j");
+            }
+          }
+          for (std::size_t k = 0; k < omin; ++k) {
+            const bool k_cached = (k < k_cache_slots);
+            const double* gba_k_p = k_cached ? (d_gba_cache.data() + k * vnm_m) : d_gba_k.data();
+            if (!k_cached) {
+              build_govvv_slab_gpu(omin, vmin, vmaj, k, false, d_b_ov_min, d_b_vv_maj,
+                                   d_gba_k.data());
+            }
+            aab_aot::uhf_triple_aab_primal_Inputs pin{};
+            pin.e_o_sum = d_eo_sum.data() + idx;
+            pin.eps_va = d_eps_vmaj;
+            pin.eps_vb = d_eps_vmin;
+            pin.fov_a_i = d_fov_maj + i * vmaj;
+            pin.fov_a_j = d_fov_maj + j * vmaj;
+            pin.fov_b_k = d_fov_min + k * vmin;
+            pin.gooov_aa_ij = d_gooov_mm + (i * omaj + j) * om_vm;
+            pin.gooov_ab_ik = d_gooov_mn + (i * omin + k) * om_vn;
+            pin.gooov_ab_jk = d_gooov_mn + (j * omin + k) * om_vn;
+            pin.gooov_ba_ki = d_gooov_nm + (k * omaj + i) * on_vm;
+            pin.gooov_ba_kj = d_gooov_nm + (k * omaj + j) * on_vm;
+            pin.goovv_aa_ij = d_goovv_mm + (i * omaj + j) * vmm;
+            pin.goovv_ab_ik = d_goovv_mn + (i * omin + k) * vmn;
+            pin.goovv_ab_jk = d_goovv_mn + (j * omin + k) * vmn;
+            pin.govvv_aa_i = gaa_i_p;
+            pin.govvv_aa_j = gaa_j_p;
+            pin.govvv_ab_i = gab_i_p;
+            pin.govvv_ab_j = gab_j_p;
+            pin.govvv_ba_k = gba_k_p;
+            pin.t1a_i = d_t1_maj + i * vmaj;
+            pin.t1a_j = d_t1_maj + j * vmaj;
+            pin.t1b_k = d_t1_min + k * vmin;
+            pin.t2aa_i = d_t2_mm + i * omaj * vmm;
+            pin.t2aa_ij = d_t2_mm + (i * omaj + j) * vmm;
+            pin.t2aa_j = d_t2_mm + j * omaj * vmm;
+            pin.t2ab_i = d_t2_mn + i * omin * vmn;
+            pin.t2ab_ik = d_t2_mn + (i * omin + k) * vmn;
+            pin.t2ab_j = d_t2_mn + j * omin * vmn;
+            pin.t2ab_jk = d_t2_mn + (j * omin + k) * vmn;
+            pin.t2ab_k = d_t2_mn_by_k.data() + k * omaj * vmn;
+
+            if (do_energy && !do_rev) {
+              const auto pout = aab_aot::run_uhf_triple_aab_primal_cuda(
+                  omaj, omin, vmaj, vmin, pin, st.d_arena.data(), st.d_arena.size(),
+                  st.ctx.blas_ctx.handle(), st.ctx.stream, st.ctx.d_nonfinite.data());
+              k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
+                  pout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_maj, d_e_occ_min);
+              work_acc += p_work;
+            }
+
+            if (do_rev) {
+              aab_aot::uhf_triple_aab_vjp_Inputs vin{};
+              vin.bar_e_triple = d_w.data() + idx;
+              vin.e_o_sum = pin.e_o_sum;
+              vin.eps_va = pin.eps_va;
+              vin.eps_vb = pin.eps_vb;
+              vin.fov_a_i = pin.fov_a_i;
+              vin.fov_a_j = pin.fov_a_j;
+              vin.fov_b_k = pin.fov_b_k;
+              vin.gooov_aa_ij = pin.gooov_aa_ij;
+              vin.gooov_ab_ik = pin.gooov_ab_ik;
+              vin.gooov_ab_jk = pin.gooov_ab_jk;
+              vin.gooov_ba_ki = pin.gooov_ba_ki;
+              vin.gooov_ba_kj = pin.gooov_ba_kj;
+              vin.goovv_aa_ij = pin.goovv_aa_ij;
+              vin.goovv_ab_ik = pin.goovv_ab_ik;
+              vin.goovv_ab_jk = pin.goovv_ab_jk;
+              vin.govvv_aa_i = pin.govvv_aa_i;
+              vin.govvv_aa_j = pin.govvv_aa_j;
+              vin.govvv_ab_i = pin.govvv_ab_i;
+              vin.govvv_ab_j = pin.govvv_ab_j;
+              vin.govvv_ba_k = pin.govvv_ba_k;
+              vin.t1a_i = pin.t1a_i;
+              vin.t1a_j = pin.t1a_j;
+              vin.t1b_k = pin.t1b_k;
+              vin.t2aa_i = pin.t2aa_i;
+              vin.t2aa_ij = pin.t2aa_ij;
+              vin.t2aa_j = pin.t2aa_j;
+              vin.t2ab_i = pin.t2ab_i;
+              vin.t2ab_ik = pin.t2ab_ik;
+              vin.t2ab_j = pin.t2ab_j;
+              vin.t2ab_jk = pin.t2ab_jk;
+              vin.t2ab_k = pin.t2ab_k;
+              const auto vout = aab_aot::run_uhf_triple_aab_vjp_cuda(
+                  omaj, omin, vmaj, vmin, vin, st.d_arena.data(), st.d_arena.size(),
+                  st.ctx.blas_ctx.handle(), st.ctx.stream, st.ctx.d_nonfinite.data());
+              work_acc += v_work;
+              if (do_energy) {
+                k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
+                    vout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_maj, d_e_occ_min);
+              }
+              k_cc_accum_diag_o_triple<<<1, 1, 0, st.ctx.stream>>>(vout.bar_e_o_sum, i, j, k,
+                                                                   d_beo_maj, d_beo_min);
+              launch_axpy(d_bev_maj, vout.bar_eps_va, vmaj, st.ctx.stream);
+              launch_axpy(d_bev_min, vout.bar_eps_vb, vmin, st.ctx.stream);
+              launch_axpy(d_bfov_maj + i * vmaj, vout.bar_fov_a_i, vmaj, st.ctx.stream);
+              launch_axpy(d_bfov_maj + j * vmaj, vout.bar_fov_a_j, vmaj, st.ctx.stream);
+              launch_axpy(d_bfov_min + k * vmin, vout.bar_fov_b_k, vmin, st.ctx.stream);
+              launch_axpy(d_bgooov_mm + (i * omaj + j) * om_vm, vout.bar_gooov_aa_ij, om_vm,
+                          st.ctx.stream);
+              launch_axpy(d_bgooov_mn + (i * omin + k) * om_vn, vout.bar_gooov_ab_ik, om_vn,
+                          st.ctx.stream);
+              launch_axpy(d_bgooov_mn + (j * omin + k) * om_vn, vout.bar_gooov_ab_jk, om_vn,
+                          st.ctx.stream);
+              launch_axpy(d_bgooov_nm + (k * omaj + i) * on_vm, vout.bar_gooov_ba_ki, on_vm,
+                          st.ctx.stream);
+              launch_axpy(d_bgooov_nm + (k * omaj + j) * on_vm, vout.bar_gooov_ba_kj, on_vm,
+                          st.ctx.stream);
+              launch_axpy(d_bgoovv_mm + (i * omaj + j) * vmm, vout.bar_goovv_aa_ij, vmm,
+                          st.ctx.stream);
+              launch_axpy(d_bgoovv_mn + (i * omin + k) * vmn, vout.bar_goovv_ab_ik, vmn,
+                          st.ctx.stream);
+              launch_axpy(d_bgoovv_mn + (j * omin + k) * vmn, vout.bar_goovv_ab_jk, vmn,
+                          st.ctx.stream);
+              launch_axpy(bgaa_i_p, vout.bar_govvv_aa_i, vmmm, st.ctx.stream);
+              launch_axpy(bgaa_j_p, vout.bar_govvv_aa_j, vmmm, st.ctx.stream);
+              launch_axpy(bgab_i_p, vout.bar_govvv_ab_i, vmn_n, st.ctx.stream);
+              launch_axpy(bgab_j_p, vout.bar_govvv_ab_j, vmn_n, st.ctx.stream);
+              if (k_cached) {
+                launch_axpy(d_bgba_cache.data() + k * vnm_m, vout.bar_govvv_ba_k, vnm_m,
+                            st.ctx.stream);
+              } else {
+                pullback_govvv_slab_gpu(omin, vmin, vmaj, k, false, vout.bar_govvv_ba_k, d_b_ov_min,
+                                        d_b_vv_maj, d_bar_b_ov_min, d_bar_b_vv_maj);
+              }
+              launch_axpy(d_bt1_maj + i * vmaj, vout.bar_t1a_i, vmaj, st.ctx.stream);
+              launch_axpy(d_bt1_maj + j * vmaj, vout.bar_t1a_j, vmaj, st.ctx.stream);
+              launch_axpy(d_bt1_min + k * vmin, vout.bar_t1b_k, vmin, st.ctx.stream);
+              launch_axpy(d_bt2_mm + i * omaj * vmm, vout.bar_t2aa_i, omaj * vmm, st.ctx.stream);
+              launch_axpy(d_bt2_mm + (i * omaj + j) * vmm, vout.bar_t2aa_ij, vmm, st.ctx.stream);
+              launch_axpy(d_bt2_mm + j * omaj * vmm, vout.bar_t2aa_j, omaj * vmm, st.ctx.stream);
+              launch_axpy(d_bt2_mn + i * omin * vmn, vout.bar_t2ab_i, omin * vmn, st.ctx.stream);
+              launch_axpy(d_bt2_mn + (i * omin + k) * vmn, vout.bar_t2ab_ik, vmn, st.ctx.stream);
+              launch_axpy(d_bt2_mn + j * omin * vmn, vout.bar_t2ab_j, omin * vmn, st.ctx.stream);
+              launch_axpy(d_bt2_mn + (j * omin + k) * vmn, vout.bar_t2ab_jk, vmn, st.ctx.stream);
+              launch_axpy(d_bt2_mn_by_k.data() + k * omaj * vmn, vout.bar_t2ab_k, omaj * vmn,
+                          st.ctx.stream);
+            }
+            ++idx;
+          }
+          if (do_rev && !j_cached) {
+            pullback_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_bgaa_j.data(), d_b_ov_maj,
+                                    d_b_vv_maj, d_bar_b_ov_maj, d_bar_b_vv_maj);
+            pullback_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_bgab_j.data(), d_b_ov_maj,
+                                    d_b_vv_min, d_bar_b_ov_maj, d_bar_b_vv_min);
+          }
+        }
+        if (do_rev && !i_cached) {
+          pullback_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_bgaa_i.data(), d_b_ov_maj,
+                                  d_b_vv_maj, d_bar_b_ov_maj, d_bar_b_vv_maj);
+          pullback_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_bgab_i.data(), d_b_ov_maj,
+                                  d_b_vv_min, d_bar_b_ov_maj, d_bar_b_vv_min);
+        }
       }
     }
     if (do_rev && maj_cache_slots > 0) {
