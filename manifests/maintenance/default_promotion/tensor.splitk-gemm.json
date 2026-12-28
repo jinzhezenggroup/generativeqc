@@ -1,0 +1,20 @@
+{
+  "id": "tensor.splitk-gemm",
+  "classification": "already-default",
+  "controls": [
+    "tensor-schedule:splitk_gemm"
+  ],
+  "owner_issues": [
+    4019
+  ],
+  "sources": [
+    "python/generativeqc_compiler/tensor/cuda_plan.py"
+  ],
+  "rationale": "TensorSchedule defaults splitk_gemm to true in generative-compiler>=0.1.6 so eligible small-M/N large-K contractions activate deterministic split-K GEMM lowering without SM underutilization while preserving splitk_gemm=false as an explicit opt-out.",
+  "revisit_condition": "Revisit if split-K GEMM legality, arena-scratch budgeting, or baseline policy changes; preserve splitk_gemm=false for deterministic baseline comparison.",
+  "evidence": [
+    "issue:#4019",
+    "source:python/generativeqc_compiler/tensor/cuda_plan.py",
+    "docs:docs/developer/tensor_cuda.md"
+  ]
+}

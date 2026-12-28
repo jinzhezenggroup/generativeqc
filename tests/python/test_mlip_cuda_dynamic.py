@@ -923,7 +923,7 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
     )
     assert match_factorized_csr_edge_regions(plan_mut, syms_mut) is None
 
-    # 8. MLP fusion matcher admits D_IN_PAD <= H (D_IN=128, H=128) and rejects D_IN_PAD > H (D_IN=144, H=128).
+    # 8. MLP fusion matcher admits D_IN=128/144 with H=128 and rejects H > max_hidden (320).
     def _compile_silu_mlp(d_in: int, h_dim: int) -> str:
         tr_m = ArrayApiTracer(weight_min_elements=1)
         xm = tr_m.register_input("x", (4, d_in), dtype="float32", differentiable=True)
@@ -995,7 +995,8 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
         return b_m.cuda_source
 
     assert "fused_mlp_fp32" in _compile_silu_mlp(128, 128)
-    assert "fused_mlp_fp32" not in _compile_silu_mlp(144, 128)
+    assert "fused_mlp_fp32" in _compile_silu_mlp(144, 128)
+    assert "fused_mlp_fp32" not in _compile_silu_mlp(320, 320)
     assert match_fused_fp32_mlp_chain is not None
     assert emit_fused_fp32_mlp_kernels is not None
     # Verify execute() agrees on the uniform spline program too.
