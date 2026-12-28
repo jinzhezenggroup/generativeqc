@@ -910,6 +910,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-call-depth", type=int, default=4)
     parser.add_argument("--summary-only", action="store_true")
     parser.add_argument(
+        "--json-output",
+        type=Path,
+        help="Also save the complete JSON report without repeating the scan.",
+    )
+    parser.add_argument(
         "--compare",
         type=Path,
         help="Prior JSON receipt; report added/removed fingerprints, never fail the build.",
@@ -929,9 +934,13 @@ def main(argv: list[str] | None = None) -> int:
             "removed": sorted(previous - current),
             "unchanged": len(current & previous),
         }
-    if args.format == "json":
-        print(json.dumps(report, indent=2, sort_keys=True))
-    else:
+    if args.json_output is not None or args.format == "json":
+        serialized = json.dumps(report, indent=2, sort_keys=True)
+        if args.json_output is not None:
+            args.json_output.write_text(serialized + "\n", encoding="utf-8")
+        if args.format == "json":
+            print(serialized)
+    if args.format == "text":
         print(
             f"Advisory work audit: {dict(report['scanned_files'])}; {len(report['findings'])} static findings"
         )

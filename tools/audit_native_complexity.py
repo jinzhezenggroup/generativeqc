@@ -618,6 +618,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--include-tensor-ir", action="store_true")
     parser.add_argument("--fail-on-matrix-chain", action="store_true")
     parser.add_argument("--summary-only", action="store_true")
+    parser.add_argument(
+        "--json-output",
+        type=Path,
+        help="Also save the complete JSON report without repeating the scan.",
+    )
     return parser
 
 
@@ -645,9 +650,13 @@ def main(argv: list[str] | None = None) -> int:
     }
     if tensor_ir_rows is not None:
         payload["tensor_ir_contractions"] = tensor_ir_rows
-    if args.format == "json":
-        print(json.dumps(payload, indent=2, sort_keys=True))
-    else:
+    if args.json_output is not None or args.format == "json":
+        serialized = json.dumps(payload, indent=2, sort_keys=True)
+        if args.json_output is not None:
+            args.json_output.write_text(serialized + "\n", encoding="utf-8")
+        if args.format == "json":
+            print(serialized)
+    if args.format == "text":
         counts = ", ".join(
             f"{name}={count}" for name, count in classification_counts.items()
         )

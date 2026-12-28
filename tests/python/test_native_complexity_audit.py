@@ -8,13 +8,13 @@ from tools.audit_native_complexity import (
     DEFAULT_EXCLUDES,
     audit_text,
     audit_tree,
+    main,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_audit_detects_quartic_rank2_matrix_chain() -> None:
-    source = r"""
+_RANK_TWO_CHAIN = r"""
 void transform(std::size_t n, const double* c, const double* a, double* out) {
   for (std::size_t p = 0; p < n; ++p)
     for (std::size_t q = 0; q < n; ++q)
@@ -23,10 +23,31 @@ void transform(std::size_t n, const double* c, const double* a, double* out) {
           out[p * n + q] += c[mu * n + p] * a[mu * n + nu] * c[nu * n + q];
 }
 """
-    findings = audit_text(source, path="synthetic.cpp")
+
+
+def test_audit_detects_quartic_rank2_matrix_chain() -> None:
+    findings = audit_text(_RANK_TWO_CHAIN, path="synthetic.cpp")
     assert len(findings) == 1
     assert findings[0].classification == "matrix-chain-candidate"
     assert findings[0].lhs == "out[p * n + q]"
+
+
+@pytest.mark.parametrize("source, status", [("void f() {}", 0), (_RANK_TWO_CHAIN, 1)])
+def test_matrix_chain_gate_preserves_json_and_summary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], source: str, status: int
+) -> None:
+    (tmp_path / "case.cpp").write_text(source)
+    options = ["--source-root", str(tmp_path)]
+    assert main([*options, "--format", "json"]) == 0
+    expected = capsys.readouterr().out
+    gate = [*options, "--fail-on-matrix-chain", "--summary-only"]
+    assert main(gate) == status
+    summary = capsys.readouterr()
+
+    report = tmp_path / "complexity.json"
+    assert main([*gate, "--json-output", str(report)]) == status
+    assert capsys.readouterr() == summary
+    assert report.read_text(encoding="utf-8") == expected
 
 
 def test_audit_does_not_reassociate_nonlinear_pairwise_expression() -> None:

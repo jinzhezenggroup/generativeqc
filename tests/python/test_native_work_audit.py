@@ -244,6 +244,27 @@ void replay(int n) {
     assert first[0]["line"] + 2 == second[0]["line"]
 
 
+def test_summary_can_save_the_same_complete_json_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "case.cpp").write_text(
+        "void f(int n) { for(int i=0;i<n;++i) cudaDeviceSynchronize(); }"
+    )
+    options = ["--root", str(tmp_path), "--path", "src"]
+    assert main([*options, "--format", "json"]) == 0
+    expected = capsys.readouterr().out
+    assert main([*options, "--summary-only"]) == 0
+    summary = capsys.readouterr().out
+
+    report = tmp_path / "work.json"
+    assert main([*options, "--summary-only", "--json-output", str(report)]) == 0
+    assert capsys.readouterr().out == summary
+    assert report.read_text(encoding="utf-8") == expected
+    assert json.loads(expected)["findings"]
+
+
 def test_json_receipt_and_advisory_comparison(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
