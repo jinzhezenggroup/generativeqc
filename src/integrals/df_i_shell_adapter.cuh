@@ -473,7 +473,7 @@ __device__ __noinline__ void cartesian_block_device(const ShellBlockMeta& shell,
       if (!shell.metric && pair_decay_zero(alpha, shell.A, beta_e, shell.B)) continue;
       df_poly::Geometry geom;
       if (!prepare_shell_geometry(shell, alpha, beta_e, exponents[k], op, fit, geom)) {
-        acc[0] = NAN;
+        for (int c = 0; c < shell.ncart; ++c) acc[c] = NAN;
         continue;
       }
       for (int c = 0; c < shell.ncart; ++c) {
@@ -633,7 +633,9 @@ __device__ __noinline__ bool weighted_block_device(const ShellBlockMeta& shell,
       if (!shell.metric && pair_decay_zero(alpha, shell.A, beta_e, shell.B)) continue;
       df_poly::Geometry geom;
       if (!prepare_shell_geometry(shell, alpha, beta_e, exponents[k], op, fit, geom)) {
-        sum[0] = NAN;
+        // Poison all value and derivative channels so failed geometry preparation
+        // cannot scatter finite zeros or incomplete nuclear gradients.
+        for (int q = 0; q < kChannels; ++q) sum[q] = NAN;
         continue;
       }
       for (int cart = 0; cart < shell.ncart; ++cart) {
@@ -1116,6 +1118,15 @@ inline PackedSystemData pack_systems(const core::System& orbital_system,
   if (orbital_system.atoms.size() != auxiliary_system.atoms.size()) {
     throw std::invalid_argument("df_i_cuda: orbital/auxiliary atom count mismatch");
   }
+  for (std::size_t atom = 0; atom < orbital_system.atoms.size(); ++atom) {
+    const core::Atom& orbital = orbital_system.atoms[atom];
+    const core::Atom& auxiliary = auxiliary_system.atoms[atom];
+    if (orbital.atomic_number != auxiliary.atomic_number ||
+        orbital.position != auxiliary.position) {
+      throw std::invalid_argument(
+          "df_i_cuda: orbital and auxiliary systems must share exact geometry");
+    }
+  }
   PackedSystemData p;
   p.natoms = static_cast<int>(orbital_system.atoms.size());
   p.n_orb_sh = static_cast<int>(orbital_system.shells.size());
@@ -1174,6 +1185,14 @@ inline void run_host_parallel(std::size_t n_items, Fn&& fn) {
     return;
   }
   std::vector<std::thread> pool;
+  struct JoinOnExit {
+    std::vector<std::thread>& threads;
+    ~JoinOnExit() noexcept {
+      for (auto& th : threads) {
+        if (th.joinable()) th.join();
+      }
+    }
+  } join_guard{pool};
   pool.reserve(workers);
   const std::size_t chunk = (n_items + workers - 1) / workers;
   for (unsigned t = 0; t < workers; ++t) {
@@ -1183,7 +1202,6 @@ inline void run_host_parallel(std::size_t n_items, Fn&& fn) {
       pool.emplace_back([&, lo, hi]() { fn(lo, hi); });
     }
   }
-  for (auto& th : pool) th.join();
 }
 
 // Scatter [q_count, nbf, nbf] -> three_center[nbf, nbf, naux] at column slice [q_start,
@@ -1354,7 +1372,7 @@ void run_metric_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
 }
 
 template <bool Forward>
-void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
+bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
                            const FittedSlater& fit, const double* three_center_weights_mnq,
                            double* three_center_out_mnq, double* grad_out) {
   const int n_orb_sh = p.n_orb_sh;
@@ -1403,8 +1421,10 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
   }
   pair_cart_off.push_back(static_cast<Index>(n_pair_cart));
 
-  // Partition auxiliary shells into dynamic VRAM-bounded slabs (<= target_slab_bytes).
-  // Account for double-buffered pub_pos[2] so compute and pinned H2D/D2H overlap cleanly.
+  // Partition auxiliary shells into dynamic VRAM-bounded slabs whose combined
+  // reusable arena footprint (max_q_slab * bytes_per_pub_q + max_c_slab * bytes_per_cart_q)
+  // stays within `target_slab_bytes`. If any single auxiliary shell exceeds the budget,
+  // return false so the caller falls back explicitly to the bounded CPU path.
   struct AuxSlab {
     int p0{0}, p1{0};
     int q_start{0}, q_count{0};
@@ -1416,34 +1436,37 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
       (Size(2) * p.norb_pub * p.norb_pub + Size(p.norb_pub) * p.norb_cart + n_pair_cart) *
       sizeof(double);
   const Size bytes_per_cart_q = n_pair_cart * sizeof(double);
+  int max_q_slab = 0;
+  int max_c_slab = 0;
   {
     int p0 = 0;
     while (p0 < n_aux_sh) {
       int p1 = p0;
       int q_cnt = 0;
       int c_cnt = 0;
-      Size slab_bytes = 0;
       while (p1 < n_aux_sh) {
         const int lc = p.angular[n_orb_sh + p1];
         const int mc = pub_size(lc, p.aux_is_sph);
         const int nc = cart_size(lc);
-        const Size add = Size(mc) * bytes_per_pub_q + Size(nc) * bytes_per_cart_q;
-        if (p1 > p0 && slab_bytes + add > target_slab_bytes) break;
-        q_cnt += mc;
-        c_cnt += nc;
-        slab_bytes += add;
+        const int next_q = q_cnt + mc;
+        const int next_c = c_cnt + nc;
+        const int cand_max_q = std::max(max_q_slab, next_q);
+        const int cand_max_c = std::max(max_c_slab, next_c);
+        const Size combined_bytes =
+            Size(cand_max_q) * bytes_per_pub_q + Size(cand_max_c) * bytes_per_cart_q;
+        if (combined_bytes > target_slab_bytes) {
+          if (p1 == p0) return false;
+          break;
+        }
+        q_cnt = next_q;
+        c_cnt = next_c;
         ++p1;
       }
+      max_q_slab = std::max(max_q_slab, q_cnt);
+      max_c_slab = std::max(max_c_slab, c_cnt);
       slabs.push_back({p0, p1, p.pub_offsets[n_orb_sh + p0], q_cnt, c_cnt});
       p0 = p1;
     }
-  }
-
-  int max_q_slab = 0;
-  int max_c_slab = 0;
-  for (const auto& sl : slabs) {
-    max_q_slab = std::max(max_q_slab, sl.q_count);
-    max_c_slab = std::max(max_c_slab, sl.cart_count);
   }
 
   const Size nprim = p.exponents.size();
@@ -1686,6 +1709,7 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
     copy_stream_guard.disarm();
     if (nonfinite != 0) throw std::runtime_error("df_i_cuda: non-finite 3c integral");
   }
+  return true;
 }
 
 inline DensityFittingIntegralData execute_forward_impl(int device_id,
@@ -1702,15 +1726,28 @@ inline DensityFittingIntegralData execute_forward_impl(int device_id,
   if (compute_three_center) out.three_center.assign(out.nbf * out.nbf * out.naux, 0.0);
   if (!compute_metric && !compute_three_center) return out;
 
-  runtime::CudaDeviceScope dev_scope(device_id);
-  auto& cache = thread_3c_cache();
-  cache.ensure_device(device_id);
-  if (compute_metric) {
-    run_metric_cuda<true>(p, cache.compute_stream, op, fit, nullptr, out.metric.data(), nullptr);
+  bool three_center_ran_on_cuda = !compute_three_center;
+  {
+    runtime::CudaDeviceScope dev_scope(device_id);
+    auto& cache = thread_3c_cache();
+    cache.ensure_device(device_id);
+    if (compute_metric) {
+      run_metric_cuda<true>(p, cache.compute_stream, op, fit, nullptr, out.metric.data(), nullptr);
+    }
+    if (compute_three_center) {
+      three_center_ran_on_cuda = run_three_center_cuda<true>(
+          p, cache.compute_stream, op, fit, nullptr, out.three_center.data(), nullptr);
+    }
   }
-  if (compute_three_center) {
-    run_three_center_cuda<true>(p, cache.compute_stream, op, fit, nullptr, out.three_center.data(),
-                                nullptr);
+  if (!three_center_ran_on_cuda) {
+    // Explicit bounded fallback when a single auxiliary shell exceeds the VRAM slab budget.
+#ifdef GQC_DF_I_OPERATOR_COULOMB
+    auto cpu_data = build_density_fitting_integrals(orbital_system, auxiliary_system, false, 0.0);
+#else
+    auto cpu_data = build_f12_density_fitting_integrals(
+        orbital_system, auxiliary_system, static_cast<GeminalProduct>(op), fit, fit, false);
+#endif
+    out.three_center = std::move(cpu_data.three_center);
   }
   return out;
 }
@@ -1733,16 +1770,32 @@ inline std::vector<double> execute_weighted_impl(int device_id, const core::Syst
   std::vector<double> grad(static_cast<std::size_t>(p.natoms) * 3, 0.0);
   if (metric_weights.empty() && three_center_weights.empty()) return grad;
 
-  runtime::CudaDeviceScope dev_scope(device_id);
-  auto& cache = thread_3c_cache();
-  cache.ensure_device(device_id);
-  if (!metric_weights.empty()) {
-    run_metric_cuda<false>(p, cache.compute_stream, op, fit, metric_weights.data(), nullptr,
-                           grad.data());
+  bool three_center_ran_on_cuda = three_center_weights.empty();
+  {
+    runtime::CudaDeviceScope dev_scope(device_id);
+    auto& cache = thread_3c_cache();
+    cache.ensure_device(device_id);
+    if (!metric_weights.empty()) {
+      run_metric_cuda<false>(p, cache.compute_stream, op, fit, metric_weights.data(), nullptr,
+                             grad.data());
+    }
+    if (!three_center_weights.empty()) {
+      three_center_ran_on_cuda = run_three_center_cuda<false>(
+          p, cache.compute_stream, op, fit, three_center_weights.data(), nullptr, grad.data());
+    }
   }
-  if (!three_center_weights.empty()) {
-    run_three_center_cuda<false>(p, cache.compute_stream, op, fit, three_center_weights.data(),
-                                 nullptr, grad.data());
+  if (!three_center_ran_on_cuda) {
+    // Explicit bounded fallback when a single auxiliary shell exceeds the VRAM slab budget.
+#ifdef GQC_DF_I_OPERATOR_COULOMB
+    const std::vector<double> zero_metric_weights(naux * naux, 0.0);
+    const std::vector<double> cpu_grad = contract_weighted_density_fitting_derivative(
+        orbital_system, auxiliary_system, zero_metric_weights, three_center_weights);
+#else
+    const std::vector<double> cpu_grad = contract_weighted_f12_density_fitting_derivative(
+        orbital_system, auxiliary_system, static_cast<GeminalProduct>(op), fit, fit, {},
+        three_center_weights);
+#endif
+    for (std::size_t k = 0; k < grad.size(); ++k) grad[k] += cpu_grad[k];
   }
   return grad;
 }

@@ -238,7 +238,10 @@ void test_2_1a_layered_independent_cc_triples_and_weights() {
       reassembled_f[c] += comp.weight * comp.forces[c];
     }
   }
-  require_near(res.total_energy, reassembled_e + rounding, 1.0e-14,
+  // At |E| ~ 75 Eh, 1 ULP is ~1.42e-14 Eh and f12_focal.cpp accumulates
+  // component energies in plain FP64 without compensated summation, so allow
+  // ~3.5 ULPs across GCC/Clang/FMA codegen while keeping tight parity.
+  require_near(res.total_energy, reassembled_e + rounding, 5.0e-14,
                "layered focal reassembled energy");
   for (std::size_t c = 0; c < 9; ++c) {
     require_near(res.total_forces[c], reassembled_f[c], 1.0e-14,

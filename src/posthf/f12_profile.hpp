@@ -222,17 +222,22 @@ class F12ProfileScope {
  public:
   explicit F12ProfileScope(const char* stage, bool gpu_sync = false) noexcept
       : stage_(stage), gpu_sync_(gpu_sync) {
-    if (F12Profiler::enabled()) {
-      active_ = true;
+    if (!F12Profiler::enabled()) return;
+    try {
       if (gpu_sync_) F12Profiler::instance().sync_if_needed();
       auto& st = F12Profiler::thread_stack();
       depth_ = st.size();
       st.push_back(F12Profiler::Frame{0.0});
       t0_ = std::chrono::steady_clock::now();
+      active_ = true;
+    } catch (...) {
+      // Profiling is best-effort; never call std::terminate() on allocation or sync failure.
+      active_ = false;
     }
   }
-  ~F12ProfileScope() {
-    if (active_) {
+  ~F12ProfileScope() noexcept {
+    if (!active_) return;
+    try {
       if (gpu_sync_) F12Profiler::instance().sync_if_needed();
       const auto t1 = std::chrono::steady_clock::now();
       const double incl = std::chrono::duration<double>(t1 - t0_).count();
@@ -247,6 +252,8 @@ class F12ProfileScope {
         st.back().child_sec += incl;
       }
       F12Profiler::instance().record_hierarchical(stage_, incl, excl, depth_ == 0);
+    } catch (...) {
+      // Swallow best-effort profiling errors to keep destructor noexcept.
     }
   }
   F12ProfileScope(const F12ProfileScope&) = delete;
@@ -262,16 +269,21 @@ class F12ProfileScope {
 
 class F12ProfileSlotScope {
  public:
-  explicit F12ProfileSlotScope(const char* slot_name) {
-    if (F12Profiler::enabled()) {
-      active_ = true;
+  explicit F12ProfileSlotScope(const char* slot_name) noexcept {
+    if (!F12Profiler::enabled()) return;
+    try {
       prev_ = F12Profiler::instance().current_slot();
       F12Profiler::instance().set_slot(slot_name);
+      active_ = true;
+    } catch (...) {
+      active_ = false;
     }
   }
-  ~F12ProfileSlotScope() {
-    if (active_) {
+  ~F12ProfileSlotScope() noexcept {
+    if (!active_) return;
+    try {
       F12Profiler::instance().set_slot(prev_.c_str());
+    } catch (...) {
     }
   }
   F12ProfileSlotScope(const F12ProfileSlotScope&) = delete;
