@@ -215,6 +215,9 @@ def _discover_tensor_execution(root: Path) -> dict[str, str]:
 
 _UPSTREAM_EXTERNAL_TENSOR_AD_CONTROLS = frozenset(
     {
+        "tensor-ad:_tri_mask_node.half_diag",
+        "tensor-ad:_tri_mask_node.lower",
+        "tensor-ad:_tri_mask_node.strict",
         "tensor-ad:linearize.allow_higher_order_where",
         "tensor-ad:linearize.recognize_special_derivatives",
         "tensor-ad:linearize.guard_singularities",

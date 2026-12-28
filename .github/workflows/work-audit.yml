@@ -21,7 +21,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install standalone compiler dependency
-        run: python3 -m pip install --break-system-packages 'generative-compiler>=0.1.3,<0.1.6'
+        run: python3 -m pip install --break-system-packages 'generative-compiler>=0.1.7'
       - name: Inventory sources and reject certified rank-two matrix-chain regressions
         run: |
           mkdir -p .artifacts

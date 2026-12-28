@@ -86,12 +86,16 @@ def test_coverage_matrix_matches_the_compiler_preview_inventory() -> None:
     assert xp.capabilities()["operation_matrix"] == matrix
     for operation in matrix.values():
         parts = operation["function"].split(".")
-        if not hasattr(xp, parts[0]):
-            # Upstream non-breaking addition in external `generative-compiler`.
-            continue
         endpoint = xp
+        missing = False
         for attribute in parts:
+            if not hasattr(endpoint, attribute):
+                # Upstream non-breaking addition in external `generative-compiler`.
+                missing = True
+                break
             endpoint = getattr(endpoint, attribute)
+        if missing:
+            continue
         assert callable(endpoint)
     assert matrix["einsum_extension"]["function"] == "einsum"
     assert matrix["slice_static"]["function"] == "slice"
@@ -131,11 +135,15 @@ def test_standard_matrix_distinguishes_eager_only_functions_from_capture() -> No
     assert set(report["nonstandard_eager_extension_functions"]).isdisjoint(matrix)
     assert matrix["finfo"]["capture"] in ("static-dtype-query", "tensorir")
     assert matrix["asarray"]["capture"] == "tensorir-identity-or-real-cast"
-    for eager_only in ("from_dlpack", "iinfo", "linalg.solve", "fft.fft"):
+    for eager_only in ("from_dlpack", "iinfo"):
         entry = matrix[eager_only]
         assert entry["eager_device"] == "cpu"
         assert entry["capture"] == "unsupported"
         assert not entry["native_cpu"] and not entry["native_cuda"]
+    for lowered in ("linalg.solve", "fft.fft"):
+        entry = matrix[lowered]
+        assert entry["eager_device"] == "cpu"
+        assert entry["capture"] == "tensorir"
     assert matrix["linalg.trace"]["native_cuda_dtypes"] == ("float32", "float64")
     assert "static" in matrix["linalg.trace"]["audited_keywords"]["offset"]
 
