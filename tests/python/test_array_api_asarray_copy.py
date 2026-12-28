@@ -142,8 +142,11 @@ def test_asarray_native_identity_keeps_detached_storage(
 
 
 def test_symbolic_asarray_accepts_numpy_scalars_with_dlpack_device() -> None:
-    """NumPy >= 2.6 host scalars expose __dlpack_device__() and must remain accepted."""
-    from generativeqc.experimental._array_api_symbolic import _check_host_values
+    """NumPy >= 2.6 host scalars and scalar classes expose __dlpack_device__()."""
+    from generativeqc.experimental._array_api_symbolic import (
+        _check_host_values,
+        _dtype_of,
+    )
 
     class FakeDlpackScalar(np.float64):
         def __dlpack_device__(self) -> tuple[int, int]:
@@ -154,6 +157,8 @@ def test_symbolic_asarray_accepts_numpy_scalars_with_dlpack_device() -> None:
             return (2, 0)
 
     assert _check_host_values(FakeDlpackScalar(1.5)) == frozenset({"real"})
+    assert _check_host_values(FakeDlpackScalar) == frozenset({"unknown"})
+    assert _dtype_of(FakeDlpackScalar) == np.dtype("float64")
     assert _check_host_values(np.bool_(True)) == frozenset({"bool"})
     with pytest.raises(TypeError, match="external-device transfer"):
         _check_host_values(FakeExternalDevice())

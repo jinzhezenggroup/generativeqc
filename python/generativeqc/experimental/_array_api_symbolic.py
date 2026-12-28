@@ -81,6 +81,12 @@ def _check_host_values(value: object) -> frozenset[str]:
         ):
             kinds.add("real")
             continue
+        elif isinstance(item, type) and issubclass(item, np.generic):
+            # NumPy >= 2.6 scalar classes also carry the __dlpack_device__
+            # descriptor; classify them as unknown host types so dtype helpers
+            # (_dtype_of) stay unblocked without accepting scalar types in asarray.
+            kinds.add("unknown" if depth == 0 else "unknown-nested")
+            continue
         else:
             if callable(getattr(item, "__dlpack_device__", None)) or (
                 inspect.getattr_static(item, "__cuda_array_interface__", None)
