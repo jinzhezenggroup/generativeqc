@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 _PREFIX = r"""
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -36,6 +37,7 @@ constexpr int GENERATIVEQC_XTB_STATUS_SUCCESS=0,GENERATIVEQC_XTB_STATUS_EIGENSOL
 constexpr int GENERATIVEQC_XTB_API_VERSION=1,GENERATIVEQC_XTB_MEMORY_HOST=0,
  GENERATIVEQC_XTB_MODEL_GFN2_XTB=2,GENERATIVEQC_XTB_COMPUTE_ENERGY=1,
  GENERATIVEQC_XTB_COMPUTE_FORCES=2,GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES=4,
+ GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES=16,
  GENERATIVEQC_XTB_SCC_START_FRESH=1,GENERATIVEQC_XTB_SCC_START_WARM=2,
  GENERATIVEQC_XTB_SCC_MIXER_MODIFIED_BROYDEN=1;
 constexpr double GENERATIVEQC_XTB_DEFAULT_ELECTRONIC_TEMPERATURE=300;
@@ -48,8 +50,10 @@ template<class T> generativeqc_xtb_buffer_t output_buffer(std::vector<T>& x) {
  return {x.empty()?nullptr:x.data(),x.size()*sizeof(T),GENERATIVEQC_XTB_MEMORY_HOST,0u};
 }
 struct generativeqc_xtb_batch_t {
- std::size_t struct_size;unsigned api_version;std::int64_t batch_size,total_atoms;
+ std::size_t struct_size;unsigned api_version;std::int64_t batch_size,total_atoms,total_point_charges,total_charge_response_elements;
  generativeqc_xtb_const_buffer_t atom_offsets,atomic_numbers,positions,molecular_charges,unpaired_electrons,spin_channels;
+ generativeqc_xtb_const_buffer_t point_charge_offsets,point_charge_positions,point_charge_values,point_charge_gammas;
+ generativeqc_xtb_const_buffer_t atomic_potential_shifts,charge_response_offsets,charge_response_matrix;
 };
 struct generativeqc_xtb_compute_options_t {
  std::size_t struct_size;unsigned api_version;int model;unsigned flags;
@@ -58,7 +62,7 @@ struct generativeqc_xtb_compute_options_t {
 };
 struct generativeqc_xtb_batch_result_t {
  std::size_t struct_size;unsigned api_version;
- generativeqc_xtb_buffer_t energies,forces,atomic_charges,scc_iterations,scc_converged,per_system_status;
+ generativeqc_xtb_buffer_t energies,forces,atomic_charges,point_charge_forces,scc_iterations,scc_converged,per_system_status;
 };
 enum class Gfn2RuntimeBackend : std::uint8_t {kCpu=1,kCuda=2};
 enum class Gfn2RuntimeStatus : std::uint8_t {kSuccess=0,kInvalidArgument,kBackendUnavailable,kNotSupported,kNotImplemented,kAllocationFailed,kNotConverged,kEigensolverFailed,kInternalError};
@@ -66,21 +70,33 @@ enum class Gfn2SccStartMode : std::uint8_t {kFresh=1,kWarm=2};
 enum class Gfn2SccStateDisposition : std::uint32_t {kFreshRequested=0};
 namespace generativeqc::core {
 struct PeriodicBoundary {bool enabled=false;std::array<double,9> lattice{};std::array<bool,3> pbc{false,false,false};};
+struct ExternalPointCharge {std::array<double,3> position{};double charge=0.0;};
+struct ExternalElectrostatics {
+ std::vector<ExternalPointCharge> point_charges;
+ std::vector<double> periodic_mm_shift;
+ std::vector<double> periodic_image_response;
+ bool has_point_charges() const noexcept {return !point_charges.empty();}
+ bool has_periodic_mulliken() const noexcept {return !periodic_mm_shift.empty() || !periodic_image_response.empty();}
+};
 }
+namespace core = generativeqc::core;
 struct Gfn2PeriodicEnergyDiagnostic {bool available=false;};
 struct Gfn2RuntimeRequest {
  std::span<const std::int32_t> atomic_numbers; std::span<const double> positions;
- int charge=0;unsigned multiplicity=1;bool compute_forces=false,compute_atomic_charges=false,compute_orbitals=false;
+ int charge=0;unsigned multiplicity=1;bool compute_forces=false,compute_atomic_charges=false,compute_point_charge_forces=false,compute_orbitals=false;
  Gfn2SccStartMode scc_start_mode=Gfn2SccStartMode::kFresh;
  bool update_warm_state=true,allow_warm_fallback=true;
  std::int32_t maximum_iterations=0,mixer_history=0;double energy_tolerance=0,charge_tolerance=0;
  generativeqc::core::PeriodicBoundary periodic{};
  bool compute_stress=false;
+ const generativeqc::core::ExternalElectrostatics* external_electrostatics=nullptr;
+ double point_charge_hardness=0.405771;
 };
 struct Gfn2RuntimeOrbitals {int marker=0;};
 struct Gfn2RuntimeResult {
  Gfn2RuntimeStatus status=Gfn2RuntimeStatus::kInternalError;std::string detail;double energy=0;
  std::vector<double> forces;std::optional<std::array<double,9>> stress;std::vector<double> atomic_charges;
+ std::vector<double> point_charge_forces;
  std::optional<Gfn2RuntimeOrbitals> orbitals;
  std::optional<Gfn2PeriodicEnergyDiagnostic> periodic_energy_diagnostic;
  unsigned iterations=0;bool converged=false;

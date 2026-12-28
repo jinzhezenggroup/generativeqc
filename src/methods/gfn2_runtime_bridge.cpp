@@ -387,10 +387,12 @@ Gfn2RuntimeResult Gfn2RuntimeBridge::execute(const Gfn2RuntimeRequest& request) 
   std::vector<double> pc_positions;
   std::vector<double> pc_values;
   std::vector<double> pc_gammas;
-  if (has_ext_pc) {
-    const std::size_t bucket = ((n_pc_real + 63u) / 64u) * 64u;
-    if (bucket > impl_->padded_point_charge_cap) {
-      impl_->padded_point_charge_cap = bucket;
+  if (has_ext_pc || impl_->padded_point_charge_cap > 0u) {
+    if (n_pc_real > 0u) {
+      const std::size_t bucket = ((n_pc_real + 63u) / 64u) * 64u;
+      if (bucket > impl_->padded_point_charge_cap) {
+        impl_->padded_point_charge_cap = bucket;
+      }
     }
     n_pc_pad = impl_->padded_point_charge_cap;
     const double gamma_val =
@@ -750,7 +752,11 @@ Gfn2RuntimeBatchResult Gfn2RuntimeBridge::execute_batch(const Gfn2RuntimeBatchRe
   std::vector<double> pc_positions;
   std::vector<double> pc_values;
   std::vector<double> pc_gammas;
-  if (any_ext_pc) {
+  const bool has_retained_batch_pc =
+      impl_->batch_padded_pc_caps.size() == batch_count &&
+      std::any_of(impl_->batch_padded_pc_caps.begin(), impl_->batch_padded_pc_caps.end(),
+                  [](std::size_t cap) { return cap > 0u; });
+  if (any_ext_pc || has_retained_batch_pc) {
     if (impl_->batch_padded_pc_caps.size() != batch_count) {
       impl_->batch_padded_pc_caps.assign(batch_count, 0u);
     }

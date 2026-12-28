@@ -393,6 +393,9 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_resu
     owner->ks_diagnostics.resize(count);
     owner->initial_guesses.resize(count);
     owner->dispersion.resize(count);
+    owner->external_point_forces.resize(count);
+    owner->mulliken_charges.resize(count);
+    owner->qmmm_result_available.assign(count, 0u);
     owner->plan = replay.prepare();
     for (std::size_t index = 0; index < count; ++index)
       if (owner->plan->supported_properties(index) != replay.properties[index])
@@ -477,6 +480,9 @@ extern "C" generativeqc_status generativeqc_internal_precision_seed_history_prep
     owner->ks_diagnostics.resize(1);
     owner->initial_guesses.resize(1);
     owner->dispersion.resize(1);
+    owner->external_point_forces.resize(1);
+    owner->mulliken_charges.resize(1);
+    owner->qmmm_result_available.assign(1, 0u);
     owner->plan = std::move(staged_plan);
 
     const generativeqc_precision_audit_controls_v1 staged_descriptor{

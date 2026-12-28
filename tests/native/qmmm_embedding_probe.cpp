@@ -612,13 +612,24 @@ void test_gfn2_batch_qmmm(generativeqc_context* ctx, const std::string& label) {
       const auto ref = run_single(ctx, data[b].atoms, "", GENERATIVEQC_BASIS_SPHERICAL, 0, 1,
                                   GENERATIVEQC_METHOD_GFN2_XTB, data[b].mm_xyz, data[b].mm_q,
                                   data[b].b_shift, data[b].a_resp, true);
-      max_de = std::max(max_de, std::abs(results[b].energy - ref.energy));
-      for (std::size_t k = 0; k < fqm[b].size(); ++k)
-        max_df_qm = std::max(max_df_qm, std::abs(fqm[b][k] - ref.forces_qm[k]));
-      for (std::size_t k = 0; k < fmm.size(); ++k)
-        max_df_mm = std::max(max_df_mm, std::abs(fmm[k] - ref.forces_mm[k]));
-      for (std::size_t k = 0; k < qmul.size(); ++k)
-        max_dq = std::max(max_dq, std::abs(qmul[k] - ref.mulliken[k]));
+      const double de = std::abs(results[b].energy - ref.energy);
+      require(std::isfinite(de), label + ": nonfinite batch QM/MM energy difference");
+      max_de = std::max(max_de, de);
+      for (std::size_t k = 0; k < fqm[b].size(); ++k) {
+        const double diff = std::abs(fqm[b][k] - ref.forces_qm[k]);
+        require(std::isfinite(diff), label + ": nonfinite batch QM/MM QM force difference");
+        max_df_qm = std::max(max_df_qm, diff);
+      }
+      for (std::size_t k = 0; k < fmm.size(); ++k) {
+        const double diff = std::abs(fmm[k] - ref.forces_mm[k]);
+        require(std::isfinite(diff), label + ": nonfinite batch QM/MM MM force difference");
+        max_df_mm = std::max(max_df_mm, diff);
+      }
+      for (std::size_t k = 0; k < qmul.size(); ++k) {
+        const double diff = std::abs(qmul[k] - ref.mulliken[k]);
+        require(std::isfinite(diff), label + ": nonfinite batch QM/MM Mulliken difference");
+        max_dq = std::max(max_dq, diff);
+      }
     }
     std::printf("[BATCH-QMMM] %-28s step=%d dE=%.3e  dF_qm=%.3e  dF_mm=%.3e  dq=%.3e\n",
                 label.c_str(), step, max_de, max_df_qm, max_df_mm, max_dq);

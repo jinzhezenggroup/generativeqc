@@ -1221,10 +1221,14 @@ generativeqc_xtb_status_t SystemExecution::infer(
   }
 
   const bool need_qm_forces = (compute_flags & GENERATIVEQC_XTB_COMPUTE_FORCES) != 0u;
-  if (need_qm_forces) {
+  const bool need_point_forces =
+      external_point_charges_enabled &&
+      (compute_flags & GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES) != 0u;
+  const bool need_any_forces = need_qm_forces || need_point_forces;
+  if (need_any_forces) {
     // Stationary potentials and spin-summed density matrices are only consumed
-    // by analytic force assembly; energy-only calls already have the final SCC
-    // free energy in driver_state.free_energies.
+    // by analytic force assembly (QM and/or external point-charge forces);
+    // energy-only calls already have the final SCC free energy in driver_state.free_energies.
     status = refresh_stationary_potentials(error);
     if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 
@@ -1254,32 +1258,37 @@ generativeqc_xtb_status_t SystemExecution::infer(
     }
   }
 
-  const bool need_point_forces =
-      external_point_charges_enabled &&
-      (compute_flags & GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES) != 0u;
-  const bool need_any_forces = need_qm_forces || need_point_forces;
   output.forces.assign(need_qm_forces ? positions.size() : 0u, 0.0);
   output.point_forces.assign(need_point_forces ? point_positions.size() : 0u, 0.0);
+  std::vector<double> scratch_qm_forces;
+  double* composer_qm_forces = nullptr;
+  if (need_qm_forces) {
+    composer_qm_forces = output.forces.data();
+  } else if (need_point_forces) {
+    scratch_qm_forces.assign(positions.size(), 0.0);
+    composer_qm_forces = scratch_qm_forces.data();
+  }
   const RestrictedGfn2StationaryInput input{
       positions.data(),
-      need_qm_forces ? coordination_numbers.data() : nullptr,
+      need_any_forces ? coordination_numbers.data() : nullptr,
       geometry_generation,
-      need_qm_forces ? overlap.data() : nullptr,
-      need_qm_forces ? stationary_density.data() : nullptr,
-      need_qm_forces ? stationary_energy_weighted_density.data() : nullptr,
+      need_any_forces ? overlap.data() : nullptr,
+      need_any_forces ? stationary_density.data() : nullptr,
+      need_any_forces ? stationary_energy_weighted_density.data() : nullptr,
       need_any_forces ? wavefunction.qsh : nullptr,
       wavefunction.qat,
-      need_qm_forces ? wavefunction.dipole : nullptr,
-      need_qm_forces ? wavefunction.quadrupole : nullptr,
-      need_qm_forces ? scalar_shell_potential.data() : nullptr,
-      need_qm_forces ? dipole_potential.data() : nullptr,
-      need_qm_forces ? quadrupole_potential.data() : nullptr,
+      need_any_forces ? wavefunction.dipole : nullptr,
+      need_any_forces ? wavefunction.quadrupole : nullptr,
+      need_any_forces ? scalar_shell_potential.data() : nullptr,
+      need_any_forces ? dipole_potential.data() : nullptr,
+      need_any_forces ? quadrupole_potential.data() : nullptr,
       driver_state.free_energies,
       (external_point_charges_enabled && need_any_forces) ? point_positions.data() : nullptr,
       (external_point_charges_enabled && need_any_forces) ? point_charges.data() : nullptr,
       (external_point_charges_enabled && need_any_forces) ? point_hardnesses.data() : nullptr,
-      (need_qm_forces && key.spin_channels == 2) ? stationary_spin_density.data() : nullptr,
-      (need_qm_forces && key.spin_channels == 2) ? stationary_spin_shell_potential.data() : nullptr,
+      (need_any_forces && key.spin_channels == 2) ? stationary_spin_density.data() : nullptr,
+      (need_any_forces && key.spin_channels == 2) ? stationary_spin_shell_potential.data()
+                                                  : nullptr,
   };
   RestrictedGfn2ForceWorkspace composer_workspace = force_workspace;
   if (!d4_enabled) {
@@ -1291,8 +1300,8 @@ generativeqc_xtb_status_t SystemExecution::infer(
       basis, integrals, coordination, repulsion, h0, mulliken, es2, es2_cache, aes2, aes2_cache,
       d4_enabled ? &d4 : nullptr, d4_enabled ? &d4_cache : nullptr,
       external_point_charges_enabled ? &external_point_charges : nullptr, input, &output.energy,
-      need_qm_forces ? output.forces.data() : nullptr,
-      need_point_forces ? output.point_forces.data() : nullptr, {}, composer_workspace, error);
+      composer_qm_forces, need_point_forces ? output.point_forces.data() : nullptr, {},
+      composer_workspace, error);
   if (status != GENERATIVEQC_XTB_STATUS_SUCCESS) return status;
 #ifdef __EMSCRIPTEN__
   if (need_qm_forces && generativeqc::runtime::web_solvation::active_xtb()) {

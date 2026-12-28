@@ -5827,30 +5827,32 @@ struct Gfn2CudaExecutionCache::Impl {
       double* host_dst;
       double* dev_dst;
       const double** out_src;
+      bool optional_zero = false;
       std::size_t bytes = 0u;
       bool is_host = false;
+      bool fill_zero = false;
     };
     NumericalRefreshDeviceSources sources{};
     const bool has_points = device.total_point_charges > 0;
     const bool has_periodic = device.periodic_enabled != 0u;
     std::array<StagedDoubleInput, 6> inputs{{
         {"positions", batch.positions, device.total_atoms * 3, numerical.owned_host_positions,
-         numerical.host_positions, &sources.positions},
+         numerical.host_positions, &sources.positions, false},
         {"point_charge_positions", batch.point_charge_positions,
          has_points ? device.total_point_charges * 3 : 0, numerical.owned_host_point_positions,
-         numerical.host_point_positions, &sources.point_positions},
+         numerical.host_point_positions, &sources.point_positions, false},
         {"point_charge_values", batch.point_charge_values,
          has_points ? device.total_point_charges : 0, numerical.owned_host_point_values,
-         numerical.host_point_values, &sources.point_values},
+         numerical.host_point_values, &sources.point_values, false},
         {"point_charge_gammas", batch.point_charge_gammas,
          has_points ? device.total_point_charges : 0, numerical.owned_host_point_gammas,
-         numerical.host_point_gammas, &sources.point_gammas},
+         numerical.host_point_gammas, &sources.point_gammas, false},
         {"atomic_potential_shifts", batch.atomic_potential_shifts,
          has_periodic ? device.total_atoms : 0, numerical.owned_host_periodic_shifts,
-         numerical.host_periodic_shifts, &sources.periodic_shifts},
+         numerical.host_periodic_shifts, &sources.periodic_shifts, true},
         {"charge_response_matrix", batch.charge_response_matrix,
          has_periodic ? device.total_response_elements : 0, numerical.owned_host_periodic_response,
-         numerical.host_periodic_response, &sources.periodic_response},
+         numerical.host_periodic_response, &sources.periodic_response, true},
     }};
 
     bool uses_host_staging = false;
@@ -5859,6 +5861,15 @@ struct Gfn2CudaExecutionCache::Impl {
       if (!checked_bytes(inp.elements, sizeof(double), inp.bytes)) {
         error = std::string("CUDA GFN2 ") + inp.name + " extent overflows size_t";
         return GENERATIVEQC_XTB_STATUS_INVALID_ARGUMENT;
+      }
+      if (inp.optional_zero && inp.buffer.data == nullptr && inp.buffer.size_bytes == 0u &&
+          inp.buffer.reserved == 0u) {
+        if (inp.dev_dst == nullptr) {
+          error = std::string(inp.name) + " has no runtime device staging buffer";
+          return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+        }
+        inp.fill_zero = true;
+        continue;
       }
       const bool supported_space = inp.buffer.memory_space == GENERATIVEQC_XTB_MEMORY_HOST ||
                                    inp.buffer.memory_space == GENERATIVEQC_XTB_MEMORY_CUDA_DEVICE;
@@ -5932,7 +5943,19 @@ struct Gfn2CudaExecutionCache::Impl {
 
     for (const auto& inp : inputs) {
       if (inp.elements == 0) continue;
-      if (inp.is_host) {
+      if (inp.fill_zero) {
+        cuda_status = cudaMemsetAsync(inp.dev_dst, 0, inp.bytes, stream);
+        if (cuda_status != cudaSuccess) {
+          const cudaError_t completion_status = seal_host_uploads();
+          error = cuda_error_message(inp.name, cuda_status);
+          if (completion_status != cudaSuccess) {
+            error += "; host-upload completion enqueue also failed";
+          }
+          return GENERATIVEQC_XTB_STATUS_INTERNAL_ERROR;
+        }
+        current.submitted = true;
+        *inp.out_src = inp.dev_dst;
+      } else if (inp.is_host) {
         cuda_status =
             cudaMemcpyAsync(inp.dev_dst, inp.host_dst, inp.bytes, cudaMemcpyHostToDevice, stream);
         if (cuda_status != cudaSuccess) {
