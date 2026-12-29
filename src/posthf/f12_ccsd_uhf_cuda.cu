@@ -1108,7 +1108,9 @@ struct UhfCcsdCudaEngine::Impl {
   CcDeviceBuffer<double> d_lam_bt1a, d_lam_bt1b, d_lam_bt2aa, d_lam_bt2ab, d_lam_bt2bb;
   bool lam_f32_integrals_ready{false};
   bool lam_f32_state_ready{false};
-  bool lam_f32_u_eff_ready{false};
+  bool lam_f32_u_eff_aa_ready{false};
+  bool lam_f32_u_eff_bb_ready{false};
+  bool lam_f32_u_eff_ab_ready{false};
 
   // Budget-adaptive UHF resident FP32 vvvv caches (aa/bb antisymmetric + ab).
   CcDeviceBuffer<float> d_f32_vvvv_aa_asym;
@@ -1575,7 +1577,9 @@ struct UhfCcsdCudaEngine::Impl {
     d_lam_bt2bb = {};
     lam_f32_integrals_ready = false;
     lam_f32_state_ready = false;
-    lam_f32_u_eff_ready = false;
+    lam_f32_u_eff_aa_ready = false;
+    lam_f32_u_eff_bb_ready = false;
+    lam_f32_u_eff_ab_ready = false;
   }
 
   void release_hoist_scratch() noexcept {
@@ -5079,8 +5083,64 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
       cast_buf(st.d_h_h_bb_p, st.d_lam_f32_h_h_bb_p);
       cast_buf(st.d_h_h_ab, st.d_lam_f32_h_h_ab);
       st.lam_f32_state_ready = true;
-      st.lam_f32_u_eff_ready = false;
+      st.lam_f32_u_eff_aa_ready = false;
+      st.lam_f32_u_eff_bb_ready = false;
+      st.lam_f32_u_eff_ab_ready = false;
     }
+
+    // Budget- and VRAM-aware temporary scratch cap for UHF Lambda FP32 ladder work buffers.
+    const std::size_t lam_base_owned_bytes =
+        fp64_bytes +
+        (integral_f32_elems + state_f32_elems + work_f32_elems + cur_arena) * sizeof(float);
+    auto lam_current_owned_bytes = [&](std::size_t extra_live_bytes) -> std::size_t {
+      return lam_base_owned_bytes + st.resident_vvvv_bytes() +
+             (st.d_lam_f32_ul_eff_aa.size() + st.d_lam_f32_ul_eff_bb.size() +
+              st.d_lam_f32_ul_eff_ab.size() + st.d_lam_f32_ur_eff_ab.size()) *
+                 sizeof(float) +
+             extra_live_bytes;
+    };
+    auto compute_lam_scratch_cap = [&](std::size_t hard_cap_bytes,
+                                       std::size_t extra_live_bytes) -> std::size_t {
+      constexpr std::size_t kHardTotalVramCapBytes = 40000ULL * (1ULL << 20);
+      constexpr std::size_t kSafetyReserveBytes = 2560ULL << 20;
+      std::size_t cap = hard_cap_bytes;
+      if (st.device_memory_budget_bytes > 0) {
+        const std::size_t owned = lam_current_owned_bytes(extra_live_bytes);
+        cap = std::min(cap, (st.device_memory_budget_bytes > owned)
+                                ? (st.device_memory_budget_bytes - owned)
+                                : 0);
+      }
+      std::size_t cur_free = 0, cur_total = 0;
+      if (cudaMemGetInfo(&cur_free, &cur_total) == cudaSuccess) {
+        cap = std::min(cap, (cur_free * 3) / 4);
+        const std::size_t used_b = (cur_total > cur_free) ? (cur_total - cur_free) : 0;
+        const std::size_t vram_rem = (used_b + kSafetyReserveBytes < kHardTotalVramCapBytes)
+                                         ? (kHardTotalVramCapBytes - used_b - kSafetyReserveBytes)
+                                         : 0;
+        cap = std::min(cap, vram_rem);
+      } else {
+        (void)cudaGetLastError();
+      }
+      return cap;
+    };
+    auto has_lam_vvvv_headroom = [&](std::size_t min_need_bytes,
+                                     std::size_t extra_live_bytes) -> bool {
+      constexpr std::size_t kHardTotalVramCapBytes = 40000ULL * (1ULL << 20);
+      constexpr std::size_t kSafetyReserveBytes = 2560ULL << 20;
+      if (st.device_memory_budget_bytes > 0 &&
+          lam_current_owned_bytes(extra_live_bytes) + min_need_bytes >
+              st.device_memory_budget_bytes) {
+        return false;
+      }
+      std::size_t cur_free = 0, cur_total = 0;
+      if (cudaMemGetInfo(&cur_free, &cur_total) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return false;
+      }
+      const std::size_t used_b = (cur_total > cur_free) ? (cur_total - cur_free) : 0;
+      return min_need_bytes <= (cur_free * 3) / 4 &&
+             used_b + min_need_bytes + kSafetyReserveBytes <= kHardTotalVramCapBytes;
+    };
 
     upload_into(st.d_br1a, bar_r1a, st.ctx.stream);
     upload_into(st.d_br1b, bar_r1b, st.ctx.stream);
@@ -5290,12 +5350,28 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
       }
 
       // Resident antisymmetric vvvv_f32 fast path for packed_lambda UHF Lambda.
-      if (packed_lambda && st.ensure_uhf_vvvv_ss_f32(is_alpha, bvv)) {
+      const std::size_t ss_live_bytes =
+          (d_br2_p.size() + d_bhp.size() + d_scratch.size()) * sizeof(float) +
+          d_btau_p.size() * sizeof(double);
+      const bool ss_need_ueff =
+          !(is_alpha ? st.lam_f32_u_eff_aa_ready : st.lam_f32_u_eff_bb_ready) ||
+          d_ul_eff.size() < p_tot * ov_s;
+      const std::size_t ss_ueff_grow =
+          (d_ul_eff.size() < p_tot * ov_s) ? (p_tot * ov_s - d_ul_eff.size()) : 0;
+      const std::size_t ss_phase_scratch =
+          std::max(ss_need_ueff ? (vv_s + p_tot * ov_s) : std::size_t{0}, vv_s + 6 * ov_s + oo_s);
+      const std::size_t ss_min_vvvv_scratch = (ss_ueff_grow + ss_phase_scratch) * sizeof(float);
+      const bool ss_vvvv_ok = packed_lambda &&
+                              has_lam_vvvv_headroom(ss_min_vvvv_scratch, ss_live_bytes) &&
+                              st.ensure_uhf_vvvv_ss_f32(is_alpha, bvv) &&
+                              has_lam_vvvv_headroom(ss_min_vvvv_scratch, ss_live_bytes);
+      if (ss_vvvv_ok) {
         const float* const w_asym =
             is_alpha ? st.d_f32_vvvv_aa_asym.data() : st.d_f32_vvvv_bb_asym.data();
+        bool& u_eff_ss_ready = is_alpha ? st.lam_f32_u_eff_aa_ready : st.lam_f32_u_eff_bb_ready;
         // Build cached U_{L,eff}[p, o, v] = sum_q (B_ov[q]*tau_for_t1[p]) * M_eff[q]^T once per
         // state.
-        if (!st.lam_f32_u_eff_ready || d_ul_eff.size() < p_tot * ov_s) {
+        if (!u_eff_ss_ready || d_ul_eff.size() < p_tot * ov_s) {
           d_ul_eff.ensure_capacity(p_tot * ov_s);
           check_cuda(
               cudaMemsetAsync(d_ul_eff.data(), 0, p_tot * ov_s * sizeof(float), st.ctx.stream),
@@ -5318,18 +5394,22 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
           }
           check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf ul_eff");
           ueff_guard.dismiss();
+          u_eff_ss_ready = true;
         }
         // Pure O(P V^4) contraction via 1 large SGEMM on resident antisymmetric vvvv_f32.
         st.contract_uhf_vvvv_ss_f32_to_f64(w_asym, bar_y, d_btau_p.data(), p_tot, v_s,
                                            /*accum=*/false, /*transpose_w=*/false);
-        // Zero-Q-loop bar_t1 + q-batched O(Q P O V^2) cross & bar_h terms.
+        // Zero-Q-loop bar_t1 + q-batched O(Q P O V^2) cross & bar_h terms (budget-clamped).
+        const std::size_t per_p_cross_bytes = (vv_s + 4 * ov_s + oo_s) * sizeof(float);
+        const std::size_t ss_pblk_cap = compute_lam_scratch_cap(128ULL << 20, ss_live_bytes);
         const std::size_t pblk_c = std::min<std::size_t>(
-            p_tot, std::max<std::size_t>(
-                       1, (128ULL << 20) /
-                              std::max<std::size_t>(1, (vv_s + 4 * ov_s + oo_s) * sizeof(float))));
+            p_tot,
+            std::max<std::size_t>(1, ss_pblk_cap / std::max<std::size_t>(1, per_p_cross_bytes)));
+        const std::size_t ss_q_cap =
+            compute_lam_scratch_cap(96ULL << 20, ss_live_bytes + pblk_c * per_p_cross_bytes);
         const std::size_t q_cross = std::min<std::size_t>(
             n_aux, std::max<std::size_t>(
-                       1, (48ULL << 20) / std::max<std::size_t>(1, pblk_c * ov_s * sizeof(float))));
+                       1, ss_q_cap / std::max<std::size_t>(1, 2 * pblk_c * ov_s * sizeof(float))));
         CcDeviceBuffer<float> d_btau_c(pblk_c * vv_s);
         CcDeviceBuffer<float> d_tul(pblk_c * ov_s);
         CcDeviceBuffer<float> d_tur(pblk_c * ov_s);
@@ -5412,11 +5492,12 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
         ss_vvvv_guard.dismiss();
         work_acc += n_aux * (ov_s + p_tot * (2 * v_s * vv_s + oo_s * v_s + 3 * o_s * vv_s));
       } else {
-        // p-blocked Q-slicing (replaces p=1 single-pair loop with large SGEMMs).
+        // p-blocked Q-slicing (replaces p=1 single-pair loop with large SGEMMs, budget-clamped).
         const std::size_t per_p_f32 = 2 * vv_s + 3 * ov_s;
+        const std::size_t ss_pwork_cap = compute_lam_scratch_cap(256ULL << 20, ss_live_bytes);
         const std::size_t pblk_ss = std::min<std::size_t>(
             p_tot, std::max<std::size_t>(
-                       1, (256ULL << 20) / std::max<std::size_t>(1, per_p_f32 * sizeof(float))));
+                       1, ss_pwork_cap / std::max<std::size_t>(1, per_p_f32 * sizeof(float))));
         CcDeviceBuffer<float> d_pwork(pblk_ss * per_p_f32);
         StreamSyncOnUnwind ss_pblk_guard(st.ctx.stream);
         float* const t_y_p = d_pwork.data();
@@ -5543,9 +5624,28 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
       }
 
       const std::size_t oaob = oa * ob, oavb = oa * vb, vaob = va * ob;
-      if (st.ensure_uhf_vvvv_ab_f32(st.d_lam_f32_ba_vv.data(), st.d_lam_f32_bb_vv.data())) {
+      const std::size_t ab_live_bytes =
+          (d_byp.size() + d_bhp.size()) * sizeof(float) + d_btau_ab.size() * sizeof(double);
+      const std::size_t ab_max_ov = std::max(oavb, vaob);
+      const bool ab_need_ueff = !st.lam_f32_u_eff_ab_ready ||
+                                st.d_lam_f32_ul_eff_ab.size() < pab * oavb ||
+                                st.d_lam_f32_ur_eff_ab.size() < pab * vaob;
+      const std::size_t ab_ueff_need =
+          (st.d_lam_f32_ul_eff_ab.size() < pab * oavb ? (pab * oavb - st.d_lam_f32_ul_eff_ab.size())
+                                                      : 0) +
+          (st.d_lam_f32_ur_eff_ab.size() < pab * vaob ? (pab * vaob - st.d_lam_f32_ur_eff_ab.size())
+                                                      : 0);
+      const std::size_t ab_phase_scratch =
+          std::max(ab_need_ueff ? (vaa + vbb + pab * (oavb + vaob)) : std::size_t{0},
+                   vab + 2 * oavb + 2 * vaob + oaob + std::max(s1a, s1b) + 2 * ab_max_ov);
+      const std::size_t ab_min_vvvv_scratch = (ab_ueff_need + ab_phase_scratch) * sizeof(float);
+      const bool ab_vvvv_ok =
+          has_lam_vvvv_headroom(ab_min_vvvv_scratch, ab_live_bytes) &&
+          st.ensure_uhf_vvvv_ab_f32(st.d_lam_f32_ba_vv.data(), st.d_lam_f32_bb_vv.data()) &&
+          has_lam_vvvv_headroom(ab_min_vvvv_scratch, ab_live_bytes);
+      if (ab_vvvv_ok) {
         // Build cached U_{La,eff}[p, oa, vb] & U_{Rb,eff}[p, va, ob] once per (t1, t2) state.
-        if (!st.lam_f32_u_eff_ready || st.d_lam_f32_ul_eff_ab.size() < pab * oavb ||
+        if (!st.lam_f32_u_eff_ab_ready || st.d_lam_f32_ul_eff_ab.size() < pab * oavb ||
             st.d_lam_f32_ur_eff_ab.size() < pab * vaob) {
           st.d_lam_f32_ul_eff_ab.ensure_capacity(pab * oavb);
           st.d_lam_f32_ur_eff_ab.ensure_capacity(pab * vaob);
@@ -5590,19 +5690,23 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
           }
           check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ab_ueff");
           ab_ueff_guard.dismiss();
+          st.lam_f32_u_eff_ab_ready = true;
         }
         st.contract_uhf_vvvv_ab_f32_to_f64(bar_y, d_btau_ab.data(), pab, /*accum=*/false,
                                            /*transpose_w=*/false);
+        const std::size_t per_p_ab_cross_bytes =
+            (vab + 2 * oavb + 2 * vaob + oaob + std::max(s1a, s1b)) * sizeof(float);
+        const std::size_t ab_pblk_cap = compute_lam_scratch_cap(128ULL << 20, ab_live_bytes);
         const std::size_t pblk_c = std::min<std::size_t>(
-            pab, std::max<std::size_t>(
-                     1, (128ULL << 20) / std::max<std::size_t>(
-                                             1, (vab + 2 * oavb + 2 * vaob + oaob + s1a + s1b) *
-                                                    sizeof(float))));
-        const std::size_t max_ov_ab = std::max(oavb, vaob);
+            pab,
+            std::max<std::size_t>(1, ab_pblk_cap / std::max<std::size_t>(1, per_p_ab_cross_bytes)));
+        const std::size_t max_ov_ab = ab_max_ov;
+        const std::size_t ab_q_cap =
+            compute_lam_scratch_cap(96ULL << 20, ab_live_bytes + pblk_c * per_p_ab_cross_bytes);
         const std::size_t q_cross = std::min<std::size_t>(
             n_aux,
             std::max<std::size_t>(
-                1, (48ULL << 20) / std::max<std::size_t>(1, pblk_c * max_ov_ab * sizeof(float))));
+                1, ab_q_cap / std::max<std::size_t>(1, 2 * pblk_c * max_ov_ab * sizeof(float))));
         CcDeviceBuffer<float> d_btau_c(pblk_c * vab);
         CcDeviceBuffer<float> d_tul(pblk_c * oavb);
         CcDeviceBuffer<float> d_tur(pblk_c * vaob);
@@ -5697,11 +5801,13 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
         work_acc +=
             ab_aot::df_uccsd_ladder_ab_tile_amp_vjp_contraction_work(pab, oa, ob, va, vb, n_aux);
       } else {
-        // p-blocked Q-slicing for ab (replaces p=1 single-pair loop with large SGEMMs).
+        // p-blocked Q-slicing for ab (replaces p=1 single-pair loop with large SGEMMs,
+        // budget-clamped).
         const std::size_t per_p_f32 = 2 * vab + oavb + 2 * vaob + std::max(s1a, s1b);
+        const std::size_t ab_pwork_cap = compute_lam_scratch_cap(256ULL << 20, ab_live_bytes);
         const std::size_t pblk_ab = std::min<std::size_t>(
             pab, std::max<std::size_t>(
-                     1, (256ULL << 20) / std::max<std::size_t>(1, per_p_f32 * sizeof(float))));
+                     1, ab_pwork_cap / std::max<std::size_t>(1, per_p_f32 * sizeof(float))));
         CcDeviceBuffer<float> d_pwork(pblk_ab * per_p_f32);
         StreamSyncOnUnwind ab_pblk_guard(st.ctx.stream);
         float* const t_y_p = d_pwork.data();
@@ -5796,7 +5902,6 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
       check_cuda(cudaStreamSynchronize(st.ctx.stream), "eval_residual_vjp_fp32 ab sync");
       ab_f32_guard.dismiss();
     }
-    st.lam_f32_u_eff_ready = true;
 
     bar_t1a.assign(s1a, 0.0);
     bar_t1b.assign(s1b, 0.0);
@@ -7250,6 +7355,29 @@ void UhfCcsdCudaEngine::eval_triples(
   }
   st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_triples");
   entry_sync_guard.dismiss();
+
+  // Enforce DeviceNonfinite parity between batched and unbatched UHF (T) paths before
+  // mutating caller outputs or accumulators.
+  auto all_finite_span = [](std::span<const double> vals) {
+    return std::all_of(vals.begin(), vals.end(), [](double x) { return std::isfinite(x); });
+  };
+  if (do_energy && (!all_finite_span(sec_e_h) || !all_finite_span(e_occ_a_out) ||
+                    !all_finite_span(e_occ_b_out))) {
+    throw DeviceNonfinite("UhfCcsdCudaEngine::eval_triples: non-finite device value detected");
+  }
+  if (do_rev &&
+      (!all_finite_span(h_bt1a) || !all_finite_span(h_bt1b) || !all_finite_span(h_bt2aa) ||
+       !all_finite_span(h_bt2ab) || !all_finite_span(h_bt2bb) || !all_finite_span(h_bt2ba) ||
+       !all_finite_span(h_beoa) || !all_finite_span(h_beob) || !all_finite_span(h_beva) ||
+       !all_finite_span(h_bevb) || !all_finite_span(h_bfov_a) || !all_finite_span(h_bfov_b) ||
+       !all_finite_span(h_bgoovv_aa) || !all_finite_span(h_bgoovv_ab) ||
+       !all_finite_span(h_bgoovv_bb) || !all_finite_span(h_bgoovv_ba) ||
+       !all_finite_span(h_bgooov_aa) || !all_finite_span(h_bgooov_ab) ||
+       !all_finite_span(h_bgooov_ba) || !all_finite_span(h_bgooov_bb) ||
+       !all_finite_span(h_bba_ov) || !all_finite_span(h_bba_vv) || !all_finite_span(h_bbb_ov) ||
+       !all_finite_span(h_bbb_vv))) {
+    throw DeviceNonfinite("UhfCcsdCudaEngine::eval_triples: non-finite device value detected");
+  }
 
   for (std::size_t s = 0; s < 4; ++s) {
     sector_energies_out[s] = sec_e_h[s];

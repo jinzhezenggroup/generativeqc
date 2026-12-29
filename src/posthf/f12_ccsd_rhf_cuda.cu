@@ -4632,6 +4632,12 @@ void RhfCcsdCudaEngine::eval_triples_primal(
   sync_guard.dismiss();
   dev_sync_guard.dismiss();
   entry_sync_guard.dismiss();
+  // Enforce DeviceNonfinite parity between batched and unbatched (T) primal paths.
+  if (!std::isfinite(e_tot_h[0]) || !std::all_of(e_t_occ_out.begin(), e_t_occ_out.end(),
+                                                 [](double x) { return std::isfinite(x); })) {
+    throw DeviceNonfinite(
+        "RhfCcsdCudaEngine::eval_triples_primal: non-finite device value detected");
+  }
   e_total_out = e_tot_h[0];
 }
 
@@ -5104,6 +5110,17 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
   sync_guard.dismiss();
   dev_sync_guard.dismiss();
   entry_sync_guard.dismiss();
+
+  // Enforce DeviceNonfinite parity between batched and unbatched (T) VJP paths before
+  // mutating caller accumulators.
+  auto all_finite_vec = [](const std::vector<double>& vec) {
+    return std::all_of(vec.begin(), vec.end(), [](double x) { return std::isfinite(x); });
+  };
+  if (!all_finite_vec(h_gt1) || !all_finite_vec(h_gt2) || !all_finite_vec(h_bovov) ||
+      !all_finite_vec(h_bvo) || !all_finite_vec(h_bbov) || !all_finite_vec(h_bbvv) ||
+      !all_finite_vec(h_beo) || !all_finite_vec(h_bev)) {
+    throw DeviceNonfinite("RhfCcsdCudaEngine::eval_triples_vjp: non-finite device value detected");
+  }
 
   for (std::size_t k = 0; k < ov; ++k) grad_t1_t[k] += h_gt1[k];
   for (std::size_t k = 0; k < oo * vv; ++k) grad_t2_t[k] += h_gt2[k];
