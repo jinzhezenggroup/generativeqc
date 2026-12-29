@@ -102,4 +102,4 @@ try:
 
     __version__ = _package_version("generativeqc")
 except PackageNotFoundError:
-    __version__ = "0.2.0"
+    __version__ = "0.1.2"
