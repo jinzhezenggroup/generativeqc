@@ -95,6 +95,73 @@ static_assert(std::is_same_v<decltype(&cublasGetPointerMode_v2), GetPointerMode>
         assert provider.load_name == "libcublas.so.12"
 
 
+def test_provider_free_host_api_covers_all_used_cublas_and_cusolver_enums(
+    tmp_path: typing.Any,
+) -> None:
+    """Every CUBLAS_/CUSOLVER_ enum used in src/ must exist in the wheel ABI header."""
+    import re
+
+    api_dir = ROOT / "src/runtime/nvidia_host_api"
+    declared_text = (
+        (api_dir / "generativeqc_nvidia_host_api.h").read_text(encoding="utf-8")
+        + "\n"
+        + (api_dir / "generativeqc_nvidia_host_functions.h").read_text(encoding="utf-8")
+    )
+    declared = set(re.findall(r"\b(?:CUBLAS|CUSOLVER)_[A-Z0-9_]+\b", declared_text))
+    comment_re = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+    missing: dict[str, list[str]] = {}
+    for path in (ROOT / "src").rglob("*"):
+        if path.suffix not in {".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hpp"}:
+            continue
+        if "nvidia_host_api" in path.parts:
+            continue
+        stripped = comment_re.sub(
+            " ", path.read_text(encoding="utf-8", errors="replace")
+        )
+        used = set(re.findall(r"\b(?:CUBLAS|CUSOLVER)_[A-Z0-9_]+\b", stripped))
+        diff = sorted(used - declared)
+        if diff:
+            missing[path.relative_to(ROOT).as_posix()] = diff
+    assert not missing, f"Missing cuBLAS/cuSOLVER enums in wheel ABI header: {missing}"
+
+    compiler = shutil.which("c++")
+    if compiler is not None:
+        (tmp_path / "cuda_runtime_api.h").write_text(
+            "#pragma once\nusing cudaStream_t=void*; enum cudaDataType { CUDA_R_8I=3, CUDA_R_32I=10, CUDA_R_32F=0, CUDA_R_64F=1 };\n"
+        )
+        (tmp_path / "library_types.h").write_text(
+            "#pragma once\nenum libraryPropertyType { MAJOR_VERSION=0 };\n"
+        )
+        probe = tmp_path / "enums.cpp"
+        probe.write_text(
+            '#include "generativeqc_nvidia_host_api.h"\n'
+            "static_assert(CUBLAS_COMPUTE_32F == 68);\n"
+            "static_assert(CUBLAS_COMPUTE_32F_PEDANTIC == 69);\n"
+            "static_assert(CUBLAS_COMPUTE_64F == 70);\n"
+            "static_assert(CUBLAS_COMPUTE_64F_PEDANTIC == 71);\n"
+            "static_assert(CUBLAS_COMPUTE_32I == 72);\n"
+            "static_assert(CUBLAS_COMPUTE_32I_PEDANTIC == 73);\n"
+            "static_assert(CUBLAS_GEMM_DEFAULT == -1);\n"
+            "static_assert(CUBLAS_GEMM_DEFAULT_TENSOR_OP == 99);\n"
+        )
+        subprocess.run(
+            [
+                compiler,
+                "-std=c++17",
+                "-fsyntax-only",
+                "-I",
+                str(tmp_path),
+                "-I",
+                str(api_dir),
+                str(probe),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+
 def test_sgemm_trampolines_link_without_providers_and_forward_abi(
     tmp_path: typing.Any,
 ) -> None:
