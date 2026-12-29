@@ -18,6 +18,9 @@
 #include <cuda_runtime_api.h>
 
 #include "posthf/f12_ccsd_cuda_kernels.hpp"
+
+void test_f12_finite_retry();
+void test_f12_rhf_auxiliary_cuts();
 #endif
 
 namespace {
@@ -406,6 +409,10 @@ int main() {
     if (dev_status == cudaSuccess && device_count > 0) {
       cudaDeviceProp prop{};
       require(cudaGetDeviceProperties(&prop, 0) == cudaSuccess, "cudaGetDeviceProperties");
+      test_f12_finite_retry();
+      std::cout << "[PASS] F12 rejected precision trial and finite retry\n";
+      test_f12_rhf_auxiliary_cuts();
+      std::cout << "[PASS] RHF auxiliary cuts FP32/FP64 ordered products and finite retry\n";
       cublasHandle_t handle = nullptr;
       cudaStream_t stream = nullptr;
       require(cublasCreate(&handle) == CUBLAS_STATUS_SUCCESS, "cublasCreate");

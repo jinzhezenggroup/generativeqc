@@ -29,6 +29,7 @@ from generativeqc_compiler.cc.df_lambda import (
     emit_df_rccsd_core_aot_cpu_split,
     emit_df_rccsd_core_aot_cuda,
     emit_df_rccsd_core_aot_cuda_split,
+    emit_df_rccsd_virtual_tiled_aot_cuda,
 )
 from generativeqc_compiler.cc.f12_residual import (
     emit_ccsd_f12_pair_aot_cpu,
@@ -268,6 +269,7 @@ CUDA_HEADERS: tuple[HeaderSpec, ...] = (
     ("generated_f12_ccsd_v_tile_cuda.cuh", emit_ccsd_f12_v_tile_aot_cuda),
     ("generated_f12_ccsd_pair_cuda.cuh", emit_ccsd_f12_pair_aot_cuda),
     ("generated_f12_df_rccsd_core_cuda.cuh", emit_df_rccsd_core_aot_cuda),
+    ("generated_f12_df_rccsd_tiled_cuda.cuh", emit_df_rccsd_virtual_tiled_aot_cuda),
     ("generated_f12_df_uccsd_core_cuda.cuh", emit_df_uccsd_core_aot_cuda),
     ("generated_f12_ucc_f12_ss_cuda.cuh", emit_uccsd_f12_ss_aot_cuda),
     ("generated_f12_ucc_f12_ab_cuda.cuh", emit_uccsd_f12_ab_aot_cuda),

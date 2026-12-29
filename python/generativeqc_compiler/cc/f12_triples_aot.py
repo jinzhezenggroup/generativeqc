@@ -497,6 +497,10 @@ def _uhf_ss_triples_bundle(
 ) -> tuple[tuple[RuntimeAotFunction, ...], RuntimeShapeSpec]:
     primal = build_uhf_triple_same_spin_program(2, 3)
     vjp = transpose_program(primal, ("e_triple",)).program
+    vjp_with_energy = Program(
+        {"e_triple": primal.outputs["e_triple"], **vjp.outputs},
+        provenance=vjp.provenance,
+    )
     spec = RuntimeShapeSpec.from_spaces(
         ("n_occ", "n_vir"),
         simple_spaces={"uhf_ss_occ": "n_occ", "uhf_ss_vir": "n_vir"},
@@ -506,7 +510,8 @@ def _uhf_ss_triples_bundle(
             "uhf_triple_ss_primal", prepare_runtime_program(primal, backend=backend)
         ),
         RuntimeAotFunction(
-            "uhf_triple_ss_vjp", prepare_runtime_program(vjp, backend=backend)
+            "uhf_triple_ss_vjp",
+            prepare_runtime_program(vjp_with_energy, backend=backend),
         ),
     ), spec
 
@@ -532,6 +537,10 @@ def _uhf_aab_triples_bundle(
 ) -> tuple[tuple[RuntimeAotFunction, ...], RuntimeShapeSpec]:
     primal = build_uhf_triple_aab_program(2, 3, 4, 5)
     vjp = transpose_program(primal, ("e_triple",)).program
+    vjp_with_energy = Program(
+        {"e_triple": primal.outputs["e_triple"], **vjp.outputs},
+        provenance=vjp.provenance,
+    )
     spec = RuntimeShapeSpec.from_spaces(
         ("oa", "ob", "va", "vb"),
         simple_spaces={
@@ -546,7 +555,8 @@ def _uhf_aab_triples_bundle(
             "uhf_triple_aab_primal", prepare_runtime_program(primal, backend=backend)
         ),
         RuntimeAotFunction(
-            "uhf_triple_aab_vjp", prepare_runtime_program(vjp, backend=backend)
+            "uhf_triple_aab_vjp",
+            prepare_runtime_program(vjp_with_energy, backend=backend),
         ),
     ), spec
 

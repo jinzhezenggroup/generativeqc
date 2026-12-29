@@ -1,11 +1,23 @@
+#include <algorithm>
 #include <array>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
 
+// Keep all UHF (T), MP2-F12, and UCCSD FP64 contractions on native cublasDgemm so
+// ill-conditioned open-shell radical CCSD/Lambda iterations remain bit-exact vs baseline;
+// UHF still retains the full S=16 dd_gemm_cuda speedup.
 #include "f12/generated_f12_df_uccsd_core_cuda.cuh"
+#include "f12/generated_f12_mp2_opp_spin_cuda.cuh"
+#include "f12/generated_f12_mp2_same_spin_cuda.cuh"
 #include "f12/generated_f12_ucc_df_ladder_cuda.cuh"
+#include "f12/generated_f12_ucc_f12_ab_cuda.cuh"
+#include "f12/generated_f12_ucc_f12_ss_cuda.cuh"
 #include "f12/generated_f12_uhf_triples_aab_cuda.cuh"
 #include "f12/generated_f12_uhf_triples_ss_cuda.cuh"
 #include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/f12_ccsd_cuda_kernels.hpp"
+#include "runtime/f12_profile.hpp"
 
 namespace generativeqc::f12::detail {
 using namespace cc_cuda;
@@ -60,6 +72,378 @@ __global__ void k_bar_govvv_to_bar_c_slab(const double* bar_g_m, double* bar_c_m
   }
 }
 
+__device__ inline void decode_strict_upper_pair(std::size_t p, std::size_t o, std::size_t& i_out,
+                                                std::size_t& j_out) {
+  // 0 <= i < j < o is isomorphic to 0 <= i <= j' < o - 1 with j = j' + 1.
+  const std::size_t om1 = o - 1;
+  const std::size_t n_pair = om1 * (om1 + 1) / 2;
+  const std::size_t k = n_pair - 1 - p;
+  std::size_t r = static_cast<std::size_t>((sqrt(8.0 * static_cast<double>(k) + 1.0) - 1.0) * 0.5);
+  while ((r + 1) * (r + 2) / 2 <= k) ++r;
+  while (r * (r + 1) / 2 > k) --r;
+  const std::size_t i = om1 - 1 - r;
+  const std::size_t row_start = i * om1 - i * (i - 1) / 2;
+  i_out = i;
+  j_out = i + 1 + (p - row_start);
+}
+
+__device__ inline std::size_t encode_strict_upper_pair(std::size_t i, std::size_t j,
+                                                       std::size_t o) {
+  const std::size_t om1 = o - 1;
+  return i * om1 - i * (i - 1) / 2 + (j - i - 1);
+}
+
+__global__ void k_uhf_cast_f64_to_f32(const double* src, float* dst, std::size_t n) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (i < n) dst[i] = static_cast<float>(src[i]);
+}
+
+__global__ void k_uhf_accum_f32_to_f64(double* dst, const float* src, std::size_t n) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (i < n) dst[i] += static_cast<double>(src[i]);
+}
+
+__global__ void k_uhf_sub_f64(const double* a, const double* b, double* dst, std::size_t n) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (i < n) dst[i] = a[i] - b[i];
+}
+
+__global__ void k_uhf_sub_f64_to_f32(const double* a, const double* b, float* dst, std::size_t n) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (i < n) dst[i] = static_cast<float>(a[i] - b[i]);
+}
+
+__global__ void k_uhf_reduce_sum_p(const double* src, double* dst, std::size_t p_count,
+                                   std::size_t inner_len) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= inner_len) return;
+  double acc = 0.0;
+  for (std::size_t p = 0; p < p_count; ++p) acc += src[p * inner_len + idx];
+  dst[idx] += acc;
+}
+
+__global__ void k_uhf_reduce_sum_p_f32_to_f64(const float* src, double* dst, std::size_t p_count,
+                                              std::size_t inner_len) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= inner_len) return;
+  double acc = 0.0;
+  for (std::size_t p = 0; p < p_count; ++p) acc += static_cast<double>(src[p * inner_len + idx]);
+  dst[idx] += acc;
+}
+
+inline void launch_uhf_reduce_sum_p_f32_to_f64(const float* src, double* dst, std::size_t p_count,
+                                               std::size_t inner_len, cudaStream_t stream) {
+  if (p_count == 0 || inner_len == 0) return;
+  constexpr unsigned int kT = 256;
+  k_uhf_reduce_sum_p_f32_to_f64<<<static_cast<unsigned int>((inner_len + kT - 1) / kT), kT, 0,
+                                  stream>>>(src, dst, p_count, inner_len);
+}
+
+inline void launch_uhf_sub_f64(const double* a, const double* b, double* dst, std::size_t n,
+                               cudaStream_t stream) {
+  if (n == 0) return;
+  constexpr unsigned int kT = 256;
+  k_uhf_sub_f64<<<static_cast<unsigned int>((n + kT - 1) / kT), kT, 0, stream>>>(a, b, dst, n);
+}
+
+inline void launch_uhf_sub_f64_to_f32(const double* a, const double* b, float* dst, std::size_t n,
+                                      cudaStream_t stream) {
+  if (n == 0) return;
+  constexpr unsigned int kT = 256;
+  k_uhf_sub_f64_to_f32<<<static_cast<unsigned int>((n + kT - 1) / kT), kT, 0, stream>>>(a, b, dst,
+                                                                                        n);
+}
+
+inline void launch_uhf_reduce_sum_p(const double* src, double* dst, std::size_t p_count,
+                                    std::size_t inner_len, cudaStream_t stream) {
+  if (p_count == 0 || inner_len == 0) return;
+  constexpr unsigned int kT = 256;
+  k_uhf_reduce_sum_p<<<static_cast<unsigned int>((inner_len + kT - 1) / kT), kT, 0, stream>>>(
+      src, dst, p_count, inner_len);
+}
+
+inline void uhf_rm_gemm_f64(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
+                            std::size_t n, std::size_t k, double alpha, const double* a,
+                            const double* b, double beta, double* c, const char* context) {
+  if (m == 0 || n == 0 || k == 0) return;
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const int lda = static_cast<int>(trans_a ? m : k);
+  const int ldb = static_cast<int>(trans_b ? k : n);
+  const int ldc = static_cast<int>(n);
+  check_cublas(tensor::borrowed_dgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
+                                      static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
+               context);
+}
+
+inline void uhf_rm_gemm_f32(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
+                            std::size_t n, std::size_t k, float alpha, const float* a,
+                            const float* b, float beta, float* c, const char* context) {
+  if (m == 0 || n == 0 || k == 0) return;
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const int lda = static_cast<int>(trans_a ? m : k);
+  const int ldb = static_cast<int>(trans_b ? k : n);
+  const int ldc = static_cast<int>(n);
+  check_cublas(tensor::borrowed_sgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
+                                      static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
+               context);
+}
+
+inline void uhf_rm_gemm_batched_f64(cublasHandle_t handle, bool trans_a, bool trans_b,
+                                    std::size_t m, std::size_t n, std::size_t k, double alpha,
+                                    const double* a, long long stride_a, const double* b,
+                                    long long stride_b, double beta, double* c, long long stride_c,
+                                    std::size_t batch, const char* context, int row_pitch_a = 0,
+                                    int row_pitch_b = 0) {
+  if (m == 0 || n == 0 || k == 0 || batch == 0) return;
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const int lda = row_pitch_a ? row_pitch_a : static_cast<int>(trans_a ? m : k);
+  const int ldb = row_pitch_b ? row_pitch_b : static_cast<int>(trans_b ? k : n);
+  const int ldc = static_cast<int>(n);
+  check_cublas(
+      tensor::borrowed_dgemm_strided_batched(
+          handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha,
+          b, ldb, stride_b, a, lda, stride_a, beta, c, ldc, stride_c, static_cast<int>(batch)),
+      context);
+}
+
+// [Q, row, col] -> [row, Q, col]. Inputs are resident DF slices. Outputs
+// occupy disjoint arena regions, with no extra allocation for the transpose.
+__global__ void k_uhf_pack_aux_rows(const double* src, double* dst, std::size_t rows,
+                                    std::size_t cols, std::size_t q) {
+  const std::size_t row = blockIdx.x % rows;
+  const std::size_t aux = blockIdx.x / rows;
+  for (std::size_t col = threadIdx.x; col < cols; col += blockDim.x) {
+    dst[(row * q + aux) * cols + col] = src[(aux * rows + row) * cols + col];
+  }
+}
+
+inline void uhf_rm_gemm_batched_f32(cublasHandle_t handle, bool trans_a, bool trans_b,
+                                    std::size_t m, std::size_t n, std::size_t k, float alpha,
+                                    const float* a, long long stride_a, const float* b,
+                                    long long stride_b, float beta, float* c, long long stride_c,
+                                    std::size_t batch, const char* context) {
+  if (m == 0 || n == 0 || k == 0 || batch == 0) return;
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const int lda = static_cast<int>(trans_a ? m : k);
+  const int ldb = static_cast<int>(trans_b ? k : n);
+  const int ldc = static_cast<int>(n);
+  check_cublas(
+      tensor::borrowed_sgemm_strided_batched(
+          handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha,
+          b, ldb, stride_b, a, lda, stride_a, beta, c, ldc, stride_c, static_cast<int>(batch)),
+      context);
+}
+
+// Accumulate the upper triangle of lhs^T * rhs in wide column panels. The
+// matrices use row-major stride v on both sides, including the offset panels.
+constexpr std::size_t kUhfSkewLadderPanel = 32;
+
+std::size_t uhf_accumulate_skew_ladder(cublasHandle_t handle, std::size_t v, std::size_t k,
+                                       const double* lhs, const double* rhs, double* out) {
+  const int ld = static_cast<int>(v);
+  std::size_t work = 0;
+  for (std::size_t first = 0; first < v; first += kUhfSkewLadderPanel) {
+    const std::size_t width = std::min(kUhfSkewLadderPanel, v - first);
+    const std::size_t end = first + width;
+    cc_col_gemm(handle, false, true, static_cast<int>(width), static_cast<int>(end),
+                static_cast<int>(k), 1.0, rhs + first, ld, lhs, ld, 1.0, out + first, ld,
+                "uhf_ss_vjp upper btau_y");
+    work += end * width * k;
+  }
+  return work;
+}
+
+template <typename DstScalar>
+__global__ void k_uhf_pack_tau_ss_strict(const double* t1, const double* t2, DstScalar* tau_p,
+                                         std::size_t n_pair, std::size_t o, std::size_t v) {
+  const std::size_t vv = v * v;
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= n_pair * vv) return;
+  const std::size_t p = idx / vv;
+  const std::size_t ef = idx % vv;
+  const std::size_t e = ef / v;
+  const std::size_t f = ef % v;
+  std::size_t i = 0, j = 0;
+  decode_strict_upper_pair(p, o, i, j);
+  const double t2_val = 0.25 * (t2[(i * o + j) * vv + ef] - t2[(i * o + j) * vv + f * v + e] -
+                                t2[(j * o + i) * vv + ef] + t2[(j * o + i) * vv + f * v + e]);
+  const double t1_val = t1[i * v + e] * t1[j * v + f] - t1[i * v + f] * t1[j * v + e];
+  tau_p[idx] = static_cast<DstScalar>(t2_val + t1_val);
+}
+
+template <typename DstScalar>
+__global__ void k_uhf_pack_tau_ab(const double* t1a, const double* t1b, const double* t2ab,
+                                  DstScalar* tau_ab, std::size_t oa, std::size_t ob, std::size_t va,
+                                  std::size_t vb) {
+  const std::size_t vab = va * vb;
+  const std::size_t total = oa * ob * vab;
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= total) return;
+  const std::size_t ij = idx / vab;
+  const std::size_t ef = idx % vab;
+  const std::size_t i = ij / ob;
+  const std::size_t j = ij % ob;
+  const std::size_t e = ef / vb;
+  const std::size_t f = ef % vb;
+  tau_ab[idx] = static_cast<DstScalar>(t2ab[idx] + t1a[i * va + e] * t1b[j * vb + f]);
+}
+
+__global__ void k_uhf_unpack_r2_ss_strict_slice(const double* r2_slice, double* r2_full,
+                                                std::size_t p0, std::size_t pb, std::size_t o,
+                                                std::size_t vv) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= pb * vv) return;
+  const std::size_t p_loc = idx / vv;
+  const std::size_t ab = idx % vv;
+  std::size_t i = 0, j = 0;
+  decode_strict_upper_pair(p0 + p_loc, o, i, j);
+  const double val = r2_slice[idx];
+  r2_full[(i * o + j) * vv + ab] += val;
+  r2_full[(j * o + i) * vv + ab] -= val;
+}
+
+template <typename Scalar>
+__global__ void k_uhf_pack_bar_r2_ss_strict(const Scalar* bar_r2, Scalar* bar_r2_p,
+                                            std::size_t n_pair, std::size_t o, std::size_t vv) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= n_pair * vv) return;
+  const std::size_t p = idx / vv;
+  const std::size_t ab = idx % vv;
+  std::size_t i = 0, j = 0;
+  decode_strict_upper_pair(p, o, i, j);
+  bar_r2_p[idx] = bar_r2[(i * o + j) * vv + ab] - bar_r2[(j * o + i) * vv + ab];
+}
+
+template <typename Scalar>
+__global__ void k_uhf_tau_minus_transpose(const Scalar* tau_p, Scalar* difference,
+                                          std::size_t n_pair, std::size_t v) {
+  const std::size_t vv = v * v;
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= n_pair * vv) return;
+  const std::size_t ef = idx % vv;
+  const std::size_t fe = (ef % v) * v + ef / v;
+  difference[idx] = tau_p[idx] - tau_p[idx - ef + fe];
+}
+
+__global__ void k_uhf_complete_skew_tau(double* bar_tau, std::size_t n_pair, std::size_t v) {
+  const std::size_t vv = v * v;
+  const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (idx >= n_pair * vv) return;
+  const std::size_t ef = idx % vv;
+  const std::size_t e = ef / v;
+  const std::size_t f = ef % v;
+  if (e > f) bar_tau[idx] = -bar_tau[idx - ef + f * v + e];
+}
+
+__global__ void k_uhf_pullback_bar_tau_ss_t2(const double* bar_tau_p, double* bar_t2,
+                                             std::size_t n_pair, std::size_t o, std::size_t v) {
+  const std::size_t vv = v * v;
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= n_pair * vv) return;
+  const std::size_t p = idx / vv;
+  const std::size_t ef = idx % vv;
+  const std::size_t e = ef / v;
+  const std::size_t f = ef % v;
+  std::size_t i = 0, j = 0;
+  decode_strict_upper_pair(p, o, i, j);
+  const double a_val = 0.25 * (bar_tau_p[idx] - bar_tau_p[p * vv + f * v + e]);
+  bar_t2[(i * o + j) * vv + ef] += a_val;
+  bar_t2[(j * o + i) * vv + ef] -= a_val;
+}
+
+__global__ void k_uhf_pullback_bar_tau_ss_t1(const double* bar_tau_p, const double* t1,
+                                             double* bar_t1, std::size_t o, std::size_t v) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= o * v) return;
+  const std::size_t k = idx / v;
+  const std::size_t e = idx % v;
+  const std::size_t vv = v * v;
+  double acc = 0.0;
+  for (std::size_t j = 0; j < o; ++j) {
+    if (j == k) continue;
+    const std::size_t p =
+        (k < j) ? encode_strict_upper_pair(k, j, o) : encode_strict_upper_pair(j, k, o);
+    const double sgn = (k < j) ? 1.0 : -1.0;
+    const double* bp = bar_tau_p + p * vv;
+    const double* tj = t1 + j * v;
+    double inner = 0.0;
+    for (std::size_t f = 0; f < v; ++f) {
+      inner += (bp[e * v + f] - bp[f * v + e]) * tj[f];
+    }
+    acc += sgn * inner;
+  }
+  bar_t1[idx] += acc;
+}
+
+__global__ void k_uhf_pullback_bar_tau_ab_t1a(const double* bar_tau_ab, const double* t1b,
+                                              double* bar_t1a, std::size_t oa, std::size_t ob,
+                                              std::size_t va, std::size_t vb) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= oa * va) return;
+  const std::size_t i = idx / va;
+  const std::size_t e = idx % va;
+  const std::size_t vab = va * vb;
+  double acc = 0.0;
+  for (std::size_t j = 0; j < ob; ++j) {
+    const double* row = bar_tau_ab + (i * ob + j) * vab + e * vb;
+    const double* tb = t1b + j * vb;
+    for (std::size_t f = 0; f < vb; ++f) acc += row[f] * tb[f];
+  }
+  bar_t1a[idx] += acc;
+}
+
+__global__ void k_uhf_pullback_bar_tau_ab_t1b(const double* bar_tau_ab, const double* t1a,
+                                              double* bar_t1b, std::size_t oa, std::size_t ob,
+                                              std::size_t va, std::size_t vb) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx >= ob * vb) return;
+  const std::size_t j = idx / vb;
+  const std::size_t f = idx % vb;
+  const std::size_t vab = va * vb;
+  double acc = 0.0;
+  for (std::size_t i = 0; i < oa; ++i) {
+    const double* base = bar_tau_ab + (i * ob + j) * vab;
+    const double* ta = t1a + i * va;
+    for (std::size_t e = 0; e < va; ++e) acc += base[e * vb + f] * ta[e];
+  }
+  bar_t1b[idx] += acc;
+}
+
+inline void launch_uhf_cast_f64_to_f32(const double* src, float* dst, std::size_t n,
+                                       cudaStream_t stream) {
+  if (n == 0) return;
+  constexpr unsigned int kThreads = 256;
+  const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
+  k_uhf_cast_f64_to_f32<<<blocks, kThreads, 0, stream>>>(src, dst, n);
+}
+
+inline void launch_uhf_accum_f32_to_f64(double* dst, const float* src, std::size_t n,
+                                        cudaStream_t stream) {
+  if (n == 0) return;
+  constexpr unsigned int kThreads = 256;
+  const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
+  k_uhf_accum_f32_to_f64<<<blocks, kThreads, 0, stream>>>(dst, src, n);
+}
+
 void build_uhf_tau_host(std::size_t oa, std::size_t ob, std::size_t va, std::size_t vb,
                         std::span<const double> t1a, std::span<const double> t1b,
                         std::span<const double> t2aa, std::span<const double> t2ab,
@@ -96,6 +480,7 @@ void build_uhf_tau_host(std::size_t oa, std::size_t ob, std::size_t va, std::siz
 struct UhfCcsdCudaEngine::Impl {
   CudaStreamContext ctx;
   std::size_t oa{0}, ob{0}, va{0}, vb{0}, n_aux{0};
+  std::size_t device_memory_budget_bytes{0};
   CcDeviceBuffer<double> d_foo_a, d_fov_a, d_fvv_a;
   CcDeviceBuffer<double> d_foo_b, d_fov_b, d_fvv_b;
   CcDeviceBuffer<double> d_goooo_aa, d_goooo_bb, d_goooo_ab;
@@ -108,8 +493,2429 @@ struct UhfCcsdCudaEngine::Impl {
   CcDeviceBuffer<double> d_br1a, d_br1b, d_br2aa, d_br2ab, d_br2bb, d_bar_e;
   CcDeviceBuffer<double> d_arena;
 
-  Impl(int device_id, const UccsdIntegralsView& g)
-      : ctx(device_id), oa(g.oa), ob(g.ob), va(g.va), vb(g.vb), n_aux(g.n_aux) {
+  // Hoisted DF-UCCSD + strict i<j symmetric ladder buffers (FP64) & optional FP32 warm-start cache.
+  CcDeviceBuffer<double> d_h_fvv_a, d_h_fvv_b;
+  CcDeviceBuffer<double> d_h_wex_aa, d_h_wex_bb, d_h_wex_ba_b, d_h_wex_ab_a;
+  CcDeviceBuffer<double> d_h_tau_aa_p, d_h_tau_bb_p, d_h_tau_ab;
+  CcDeviceBuffer<double> d_h_y_aa_p, d_h_y_bb_p, d_h_y_ab;
+  CcDeviceBuffer<double> d_h_h_aa_p, d_h_h_bb_p, d_h_h_ab;
+  CcDeviceBuffer<float> d_f32_ba_ov, d_f32_ba_vv, d_f32_bb_ov, d_f32_bb_vv;
+  CcDeviceBuffer<float> d_f32_t1a, d_f32_t1b, d_f32_t2aa, d_f32_t2ab, d_f32_t2bb;
+  CcDeviceBuffer<float> d_f32_tau_aa_p, d_f32_tau_bb_p, d_f32_tau_ab, d_f32_arena;
+  CcDeviceBuffer<float> d_f32_dtau_aa, d_f32_dtau_bb, d_f32_dtau_ab;
+  // Exact FP64 anchor & dt1 cross-term buffers for FP32-delta refinement (released before
+  // Lambda/(T)).
+  CcDeviceBuffer<double> d_anch_t1a, d_anch_t1b, d_dt1a, d_dt1b;
+  CcDeviceBuffer<double> d_anch_tau_aa, d_anch_y_aa, d_anch_h_aa;
+  CcDeviceBuffer<double> d_anch_tau_bb, d_anch_y_bb, d_anch_h_bb;
+  CcDeviceBuffer<double> d_anch_tau_ab, d_anch_y_ab, d_anch_h_ab;
+  CcDeviceBuffer<double> d_u_l_aa, d_u_r_aa, d_u_l_bb, d_u_r_bb, d_u_l_ab, d_u_r_ab;
+  bool f32_cache_ready{false};
+  bool anchor_ready{false};
+  bool anchor_delta_prep_ready{false};
+
+  // Cached (fvv, wex, h_p, tau_p) state for zero-recomputation Lambda VJP iterations.
+  bool hoist_state_valid{false};
+  std::vector<double> cached_t1a, cached_t1b, cached_t2aa, cached_t2ab, cached_t2bb;
+
+  // Optional FP32 Lambda inner defect-correction caches (released immediately after Lambda solve).
+  CcDeviceBuffer<float> d_lam_f32_foo_a, d_lam_f32_fov_a, d_lam_f32_fvv_a;
+  CcDeviceBuffer<float> d_lam_f32_foo_b, d_lam_f32_fov_b, d_lam_f32_fvv_b;
+  CcDeviceBuffer<float> d_lam_f32_goooo_aa, d_lam_f32_goooo_bb, d_lam_f32_goooo_ab;
+  CcDeviceBuffer<float> d_lam_f32_gooov_aa, d_lam_f32_gooov_bb, d_lam_f32_gooov_ab,
+      d_lam_f32_gooov_ba;
+  CcDeviceBuffer<float> d_lam_f32_goovv_aa, d_lam_f32_goovv_bb, d_lam_f32_goovv_ab;
+  CcDeviceBuffer<float> d_lam_f32_govov_aa, d_lam_f32_govov_bb, d_lam_f32_govov_ab,
+      d_lam_f32_govov_ba;
+  CcDeviceBuffer<float> d_lam_f32_ba_ov, d_lam_f32_ba_vv, d_lam_f32_bb_ov, d_lam_f32_bb_vv;
+  CcDeviceBuffer<float> d_lam_f32_bar_e;
+  CcDeviceBuffer<float> d_lam_f32_t1a, d_lam_f32_t1b, d_lam_f32_t2aa, d_lam_f32_t2ab,
+      d_lam_f32_t2bb;
+  CcDeviceBuffer<float> d_lam_f32_h_fvv_a, d_lam_f32_h_fvv_b;
+  CcDeviceBuffer<float> d_lam_f32_h_wex_aa, d_lam_f32_h_wex_bb, d_lam_f32_h_wex_ba_b,
+      d_lam_f32_h_wex_ab_a;
+  CcDeviceBuffer<float> d_lam_f32_h_tau_aa_p, d_lam_f32_h_tau_bb_p, d_lam_f32_h_tau_ab;
+  CcDeviceBuffer<float> d_lam_f32_h_h_aa_p, d_lam_f32_h_h_bb_p, d_lam_f32_h_h_ab;
+  CcDeviceBuffer<float> d_lam_f32_br1a, d_lam_f32_br1b, d_lam_f32_br2aa, d_lam_f32_br2ab,
+      d_lam_f32_br2bb;
+  CcDeviceBuffer<float> d_lam_f32_bfvv_a, d_lam_f32_bfvv_b;
+  CcDeviceBuffer<float> d_lam_f32_bwex_aa, d_lam_f32_bwex_bb, d_lam_f32_bwex_ba_b,
+      d_lam_f32_bwex_ab_a;
+  CcDeviceBuffer<float> d_lam_f32_arena;
+  CcDeviceBuffer<double> d_lam_bt1a, d_lam_bt1b, d_lam_bt2aa, d_lam_bt2ab, d_lam_bt2bb;
+  bool lam_f32_integrals_ready{false};
+  bool lam_f32_state_ready{false};
+
+  struct HoistPlan {
+    std::size_t q_aux{0};
+    std::size_t q_ss{0};
+    std::size_t p_ss{0};
+    std::size_t q_ab{0};
+    std::size_t p_ab{0};
+    std::size_t fp64_arena{0};
+    std::size_t fp32_arena{0};
+    bool generated_primal{false};
+  };
+
+  std::size_t resident_integral_bytes() const noexcept {
+    std::size_t elems = 0;
+    for (std::size_t sz :
+         {d_foo_a.size(),    d_fov_a.size(),    d_fvv_a.size(),    d_foo_b.size(),
+          d_fov_b.size(),    d_fvv_b.size(),    d_goooo_aa.size(), d_goooo_bb.size(),
+          d_goooo_ab.size(), d_gooov_aa.size(), d_gooov_bb.size(), d_gooov_ab.size(),
+          d_gooov_ba.size(), d_goovv_aa.size(), d_goovv_bb.size(), d_goovv_ab.size(),
+          d_govov_aa.size(), d_govov_bb.size(), d_govov_ab.size(), d_govov_ba.size(),
+          d_ba_ov.size(),    d_ba_vv.size(),    d_bb_ov.size(),    d_bb_vv.size(),
+          d_bar_e.size()}) {
+      elems += sz;
+    }
+    return elems * sizeof(double);
+  }
+
+  void release_fp32_cache() noexcept {
+    if (ctx.stream != nullptr) (void)cudaStreamSynchronize(ctx.stream);
+    d_f32_ba_ov = {};
+    d_f32_ba_vv = {};
+    d_f32_bb_ov = {};
+    d_f32_bb_vv = {};
+    d_f32_t1a = {};
+    d_f32_t1b = {};
+    d_f32_t2aa = {};
+    d_f32_t2ab = {};
+    d_f32_t2bb = {};
+    d_f32_tau_aa_p = {};
+    d_f32_tau_bb_p = {};
+    d_f32_tau_ab = {};
+    d_f32_dtau_aa = {};
+    d_f32_dtau_bb = {};
+    d_f32_dtau_ab = {};
+    d_f32_arena = {};
+    d_anch_t1a = {};
+    d_anch_t1b = {};
+    d_dt1a = {};
+    d_dt1b = {};
+    d_anch_tau_aa = {};
+    d_anch_y_aa = {};
+    d_anch_h_aa = {};
+    d_anch_tau_bb = {};
+    d_anch_y_bb = {};
+    d_anch_h_bb = {};
+    d_anch_tau_ab = {};
+    d_anch_y_ab = {};
+    d_anch_h_ab = {};
+    d_u_l_aa = {};
+    d_u_r_aa = {};
+    d_u_l_bb = {};
+    d_u_r_bb = {};
+    d_u_l_ab = {};
+    d_u_r_ab = {};
+    f32_cache_ready = false;
+    anchor_ready = false;
+    anchor_delta_prep_ready = false;
+  }
+
+  void release_lambda_fp32_cache() noexcept {
+    if (ctx.stream != nullptr) (void)cudaStreamSynchronize(ctx.stream);
+    d_lam_f32_foo_a = {};
+    d_lam_f32_fov_a = {};
+    d_lam_f32_fvv_a = {};
+    d_lam_f32_foo_b = {};
+    d_lam_f32_fov_b = {};
+    d_lam_f32_fvv_b = {};
+    d_lam_f32_goooo_aa = {};
+    d_lam_f32_goooo_bb = {};
+    d_lam_f32_goooo_ab = {};
+    d_lam_f32_gooov_aa = {};
+    d_lam_f32_gooov_bb = {};
+    d_lam_f32_gooov_ab = {};
+    d_lam_f32_gooov_ba = {};
+    d_lam_f32_goovv_aa = {};
+    d_lam_f32_goovv_bb = {};
+    d_lam_f32_goovv_ab = {};
+    d_lam_f32_govov_aa = {};
+    d_lam_f32_govov_bb = {};
+    d_lam_f32_govov_ab = {};
+    d_lam_f32_govov_ba = {};
+    d_lam_f32_ba_ov = {};
+    d_lam_f32_ba_vv = {};
+    d_lam_f32_bb_ov = {};
+    d_lam_f32_bb_vv = {};
+    d_lam_f32_bar_e = {};
+    d_lam_f32_t1a = {};
+    d_lam_f32_t1b = {};
+    d_lam_f32_t2aa = {};
+    d_lam_f32_t2ab = {};
+    d_lam_f32_t2bb = {};
+    d_lam_f32_h_fvv_a = {};
+    d_lam_f32_h_fvv_b = {};
+    d_lam_f32_h_wex_aa = {};
+    d_lam_f32_h_wex_bb = {};
+    d_lam_f32_h_wex_ba_b = {};
+    d_lam_f32_h_wex_ab_a = {};
+    d_lam_f32_h_tau_aa_p = {};
+    d_lam_f32_h_tau_bb_p = {};
+    d_lam_f32_h_tau_ab = {};
+    d_lam_f32_h_h_aa_p = {};
+    d_lam_f32_h_h_bb_p = {};
+    d_lam_f32_h_h_ab = {};
+    d_lam_f32_br1a = {};
+    d_lam_f32_br1b = {};
+    d_lam_f32_br2aa = {};
+    d_lam_f32_br2ab = {};
+    d_lam_f32_br2bb = {};
+    d_lam_f32_bfvv_a = {};
+    d_lam_f32_bfvv_b = {};
+    d_lam_f32_bwex_aa = {};
+    d_lam_f32_bwex_bb = {};
+    d_lam_f32_bwex_ba_b = {};
+    d_lam_f32_bwex_ab_a = {};
+    d_lam_f32_arena = {};
+    d_lam_bt1a = {};
+    d_lam_bt1b = {};
+    d_lam_bt2aa = {};
+    d_lam_bt2ab = {};
+    d_lam_bt2bb = {};
+    lam_f32_integrals_ready = false;
+    lam_f32_state_ready = false;
+  }
+
+  void release_hoist_scratch() noexcept {
+    release_fp32_cache();
+    release_lambda_fp32_cache();
+    d_h_fvv_a = {};
+    d_h_fvv_b = {};
+    d_h_wex_aa = {};
+    d_h_wex_bb = {};
+    d_h_wex_ba_b = {};
+    d_h_wex_ab_a = {};
+    d_h_tau_aa_p = {};
+    d_h_tau_bb_p = {};
+    d_h_tau_ab = {};
+    d_h_y_aa_p = {};
+    d_h_y_bb_p = {};
+    d_h_y_ab = {};
+    d_h_h_aa_p = {};
+    d_h_h_bb_p = {};
+    d_h_h_ab = {};
+    hoist_state_valid = false;
+    cached_t1a.clear();
+    cached_t1b.clear();
+    cached_t2aa.clear();
+    cached_t2ab.clear();
+    cached_t2bb.clear();
+  }
+
+  bool state_matches_cache(std::span<const double> t1a, std::span<const double> t1b,
+                           std::span<const double> t2aa, std::span<const double> t2ab,
+                           std::span<const double> t2bb) const noexcept {
+    if (!hoist_state_valid) return false;
+    auto eq = [](const std::vector<double>& v, std::span<const double> s) {
+      return v.size() == s.size() &&
+             (v.empty() || std::memcmp(v.data(), s.data(), v.size() * sizeof(double)) == 0);
+    };
+    return eq(cached_t1a, t1a) && eq(cached_t1b, t1b) && eq(cached_t2aa, t2aa) &&
+           eq(cached_t2ab, t2ab) && eq(cached_t2bb, t2bb);
+  }
+
+  void record_cached_state(std::span<const double> t1a, std::span<const double> t1b,
+                           std::span<const double> t2aa, std::span<const double> t2ab,
+                           std::span<const double> t2bb) {
+    cached_t1a.assign(t1a.begin(), t1a.end());
+    cached_t1b.assign(t1b.begin(), t1b.end());
+    cached_t2aa.assign(t2aa.begin(), t2aa.end());
+    cached_t2ab.assign(t2ab.begin(), t2ab.end());
+    cached_t2bb.assign(t2bb.begin(), t2bb.end());
+    hoist_state_valid = true;
+  }
+
+  HoistPlan select_hoist_plan(bool fp32_aux, bool is_vjp, bool do_p,
+                              bool delta_anchored = false) const {
+    namespace core_aot = generativeqc::cc::df_uccsd_core_cuda_aot;
+    namespace hoist_aot = generativeqc::cc::df_uccsd_core_cuda_aot::hoist;
+    namespace hoist_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::hoist_fp32;
+    namespace ss_aot = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ss;
+    namespace ss_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ss_fp32;
+    namespace ab_aot = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ab;
+    namespace ab_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ab_fp32;
+
+    HoistPlan plan{};
+    const bool large_primal = use_large_uhf_ccsd_primal(oa, ob, va, vb);
+    if (n_aux == 0 || (delta_anchored && !large_primal)) return plan;
+    const bool generated_primal = !is_vjp && !large_primal;
+    const std::size_t s1a = oa * va, s1b = ob * vb;
+    const std::size_t vaa = va * va, vbb = vb * vb, vab = va * vb;
+    const std::size_t s2aa = oa * oa * vaa, s2ab = oa * ob * vab, s2bb = ob * ob * vbb;
+    const std::size_t paa = (oa >= 2) ? (oa * (oa - 1) / 2) : 0;
+    const std::size_t pbb = (ob >= 2) ? (ob * (ob - 1) / 2) : 0;
+    const std::size_t pab = oa * ob;
+    const std::size_t max_ss_p = std::max(paa, pbb);
+
+    // Extra persistent + per-call double buffers for hoisted path
+    const std::size_t cuts_elems = vaa + vbb + s2aa + s2bb + ob * ob * vaa + oa * oa * vbb;
+    const std::size_t ladder_elems =
+        2 * (paa * vaa + pbb * vbb + pab * vab) + paa * oa * oa + pbb * ob * ob + pab * oa * ob;
+    const std::size_t amp_elems = s1a + s1b + s2aa + s2ab + s2bb;
+    std::size_t extra_d_elems = cuts_elems + ladder_elems + 2 * amp_elems;
+    if (delta_anchored) {
+      extra_d_elems +=
+          2 * (s1a + s1b) + ladder_elems + 2 * (paa * s1a + pbb * s1b) + pab * (oa * vb + va * ob);
+    }
+    if (is_vjp) {
+      extra_d_elems += cuts_elems + 2 * amp_elems + paa * vaa + pbb * vbb + pab * vab;
+      if (do_p) {
+        extra_d_elems += n_aux * (s1a + vaa + s1b + vbb);
+      }
+    }
+    const std::size_t f32_cache_elems =
+        delta_anchored ? (n_aux * (s1a + vaa + s1b + vbb) + s1a + s1b +
+                          2 * (paa * vaa + pbb * vbb + pab * vab))
+                       : (fp32_aux ? (n_aux * (s1a + vaa + s1b + vbb) + amp_elems + paa * vaa +
+                                      pbb * vbb + pab * vab)
+                                   : 0);
+
+    std::size_t base_fp64 =
+        is_vjp
+            ? std::max(core_aot::df_uccsd_core_amp_vjp_arena_elements(oa, ob, va, vb, 0),
+                       hoist_aot::df_uccsd_hoist_core_combine_vjp_arena_elements(oa, ob, va, vb, 1))
+            : std::max(core_aot::df_uccsd_core_primal_arena_elements(oa, ob, va, vb, 0),
+                       hoist_aot::df_uccsd_hoist_core_combine_arena_elements(oa, ob, va, vb, 1));
+    if (is_vjp && do_p) {
+      base_fp64 =
+          std::max(base_fp64, core_aot::df_uccsd_core_param_vjp_arena_elements(oa, ob, va, vb, 0));
+    }
+
+    std::size_t tile_arena_cap_bytes = 768ULL << 20;
+    std::size_t free_b = 0, total_b = 0;
+    const bool have_meminfo = (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess);
+    if (have_meminfo) {
+      tile_arena_cap_bytes = std::clamp<std::size_t>(free_b / 4, 768ULL << 20, 3072ULL << 20);
+    }
+    const std::size_t owned_f64_arena_bytes = d_arena.size() * sizeof(double);
+    const std::size_t owned_f64_work_bytes =
+        (d_t1a.size() + d_t1b.size() + d_t2aa.size() + d_t2ab.size() + d_t2bb.size() +
+         d_br1a.size() + d_br1b.size() + d_br2aa.size() + d_br2ab.size() + d_br2bb.size() +
+         d_h_fvv_a.size() + d_h_fvv_b.size() + d_h_wex_aa.size() + d_h_wex_bb.size() +
+         d_h_wex_ba_b.size() + d_h_wex_ab_a.size() + d_h_tau_aa_p.size() + d_h_tau_bb_p.size() +
+         d_h_tau_ab.size() + d_h_y_aa_p.size() + d_h_y_bb_p.size() + d_h_y_ab.size() +
+         d_h_h_aa_p.size() + d_h_h_bb_p.size() + d_h_h_ab.size() + d_anch_t1a.size() +
+         d_anch_t1b.size() + d_dt1a.size() + d_dt1b.size() + d_anch_tau_aa.size() +
+         d_anch_y_aa.size() + d_anch_h_aa.size() + d_anch_tau_bb.size() + d_anch_y_bb.size() +
+         d_anch_h_bb.size() + d_anch_tau_ab.size() + d_anch_y_ab.size() + d_anch_h_ab.size() +
+         d_u_l_aa.size() + d_u_r_aa.size() + d_u_l_bb.size() + d_u_r_bb.size() + d_u_l_ab.size() +
+         d_u_r_ab.size()) *
+        sizeof(double);
+    const std::size_t owned_f32_bytes =
+        (d_f32_ba_ov.size() + d_f32_ba_vv.size() + d_f32_bb_ov.size() + d_f32_bb_vv.size() +
+         d_f32_t1a.size() + d_f32_t1b.size() + d_f32_t2aa.size() + d_f32_t2ab.size() +
+         d_f32_t2bb.size() + d_f32_tau_aa_p.size() + d_f32_tau_bb_p.size() + d_f32_tau_ab.size() +
+         d_f32_dtau_aa.size() + d_f32_dtau_bb.size() + d_f32_dtau_ab.size() + d_f32_arena.size()) *
+        sizeof(float);
+
+    auto fits_budget = [&](std::size_t fp64_a, std::size_t fp32_a) {
+      const std::size_t req_f64_arena = fp64_a * sizeof(double);
+      const std::size_t req_f64_work = extra_d_elems * sizeof(double);
+      const std::size_t req_f32 = (f32_cache_elems + fp32_a) * sizeof(float);
+      if (device_memory_budget_bytes > 0) {
+        const std::size_t tot = resident_integral_bytes() + req_f64_work + req_f64_arena + req_f32;
+        if (tot > device_memory_budget_bytes) return false;
+      }
+      if (have_meminfo) {
+        const std::size_t add_f64_arena =
+            (req_f64_arena > owned_f64_arena_bytes) ? (req_f64_arena - owned_f64_arena_bytes) : 0;
+        const std::size_t add_f64_work =
+            (req_f64_work > owned_f64_work_bytes) ? (req_f64_work - owned_f64_work_bytes) : 0;
+        const std::size_t add_f32 = (req_f32 > owned_f32_bytes) ? (req_f32 - owned_f32_bytes) : 0;
+        constexpr std::size_t kMinVramHeadroomBytes = 512ULL << 20;
+        const std::size_t usable_free =
+            (free_b > kMinVramHeadroomBytes)
+                ? std::min((free_b * 7) / 8, free_b - kMinVramHeadroomBytes)
+                : 0;
+        if (add_f64_arena + add_f64_work + add_f32 > usable_free) return false;
+      }
+      return true;
+    };
+
+    // 1. Choose q_aux in {64, 32, 16, 8, 4, 2, 1}
+    std::size_t qa_sel = 0, qa_fp64 = base_fp64, qa_fp32 = 0;
+    const std::size_t max_qa = std::min<std::size_t>(n_aux, 64);
+    for (std::size_t qa = max_qa; qa >= 1; qa = (qa > 1) ? (qa / 2) : 0) {
+      std::size_t a64 = base_fp64, a32 = 0, tile_b = 0;
+      if (fp32_aux && !delta_anchored) {
+        a32 = hoist_f32::df_uccsd_hoist_aux_tiled_fp32_arena_elements(oa, ob, va, vb, qa);
+        tile_b = a32 * sizeof(float);
+      } else {
+        std::size_t aux_a = hoist_aot::df_uccsd_hoist_aux_tiled_arena_elements(oa, ob, va, vb, qa);
+        if (is_vjp) {
+          aux_a = std::max(
+              aux_a, hoist_aot::df_uccsd_hoist_aux_amp_vjp_arena_elements(oa, ob, va, vb, qa));
+          if (do_p) {
+            aux_a = std::max(
+                aux_a, hoist_aot::df_uccsd_hoist_aux_factor_vjp_arena_elements(oa, ob, va, vb, qa));
+          }
+        }
+        a64 = std::max(a64, aux_a);
+        tile_b = aux_a * sizeof(double);
+      }
+      if ((qa == 1 || tile_b <= tile_arena_cap_bytes) && fits_budget(a64, a32)) {
+        qa_sel = qa;
+        qa_fp64 = a64;
+        qa_fp32 = a32;
+        break;
+      }
+    }
+    if (qa_sel == 0) return plan;
+
+    // Zero-transpose batched ladders need only O(p*v^2) scratch (no 4D q*p*v*v transposes);
+    // q-batched amp_vjp (!do_p) uses larger q tiles (up to 128) for giant M^T*T_y DGEMMs and
+    // 15x-40x fewer cuBLAS launches on small/medium open-shell systems like H2O+ and CH2O3.
+    const std::size_t q_cands_vjp[] = {128, 64, 32, 16, 8, 4, 2, 1};
+    const std::size_t q_cands_std[] = {32, 16, 8, 4, 2, 1};
+    const std::size_t q_cands_generated[] = {64, 48, 32, 24, 16, 8, 4, 2, 1};
+    std::span<const std::size_t> q_cands = q_cands_std;
+    if (is_vjp && !do_p) q_cands = q_cands_vjp;
+    if (generated_primal) q_cands = q_cands_generated;
+    const std::size_t vjp_tile_cap = std::min<std::size_t>(tile_arena_cap_bytes, 512ULL << 20);
+
+    // 2. Choose (q_ss, p_ss) for same-spin ladder
+    std::size_t qss_sel = 1, pss_sel = 1;
+    std::size_t cur_fp64 = qa_fp64, cur_fp32 = qa_fp32;
+    if (max_ss_p > 0) {
+      qss_sel = 0;
+      const std::size_t p_ss_cands[] = {max_ss_p, 128, 64, 32, 16, 8, 4, 2, 1};
+      for (std::size_t cp : p_ss_cands) {
+        const std::size_t pd = std::min(max_ss_p, cp);
+        if (pd == 0) continue;
+        bool picked = false;
+        for (const std::size_t cq : q_cands) {
+          const std::size_t qd = std::min(n_aux, cq);
+          if (qd == 0) continue;
+          std::size_t a64 = cur_fp64, a32 = cur_fp32, tile_b = 0;
+          auto add_ss = [&](std::size_t o_s, std::size_t v_s, std::size_t p_s) {
+            if (p_s == 0 || v_s == 0) return;
+            const std::size_t pd_s = std::min(p_s, pd);
+            const std::size_t vv_s = v_s * v_s, ov_s = o_s * v_s, oo_s = o_s * o_s;
+            a64 = std::max(a64,
+                           ss_aot::df_uccsd_ladder_ss_finalize_arena_elements(pd_s, o_s, v_s, 1));
+            if (delta_anchored) {
+              const std::size_t d64 = pd_s * ov_s;
+              const std::size_t d32 = qd * vv_s + pd_s * std::max(2 * vv_s + ov_s + oo_s, 4 * ov_s);
+              a64 = std::max(a64, d64);
+              a32 = std::max(a32, d32);
+              tile_b = std::max(tile_b, d64 * sizeof(double) + d32 * sizeof(float));
+            } else if (fp32_aux) {
+              const std::size_t d32 =
+                  generated_primal
+                      ? ss_f32::df_uccsd_ladder_ss_tile_fp32_arena_elements(pd_s, o_s, v_s, qd)
+                      : (qd + 2 * pd_s) * vv_s + pd_s * (ov_s + oo_s);
+              a32 = std::max(a32, d32);
+              tile_b = std::max(tile_b, d32 * sizeof(float));
+            } else if (is_vjp) {
+              std::size_t t64 =
+                  ss_aot::df_uccsd_ladder_ss_finalize_vjp_arena_elements(pd_s, o_s, v_s, 1);
+              t64 = std::max(t64, std::max(pd_s * ov_s, qd * (2 * vv_s + 3 * ov_s)));
+              if (do_p) {
+                t64 = std::max(t64, ss_aot::df_uccsd_ladder_ss_tile_factor_vjp_arena_elements(
+                                        pd_s, o_s, v_s, qd));
+              }
+              a64 = std::max(a64, t64);
+              tile_b = std::max(tile_b, t64 * sizeof(double));
+            } else {
+              const std::size_t d64 =
+                  generated_primal
+                      ? ss_aot::df_uccsd_ladder_ss_tile_arena_elements(pd_s, o_s, v_s, qd)
+                      : (qd + pd_s) * vv_s + pd_s * ov_s;
+              a64 = std::max(a64, d64);
+              tile_b = std::max(tile_b, d64 * sizeof(double));
+            }
+          };
+          add_ss(oa, va, paa);
+          add_ss(ob, vb, pbb);
+          const bool is_last = (pd == 1 && qd == 1);
+          const std::size_t eff_cap = is_vjp ? vjp_tile_cap : tile_arena_cap_bytes;
+          if ((is_last || tile_b <= eff_cap) && fits_budget(a64, a32)) {
+            qss_sel = qd;
+            pss_sel = pd;
+            cur_fp64 = a64;
+            cur_fp32 = a32;
+            picked = true;
+            break;
+          }
+        }
+        if (picked) break;
+      }
+      if (qss_sel == 0) return plan;
+    }
+
+    // 3. Choose (q_ab, p_ab) for opposite-spin ladder
+    std::size_t qab_sel = 1, pab_sel = 1;
+    if (pab > 0 && va > 0 && vb > 0) {
+      qab_sel = 0;
+      const std::size_t p_ab_cands[] = {pab, 128, 64, 32, 16, 8, 4, 2, 1};
+      const std::size_t oaob = oa * ob, oavb = oa * vb, vaob = va * ob;
+      for (std::size_t cp : p_ab_cands) {
+        const std::size_t pd = std::min(pab, cp);
+        if (pd == 0) continue;
+        bool picked = false;
+        for (const std::size_t cq : q_cands) {
+          const std::size_t qd = std::min(n_aux, cq);
+          if (qd == 0) continue;
+          std::size_t a64 = cur_fp64, a32 = cur_fp32, tile_b = 0;
+          a64 = std::max(a64,
+                         ab_aot::df_uccsd_ladder_ab_finalize_arena_elements(pd, oa, ob, va, vb, 1));
+          if (delta_anchored) {
+            const std::size_t d64 = pd * oavb;
+            const std::size_t d32 =
+                qd * (vaa + vbb) + pd * std::max(2 * vab + oavb + oaob, 2 * oavb + 2 * vaob);
+            a64 = std::max(a64, d64);
+            a32 = std::max(a32, d32);
+            tile_b = d64 * sizeof(double) + d32 * sizeof(float);
+          } else if (fp32_aux) {
+            const std::size_t d32 =
+                generated_primal
+                    ? ab_f32::df_uccsd_ladder_ab_tile_fp32_arena_elements(pd, oa, ob, va, vb, qd)
+                    : qd * (vaa + vbb) + pd * (2 * vab + oavb + oaob);
+            a32 = std::max(a32, d32);
+            tile_b = d32 * sizeof(float);
+          } else if (is_vjp) {
+            std::size_t t64 =
+                ab_aot::df_uccsd_ladder_ab_finalize_vjp_arena_elements(pd, oa, ob, va, vb, 1);
+            t64 = std::max(
+                t64, std::max(pd * oavb, qd * (vaa + vbb + vab + oavb + 2 * vaob + s1a + s1b)));
+            if (do_p) {
+              t64 = std::max(t64, ab_aot::df_uccsd_ladder_ab_tile_factor_vjp_arena_elements(
+                                      pd, oa, ob, va, vb, qd));
+            }
+            a64 = std::max(a64, t64);
+            tile_b = t64 * sizeof(double);
+          } else {
+            const std::size_t d64 =
+                generated_primal
+                    ? ab_aot::df_uccsd_ladder_ab_tile_arena_elements(pd, oa, ob, va, vb, qd)
+                    : qd * (vaa + vbb) + pd * (vab + oavb);
+            a64 = std::max(a64, d64);
+            tile_b = d64 * sizeof(double);
+          }
+          const bool is_last = (pd == 1 && qd == 1);
+          const std::size_t eff_cap = is_vjp ? vjp_tile_cap : tile_arena_cap_bytes;
+          if ((is_last || tile_b <= eff_cap) && fits_budget(a64, a32)) {
+            qab_sel = qd;
+            pab_sel = pd;
+            cur_fp64 = a64;
+            cur_fp32 = a32;
+            picked = true;
+            break;
+          }
+        }
+        if (picked) break;
+      }
+      if (qab_sel == 0) return plan;
+    }
+
+    plan.q_aux = qa_sel;
+    plan.q_ss = qss_sel;
+    plan.p_ss = pss_sel;
+    plan.q_ab = qab_sel;
+    plan.p_ab = pab_sel;
+    plan.fp64_arena = cur_fp64;
+    plan.fp32_arena = cur_fp32;
+    plan.generated_primal = generated_primal;
+    return plan;
+  }
+
+  void ensure_hoist_buffers_and_zero_cuts() {
+    const std::size_t vaa = va * va, vbb = vb * vb;
+    const std::size_t s2aa = oa * oa * vaa, s2bb = ob * ob * vbb;
+    const std::size_t paa = (oa >= 2) ? (oa * (oa - 1) / 2) : 0;
+    const std::size_t pbb = (ob >= 2) ? (ob * (ob - 1) / 2) : 0;
+    const std::size_t pab = oa * ob;
+    auto zero_buf = [&](CcDeviceBuffer<double>& b, std::size_t n) {
+      b.ensure_capacity(n);
+      if (n > 0)
+        check_cuda(cudaMemsetAsync(b.data(), 0, n * sizeof(double), ctx.stream), "zero hoist");
+    };
+    zero_buf(d_h_fvv_a, vaa);
+    zero_buf(d_h_fvv_b, vbb);
+    zero_buf(d_h_wex_aa, s2aa);
+    zero_buf(d_h_wex_bb, s2bb);
+    zero_buf(d_h_wex_ba_b, ob * ob * vaa);
+    zero_buf(d_h_wex_ab_a, oa * oa * vbb);
+    zero_buf(d_h_h_aa_p, paa * oa * oa);
+    zero_buf(d_h_h_bb_p, pbb * ob * ob);
+    zero_buf(d_h_h_ab, pab * oa * ob);
+  }
+
+  void run_hoisted_primal(std::span<const double> t1a, std::span<const double> t1b,
+                          std::span<const double> t2aa, std::span<const double> t2ab,
+                          std::span<const double> t2bb, bool fp32_aux, const HoistPlan& plan,
+                          double& e_conv_out, std::vector<double>& r1a, std::vector<double>& r1b,
+                          std::vector<double>& r2aa, std::vector<double>& r2ab,
+                          std::vector<double>& r2bb, std::size_t& work_acc,
+                          bool delta_anchored = false) {
+    namespace core_aot = generativeqc::cc::df_uccsd_core_cuda_aot;
+    namespace hoist_aot = generativeqc::cc::df_uccsd_core_cuda_aot::hoist;
+    namespace hoist_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::hoist_fp32;
+    namespace ss_aot = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ss;
+    namespace ss_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ss_fp32;
+    namespace ab_aot = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ab;
+    namespace ab_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ab_fp32;
+
+    const std::size_t s1a = oa * va, s1b = ob * vb;
+    const std::size_t vaa = va * va, vbb = vb * vb, vab = va * vb;
+    const std::size_t s2aa = oa * oa * vaa, s2ab = oa * ob * vab, s2bb = ob * ob * vbb;
+    const std::size_t paa = (oa >= 2) ? (oa * (oa - 1) / 2) : 0;
+    const std::size_t pbb = (ob >= 2) ? (ob * (ob - 1) / 2) : 0;
+    const std::size_t pab = oa * ob;
+    cublasHandle_t bh = ctx.blas_ctx.handle();
+
+    std::vector<double> e_host(1, 0.0);
+    StreamSyncOnUnwind entry_sync_guard(ctx.stream);
+    upload_into(d_t1a, t1a, ctx.stream);
+    upload_into(d_t1b, t1b, ctx.stream);
+    upload_into(d_t2aa, t2aa, ctx.stream);
+    upload_into(d_t2ab, t2ab, ctx.stream);
+    upload_into(d_t2bb, t2bb, ctx.stream);
+    d_arena.ensure_capacity(plan.fp64_arena);
+
+    auto d_r1a = make_zero_buf(s1a, ctx.stream);
+    auto d_r1b = make_zero_buf(s1b, ctx.stream);
+    auto d_r2aa = make_zero_buf(s2aa, ctx.stream);
+    auto d_r2ab = make_zero_buf(s2ab, ctx.stream);
+    auto d_r2bb = make_zero_buf(s2bb, ctx.stream);
+    StreamSyncOnUnwind sync_guard(ctx.stream);
+
+    // 1. Evaluate retained core once in FP64.
+    core_aot::df_uccsd_core_primal_Inputs cin{};
+    cin.foo_a = d_foo_a.data();
+    cin.foo_b = d_foo_b.data();
+    cin.fov_a = d_fov_a.data();
+    cin.fov_b = d_fov_b.data();
+    cin.fvv_a = d_fvv_a.data();
+    cin.fvv_b = d_fvv_b.data();
+    cin.goooo_aa = d_goooo_aa.data();
+    cin.goooo_ab = d_goooo_ab.data();
+    cin.goooo_bb = d_goooo_bb.data();
+    cin.gooov_aa = d_gooov_aa.data();
+    cin.gooov_ab = d_gooov_ab.data();
+    cin.gooov_ba = d_gooov_ba.data();
+    cin.gooov_bb = d_gooov_bb.data();
+    cin.goovv_aa = d_goovv_aa.data();
+    cin.goovv_ab = d_goovv_ab.data();
+    cin.goovv_bb = d_goovv_bb.data();
+    cin.govov_aa = d_govov_aa.data();
+    cin.govov_ab = d_govov_ab.data();
+    cin.govov_ba = d_govov_ba.data();
+    cin.govov_bb = d_govov_bb.data();
+    cin.t1a = d_t1a.data();
+    cin.t1b = d_t1b.data();
+    cin.t2aa = d_t2aa.data();
+    cin.t2ab = d_t2ab.data();
+    cin.t2bb = d_t2bb.data();
+    const auto cout = core_aot::run_df_uccsd_core_primal_cuda(
+        oa, ob, va, vb, 0, cin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(), ctx.stream,
+        ctx.d_nonfinite.data());
+    work_acc += core_aot::df_uccsd_core_primal_contraction_work(oa, ob, va, vb, 0);
+    download_into(e_host, cout.correlation_energy, ctx.stream);
+    launch_axpy(d_r1a.data(), cout.r1a, s1a, ctx.stream);
+    launch_axpy(d_r1b.data(), cout.r1b, s1b, ctx.stream);
+    launch_axpy(d_r2aa.data(), cout.r2aa, s2aa, ctx.stream);
+    launch_axpy(d_r2ab.data(), cout.r2ab, s2ab, ctx.stream);
+    launch_axpy(d_r2bb.data(), cout.r2bb, s2bb, ctx.stream);
+
+    // 2. Pack strict i<j tau_aa_p, tau_bb_p and full tau_ab directly on GPU.
+    ensure_hoist_buffers_and_zero_cuts();
+    d_h_y_aa_p.ensure_capacity(paa * vaa);
+    d_h_y_bb_p.ensure_capacity(pbb * vbb);
+    d_h_y_ab.ensure_capacity(pab * vab);
+    if (paa * vaa > 0)
+      check_cuda(cudaMemsetAsync(d_h_y_aa_p.data(), 0, paa * vaa * sizeof(double), ctx.stream),
+                 "zero y_aa");
+    if (pbb * vbb > 0)
+      check_cuda(cudaMemsetAsync(d_h_y_bb_p.data(), 0, pbb * vbb * sizeof(double), ctx.stream),
+                 "zero y_bb");
+    if (pab * vab > 0)
+      check_cuda(cudaMemsetAsync(d_h_y_ab.data(), 0, pab * vab * sizeof(double), ctx.stream),
+                 "zero y_ab");
+
+    constexpr unsigned int kThreads = 256;
+    if (delta_anchored) {
+      if (!f32_cache_ready) {
+        d_f32_ba_ov.ensure_capacity(n_aux * s1a);
+        d_f32_ba_vv.ensure_capacity(n_aux * vaa);
+        d_f32_bb_ov.ensure_capacity(n_aux * s1b);
+        d_f32_bb_vv.ensure_capacity(n_aux * vbb);
+        launch_uhf_cast_f64_to_f32(d_ba_ov.data(), d_f32_ba_ov.data(), n_aux * s1a, ctx.stream);
+        launch_uhf_cast_f64_to_f32(d_ba_vv.data(), d_f32_ba_vv.data(), n_aux * vaa, ctx.stream);
+        launch_uhf_cast_f64_to_f32(d_bb_ov.data(), d_f32_bb_ov.data(), n_aux * s1b, ctx.stream);
+        launch_uhf_cast_f64_to_f32(d_bb_vv.data(), d_f32_bb_vv.data(), n_aux * vbb, ctx.stream);
+        f32_cache_ready = true;
+      }
+      d_h_tau_aa_p.ensure_capacity(paa * vaa);
+      d_h_tau_bb_p.ensure_capacity(pbb * vbb);
+      d_h_tau_ab.ensure_capacity(pab * vab);
+      d_f32_arena.ensure_capacity(plan.fp32_arena);
+      d_dt1a.ensure_capacity(s1a);
+      d_dt1b.ensure_capacity(s1b);
+      d_f32_t1a.ensure_capacity(s1a);
+      d_f32_t1b.ensure_capacity(s1b);
+      if (paa * vaa > 0) {
+        k_uhf_pack_tau_ss_strict<double>
+            <<<static_cast<unsigned>((paa * vaa + kThreads - 1) / kThreads), kThreads, 0,
+               ctx.stream>>>(d_t1a.data(), d_t2aa.data(), d_h_tau_aa_p.data(), paa, oa, va);
+      }
+      if (pbb * vbb > 0) {
+        k_uhf_pack_tau_ss_strict<double>
+            <<<static_cast<unsigned>((pbb * vbb + kThreads - 1) / kThreads), kThreads, 0,
+               ctx.stream>>>(d_t1b.data(), d_t2bb.data(), d_h_tau_bb_p.data(), pbb, ob, vb);
+      }
+      if (pab * vab > 0) {
+        k_uhf_pack_tau_ab<double><<<static_cast<unsigned>((pab * vab + kThreads - 1) / kThreads),
+                                    kThreads, 0, ctx.stream>>>(
+            d_t1a.data(), d_t1b.data(), d_t2ab.data(), d_h_tau_ab.data(), oa, ob, va, vb);
+      }
+
+      // 3a. Hoisted Q-tiled non-ladder auxiliary cuts stay exact FP64 (O(Q O^3 V^2)), avoiding
+      // any O(1e-7) C_fp32(t0+dt) - C_fp32(t0) quantization noise floor when ||dt|| << ||t0||.
+      for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_aux) {
+        const std::size_t qblk = std::min(plan.q_aux, n_aux - q0);
+        hoist_aot::df_uccsd_hoist_aux_tiled_Inputs ain{};
+        ain.ba_ov = d_ba_ov.data() + q0 * s1a;
+        ain.ba_vv = d_ba_vv.data() + q0 * vaa;
+        ain.bb_ov = d_bb_ov.data() + q0 * s1b;
+        ain.bb_vv = d_bb_vv.data() + q0 * vbb;
+        ain.t1a = d_t1a.data();
+        ain.t1b = d_t1b.data();
+        ain.t2aa = d_t2aa.data();
+        ain.t2ab = d_t2ab.data();
+        ain.t2bb = d_t2bb.data();
+        const auto aout = hoist_aot::run_df_uccsd_hoist_aux_tiled_cuda(
+            oa, ob, va, vb, qblk, ain, d_arena.data(), d_arena.size(), bh, ctx.stream,
+            ctx.d_nonfinite.data());
+        work_acc += hoist_aot::df_uccsd_hoist_aux_tiled_contraction_work(oa, ob, va, vb, qblk);
+        launch_axpy(d_h_fvv_a.data(), aout.fvv_a, vaa, ctx.stream);
+        launch_axpy(d_h_fvv_b.data(), aout.fvv_b, vbb, ctx.stream);
+        launch_axpy(d_r1a.data(), aout.r1a_ovvv, s1a, ctx.stream);
+        launch_axpy(d_r1b.data(), aout.r1b_ovvv, s1b, ctx.stream);
+        launch_axpy(d_r2aa.data(), aout.r2aa_lin_wc, s2aa, ctx.stream);
+        launch_axpy(d_r2ab.data(), aout.r2ab_lin_wc, s2ab, ctx.stream);
+        launch_axpy(d_r2bb.data(), aout.r2bb_lin_wc, s2bb, ctx.stream);
+        launch_axpy(d_h_wex_aa.data(), aout.wex_aa, s2aa, ctx.stream);
+        launch_axpy(d_h_wex_bb.data(), aout.wex_bb, s2bb, ctx.stream);
+        launch_axpy(d_h_wex_ba_b.data(), aout.wex_ba_b, ob * ob * vaa, ctx.stream);
+        launch_axpy(d_h_wex_ab_a.data(), aout.wex_ab_a, oa * oa * vbb, ctx.stream);
+      }
+
+      {
+        // One-time per-anchor prep: build U_{L,0}/U_{R,0} in FP32 (multiplied by dt1,
+        // O(eps_f32*||dt1||)).
+        if (!anchor_delta_prep_ready) {
+          launch_uhf_cast_f64_to_f32(d_anch_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
+          launch_uhf_cast_f64_to_f32(d_anch_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
+
+          auto prep_ss_u0 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot,
+                                const float* bov_f32, const float* bvv_f32, const float* t1_0_f32,
+                                const double* anch_tau, CcDeviceBuffer<float>& tau32_buf,
+                                CcDeviceBuffer<double>& ul_buf) {
+            if (p_tot == 0 || v_s == 0) return;
+            const std::size_t vv_s = v_s * v_s, ov_s = o_s * v_s;
+            tau32_buf.ensure_capacity(p_tot * vv_s);
+            ul_buf.ensure_capacity(p_tot * ov_s);
+            launch_uhf_cast_f64_to_f32(anch_tau, tau32_buf.data(), p_tot * vv_s, ctx.stream);
+            check_cuda(cudaMemsetAsync(ul_buf.data(), 0, p_tot * ov_s * sizeof(double), ctx.stream),
+                       "zero ss ul0");
+            const std::size_t p_max = std::min(plan.p_ss, p_tot);
+            float* const m0_f32 = d_f32_arena.data();
+            float* const g_f32 = m0_f32 + plan.q_ss * vv_s;
+            float* const ul_tile = g_f32 + p_max * ov_s;
+            for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+              const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+              check_cuda(cudaMemcpyAsync(m0_f32, bvv_f32 + q0 * vv_s, qblk * vv_s * sizeof(float),
+                                         cudaMemcpyDeviceToDevice, ctx.stream),
+                         "copy ss m0_prep");
+              uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_0_f32, 0,
+                                      bov_f32 + q0 * ov_s, static_cast<long long>(ov_s), 1.0f,
+                                      m0_f32, static_cast<long long>(vv_s), qblk,
+                                      "uhf_ss_delta m0_prep");
+              for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+                const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+                check_cuda(cudaMemsetAsync(ul_tile, 0, pblk * ov_s * sizeof(float), ctx.stream),
+                           "zero ss ul_tile");
+                const float* const tau0_sl = tau32_buf.data() + p0 * vv_s;
+                for (std::size_t qi = 0; qi < qblk; ++qi) {
+                  const float* const m32 = m0_f32 + qi * vv_s;
+                  const float* const bov_q = bov_f32 + (q0 + qi) * ov_s;
+                  uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau0_sl,
+                                          static_cast<long long>(vv_s), 0.0f, g_f32,
+                                          static_cast<long long>(ov_s), pblk, "uhf_ss_delta GL0");
+                  uhf_rm_gemm_f32(bh, false, true, pblk * o_s, v_s, v_s, 1.0f, g_f32, m32, 1.0f,
+                                  ul_tile, "uhf_ss_delta UL0");
+                }
+                launch_uhf_accum_f32_to_f64(ul_buf.data() + p0 * ov_s, ul_tile, pblk * ov_s,
+                                            ctx.stream);
+              }
+            }
+          };
+          prep_ss_u0(oa, va, paa, d_f32_ba_ov.data(), d_f32_ba_vv.data(), d_f32_t1a.data(),
+                     d_anch_tau_aa.data(), d_f32_tau_aa_p, d_u_l_aa);
+          prep_ss_u0(ob, vb, pbb, d_f32_bb_ov.data(), d_f32_bb_vv.data(), d_f32_t1b.data(),
+                     d_anch_tau_bb.data(), d_f32_tau_bb_p, d_u_l_bb);
+          if (pab > 0 && va > 0 && vb > 0) {
+            const std::size_t oavb = oa * vb, vaob = va * ob;
+            d_f32_tau_ab.ensure_capacity(pab * vab);
+            d_u_l_ab.ensure_capacity(pab * oavb);
+            d_u_r_ab.ensure_capacity(pab * vaob);
+            launch_uhf_cast_f64_to_f32(d_anch_tau_ab.data(), d_f32_tau_ab.data(), pab * vab,
+                                       ctx.stream);
+            check_cuda(cudaMemsetAsync(d_u_l_ab.data(), 0, pab * oavb * sizeof(double), ctx.stream),
+                       "zero ab ul0");
+            check_cuda(cudaMemsetAsync(d_u_r_ab.data(), 0, pab * vaob * sizeof(double), ctx.stream),
+                       "zero ab ur0");
+            const std::size_t p_max = std::min(plan.p_ab, pab);
+            float* const ma0_f32 = d_f32_arena.data();
+            float* const mb0_f32 = ma0_f32 + plan.q_ab * vaa;
+            float* const gl_f32 = mb0_f32 + plan.q_ab * vbb;
+            float* const ul_tile = gl_f32 + p_max * oavb;
+            float* const gr_f32 = ul_tile + p_max * oavb;
+            float* const ur_tile = gr_f32 + p_max * vaob;
+            for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+              const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+              check_cuda(
+                  cudaMemcpyAsync(ma0_f32, d_f32_ba_vv.data() + q0 * vaa,
+                                  qblk * vaa * sizeof(float), cudaMemcpyDeviceToDevice, ctx.stream),
+                  "copy ab ma0_prep");
+              check_cuda(
+                  cudaMemcpyAsync(mb0_f32, d_f32_bb_vv.data() + q0 * vbb,
+                                  qblk * vbb * sizeof(float), cudaMemcpyDeviceToDevice, ctx.stream),
+                  "copy ab mb0_prep");
+              uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
+                                      d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a),
+                                      1.0f, ma0_f32, static_cast<long long>(vaa), qblk,
+                                      "uhf_ab_delta ma0_prep");
+              uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
+                                      d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b),
+                                      1.0f, mb0_f32, static_cast<long long>(vbb), qblk,
+                                      "uhf_ab_delta mb0_prep");
+              for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+                const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+                check_cuda(cudaMemsetAsync(ul_tile, 0, pblk * oavb * sizeof(float), ctx.stream),
+                           "zero ab ul_tile");
+                check_cuda(cudaMemsetAsync(ur_tile, 0, pblk * vaob * sizeof(float), ctx.stream),
+                           "zero ab ur_tile");
+                const float* const tau0_sl = d_f32_tau_ab.data() + p0 * vab;
+                for (std::size_t qi = 0; qi < qblk; ++qi) {
+                  const float* const ma32 = ma0_f32 + qi * vaa;
+                  const float* const mb32 = mb0_f32 + qi * vbb;
+                  const float* const ba_q = d_f32_ba_ov.data() + (q0 + qi) * s1a;
+                  const float* const bb_q = d_f32_bb_ov.data() + (q0 + qi) * s1b;
+                  uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tau0_sl,
+                                          static_cast<long long>(vab), 0.0f, gl_f32,
+                                          static_cast<long long>(oavb), pblk, "uhf_ab_delta GL0");
+                  uhf_rm_gemm_f32(bh, false, true, pblk * oa, vb, vb, 1.0f, gl_f32, mb32, 1.0f,
+                                  ul_tile, "uhf_ab_delta UL0");
+                  uhf_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, tau0_sl, bb_q, 0.0f,
+                                  gr_f32, "uhf_ab_delta GR0");
+                  uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, ma32, 0, gr_f32,
+                                          static_cast<long long>(vaob), 1.0f, ur_tile,
+                                          static_cast<long long>(vaob), pblk, "uhf_ab_delta UR0");
+                }
+                launch_uhf_accum_f32_to_f64(d_u_l_ab.data() + p0 * oavb, ul_tile, pblk * oavb,
+                                            ctx.stream);
+                launch_uhf_accum_f32_to_f64(d_u_r_ab.data() + p0 * vaob, ur_tile, pblk * vaob,
+                                            ctx.stream);
+              }
+            }
+          }
+          anchor_delta_prep_ready = true;
+        }
+
+        // 3b. Exact-anchored 4-GEMM FP32-delta zero-transpose batched ss & ab ladders
+        // (error strictly O(eps_f32 * ||dt||) with zero cancellation floor).
+        launch_uhf_cast_f64_to_f32(d_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
+        launch_uhf_cast_f64_to_f32(d_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
+        auto run_ss_delta_f32 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot,
+                                    const float* bov_f32, const float* bvv_f32, const float* t1_f32,
+                                    const double* tau_p, const double* anch_tau,
+                                    CcDeviceBuffer<float>& dtau32_buf, const double* anch_y,
+                                    const double* anch_h, double* yp, double* hp) {
+          if (p_tot == 0 || v_s == 0) return;
+          const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+          check_cuda(cudaMemcpyAsync(yp, anch_y, p_tot * vv_s * sizeof(double),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ss anch_y");
+          check_cuda(cudaMemcpyAsync(hp, anch_h, p_tot * oo_s * sizeof(double),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ss anch_h");
+          dtau32_buf.ensure_capacity(p_tot * vv_s);
+          launch_uhf_sub_f64_to_f32(tau_p, anch_tau, dtau32_buf.data(), p_tot * vv_s, ctx.stream);
+
+          const std::size_t p_max = std::min(plan.p_ss, p_tot);
+          float* const m_cur_f32 = d_f32_arena.data();
+          float* const z_f32 = m_cur_f32 + plan.q_ss * vv_s;
+          float* const yp_tile = z_f32 + p_max * vv_s;
+          float* const g_f32 = yp_tile + p_max * vv_s;
+          float* const hp_tile = g_f32 + p_max * ov_s;
+          for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+            const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+            check_cuda(cudaMemcpyAsync(m_cur_f32, bvv_f32 + q0 * vv_s, qblk * vv_s * sizeof(float),
+                                       cudaMemcpyDeviceToDevice, ctx.stream),
+                       "copy ss m_cur");
+            uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, 0,
+                                    bov_f32 + q0 * ov_s, static_cast<long long>(ov_s), 1.0f,
+                                    m_cur_f32, static_cast<long long>(vv_s), qblk,
+                                    "uhf_ss_delta m_cur");
+            for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+              const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+              check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vv_s * sizeof(float), ctx.stream),
+                         "zero ss yp_tile");
+              check_cuda(cudaMemsetAsync(hp_tile, 0, pblk * oo_s * sizeof(float), ctx.stream),
+                         "zero ss hp_tile");
+              const float* const dtau_sl = dtau32_buf.data() + p0 * vv_s;
+              for (std::size_t qi = 0; qi < qblk; ++qi) {
+                const float* const m32 = m_cur_f32 + qi * vv_s;
+                const float* const bov_q = bov_f32 + (q0 + qi) * ov_s;
+                uhf_rm_gemm_f32(bh, false, true, pblk * v_s, v_s, v_s, 1.0f, dtau_sl, m32, 0.0f,
+                                z_f32, "uhf_ss_delta Z");
+                uhf_rm_gemm_batched_f32(bh, false, false, v_s, v_s, v_s, 1.0f, m32, 0, z_f32,
+                                        static_cast<long long>(vv_s), 1.0f, yp_tile,
+                                        static_cast<long long>(vv_s), pblk, "uhf_ss_delta Y");
+                uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, dtau_sl,
+                                        static_cast<long long>(vv_s), 0.0f, g_f32,
+                                        static_cast<long long>(ov_s), pblk, "uhf_ss_delta Gd");
+                uhf_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, g_f32, bov_q, 1.0f,
+                                hp_tile, "uhf_ss_delta dH");
+              }
+              launch_uhf_accum_f32_to_f64(yp + p0 * vv_s, yp_tile, pblk * vv_s, ctx.stream);
+              launch_uhf_accum_f32_to_f64(hp + p0 * oo_s, hp_tile, pblk * oo_s, ctx.stream);
+              work_acc += ss_aot::df_uccsd_ladder_ss_tile_contraction_work(pblk, o_s, v_s, qblk);
+            }
+          }
+        };
+
+        run_ss_delta_f32(oa, va, paa, d_f32_ba_ov.data(), d_f32_ba_vv.data(), d_f32_t1a.data(),
+                         d_h_tau_aa_p.data(), d_anch_tau_aa.data(), d_f32_dtau_aa,
+                         d_anch_y_aa.data(), d_anch_h_aa.data(), d_h_y_aa_p.data(),
+                         d_h_h_aa_p.data());
+        run_ss_delta_f32(ob, vb, pbb, d_f32_bb_ov.data(), d_f32_bb_vv.data(), d_f32_t1b.data(),
+                         d_h_tau_bb_p.data(), d_anch_tau_bb.data(), d_f32_dtau_bb,
+                         d_anch_y_bb.data(), d_anch_h_bb.data(), d_h_y_bb_p.data(),
+                         d_h_h_bb_p.data());
+
+        if (pab > 0 && va > 0 && vb > 0) {
+          const std::size_t oaob = oa * ob, oavb = oa * vb;
+          check_cuda(
+              cudaMemcpyAsync(d_h_y_ab.data(), d_anch_y_ab.data(), pab * vab * sizeof(double),
+                              cudaMemcpyDeviceToDevice, ctx.stream),
+              "copy ab anch_y");
+          check_cuda(
+              cudaMemcpyAsync(d_h_h_ab.data(), d_anch_h_ab.data(), pab * oaob * sizeof(double),
+                              cudaMemcpyDeviceToDevice, ctx.stream),
+              "copy ab anch_h");
+          d_f32_dtau_ab.ensure_capacity(pab * vab);
+          launch_uhf_sub_f64_to_f32(d_h_tau_ab.data(), d_anch_tau_ab.data(), d_f32_dtau_ab.data(),
+                                    pab * vab, ctx.stream);
+
+          const std::size_t p_max = std::min(plan.p_ab, pab);
+          float* const ma_cur = d_f32_arena.data();
+          float* const mb_cur = ma_cur + plan.q_ab * vaa;
+          float* const z_f32 = mb_cur + plan.q_ab * vbb;
+          float* const yp_tile = z_f32 + p_max * vab;
+          float* const g_f32 = yp_tile + p_max * vab;
+          float* const hp_tile = g_f32 + p_max * oavb;
+          for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+            const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+            check_cuda(
+                cudaMemcpyAsync(ma_cur, d_f32_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(float),
+                                cudaMemcpyDeviceToDevice, ctx.stream),
+                "copy ab ma_cur");
+            check_cuda(
+                cudaMemcpyAsync(mb_cur, d_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
+                                cudaMemcpyDeviceToDevice, ctx.stream),
+                "copy ab mb_cur");
+            uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
+                                    d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a),
+                                    1.0f, ma_cur, static_cast<long long>(vaa), qblk,
+                                    "uhf_ab_delta ma_cur");
+            uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
+                                    d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b),
+                                    1.0f, mb_cur, static_cast<long long>(vbb), qblk,
+                                    "uhf_ab_delta mb_cur");
+            for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+              const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+              check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vab * sizeof(float), ctx.stream),
+                         "zero ab yp_tile");
+              check_cuda(cudaMemsetAsync(hp_tile, 0, pblk * oaob * sizeof(float), ctx.stream),
+                         "zero ab hp_tile");
+              const float* const dtau_sl = d_f32_dtau_ab.data() + p0 * vab;
+              for (std::size_t qi = 0; qi < qblk; ++qi) {
+                const float* const ma32 = ma_cur + qi * vaa;
+                const float* const mb32 = mb_cur + qi * vbb;
+                const float* const ba_q = d_f32_ba_ov.data() + (q0 + qi) * s1a;
+                const float* const bb_q = d_f32_bb_ov.data() + (q0 + qi) * s1b;
+                uhf_rm_gemm_f32(bh, false, true, pblk * va, vb, vb, 1.0f, dtau_sl, mb32, 0.0f,
+                                z_f32, "uhf_ab_delta Z");
+                uhf_rm_gemm_batched_f32(bh, false, false, va, vb, va, 1.0f, ma32, 0, z_f32,
+                                        static_cast<long long>(vab), 1.0f, yp_tile,
+                                        static_cast<long long>(vab), pblk, "uhf_ab_delta Y");
+                uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, dtau_sl,
+                                        static_cast<long long>(vab), 0.0f, g_f32,
+                                        static_cast<long long>(oavb), pblk, "uhf_ab_delta Gd");
+                uhf_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, g_f32, bb_q, 1.0f,
+                                hp_tile, "uhf_ab_delta dH");
+              }
+              launch_uhf_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, yp_tile, pblk * vab,
+                                          ctx.stream);
+              launch_uhf_accum_f32_to_f64(d_h_h_ab.data() + p0 * oaob, hp_tile, pblk * oaob,
+                                          ctx.stream);
+              work_acc +=
+                  ab_aot::df_uccsd_ladder_ab_tile_contraction_work(pblk, oa, ob, va, vb, qblk);
+            }
+          }
+        }
+      }
+
+      // Exact FP64 dt1 cross-terms against cached anchor (U_{L,0}, U_{R,0}, H_0).
+      // For antisymmetric same-spin tau_0 (tau_0^T = -tau_0), U_{R,0} == -U_{L,0}^T identically.
+      launch_uhf_sub_f64(d_t1a.data(), d_anch_t1a.data(), d_dt1a.data(), s1a, ctx.stream);
+      launch_uhf_sub_f64(d_t1b.data(), d_anch_t1b.data(), d_dt1b.data(), s1b, ctx.stream);
+      auto finish_ss_cross = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot,
+                                 const double* dt1, const double* anch_h, double* yp,
+                                 const double* ul0) {
+        if (p_tot == 0 || v_s == 0) return;
+        const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+        uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, dt1, 0, ul0,
+                                static_cast<long long>(ov_s), 1.0, yp, static_cast<long long>(vv_s),
+                                p_tot, "uhf_ss_delta -dt1T*UL0");
+        uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, 1.0, ul0,
+                                static_cast<long long>(ov_s), dt1, 0, 1.0, yp,
+                                static_cast<long long>(vv_s), p_tot, "uhf_ss_delta +UL0T*dt1");
+        double* const g_tmp_f64 = d_arena.data();
+        for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+          const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+          uhf_rm_gemm_f64(bh, false, false, pblk * o_s, v_s, o_s, 1.0, anch_h + p0 * oo_s, dt1, 0.0,
+                          g_tmp_f64, "uhf_ss_delta H0*dt1");
+          uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, 1.0, dt1, 0, g_tmp_f64,
+                                  static_cast<long long>(ov_s), 1.0, yp + p0 * vv_s,
+                                  static_cast<long long>(vv_s), pblk, "uhf_ss_delta +dt1T*H0*dt1");
+        }
+      };
+      finish_ss_cross(oa, va, paa, d_dt1a.data(), d_anch_h_aa.data(), d_h_y_aa_p.data(),
+                      d_u_l_aa.data());
+      finish_ss_cross(ob, vb, pbb, d_dt1b.data(), d_anch_h_bb.data(), d_h_y_bb_p.data(),
+                      d_u_l_bb.data());
+      if (pab > 0 && va > 0 && vb > 0) {
+        const std::size_t oaob = oa * ob, oavb = oa * vb;
+        uhf_rm_gemm_batched_f64(bh, true, false, va, vb, oa, -1.0, d_dt1a.data(), 0,
+                                d_u_l_ab.data(), static_cast<long long>(oavb), 1.0, d_h_y_ab.data(),
+                                static_cast<long long>(vab), pab, "uhf_ab_delta -dt1aT*UL0");
+        uhf_rm_gemm_f64(bh, false, false, pab * va, vb, ob, -1.0, d_u_r_ab.data(), d_dt1b.data(),
+                        1.0, d_h_y_ab.data(), "uhf_ab_delta -UR0*dt1b");
+        double* const g_tmp_f64 = d_arena.data();
+        for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+          const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+          uhf_rm_gemm_f64(bh, false, false, pblk * oa, vb, ob, 1.0, d_anch_h_ab.data() + p0 * oaob,
+                          d_dt1b.data(), 0.0, g_tmp_f64, "uhf_ab_delta H0*dt1b");
+          uhf_rm_gemm_batched_f64(bh, true, false, va, vb, oa, 1.0, d_dt1a.data(), 0, g_tmp_f64,
+                                  static_cast<long long>(oavb), 1.0, d_h_y_ab.data() + p0 * vab,
+                                  static_cast<long long>(vab), pblk, "uhf_ab_delta +dt1aT*H0*dt1b");
+        }
+      }
+      hoist_state_valid = false;
+    } else if (fp32_aux) {
+      if (!f32_cache_ready) {
+        d_f32_ba_ov.ensure_capacity(n_aux * s1a);
+        d_f32_ba_vv.ensure_capacity(n_aux * vaa);
+        d_f32_bb_ov.ensure_capacity(n_aux * s1b);
+        d_f32_bb_vv.ensure_capacity(n_aux * vbb);
+        d_f32_t1a.ensure_capacity(s1a);
+        d_f32_t1b.ensure_capacity(s1b);
+        d_f32_t2aa.ensure_capacity(s2aa);
+        d_f32_t2ab.ensure_capacity(s2ab);
+        d_f32_t2bb.ensure_capacity(s2bb);
+        d_f32_tau_aa_p.ensure_capacity(paa * vaa);
+        d_f32_tau_bb_p.ensure_capacity(pbb * vbb);
+        d_f32_tau_ab.ensure_capacity(pab * vab);
+        launch_uhf_cast_f64_to_f32(d_ba_ov.data(), d_f32_ba_ov.data(), n_aux * s1a, ctx.stream);
+        launch_uhf_cast_f64_to_f32(d_ba_vv.data(), d_f32_ba_vv.data(), n_aux * vaa, ctx.stream);
+        launch_uhf_cast_f64_to_f32(d_bb_ov.data(), d_f32_bb_ov.data(), n_aux * s1b, ctx.stream);
+        launch_uhf_cast_f64_to_f32(d_bb_vv.data(), d_f32_bb_vv.data(), n_aux * vbb, ctx.stream);
+        f32_cache_ready = true;
+      }
+      d_f32_arena.ensure_capacity(plan.fp32_arena);
+      launch_uhf_cast_f64_to_f32(d_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
+      launch_uhf_cast_f64_to_f32(d_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
+      launch_uhf_cast_f64_to_f32(d_t2aa.data(), d_f32_t2aa.data(), s2aa, ctx.stream);
+      launch_uhf_cast_f64_to_f32(d_t2ab.data(), d_f32_t2ab.data(), s2ab, ctx.stream);
+      launch_uhf_cast_f64_to_f32(d_t2bb.data(), d_f32_t2bb.data(), s2bb, ctx.stream);
+      if (paa * vaa > 0) {
+        k_uhf_pack_tau_ss_strict<float>
+            <<<static_cast<unsigned>((paa * vaa + kThreads - 1) / kThreads), kThreads, 0,
+               ctx.stream>>>(d_t1a.data(), d_t2aa.data(), d_f32_tau_aa_p.data(), paa, oa, va);
+      }
+      if (pbb * vbb > 0) {
+        k_uhf_pack_tau_ss_strict<float>
+            <<<static_cast<unsigned>((pbb * vbb + kThreads - 1) / kThreads), kThreads, 0,
+               ctx.stream>>>(d_t1b.data(), d_t2bb.data(), d_f32_tau_bb_p.data(), pbb, ob, vb);
+      }
+      if (pab * vab > 0) {
+        k_uhf_pack_tau_ab<float><<<static_cast<unsigned>((pab * vab + kThreads - 1) / kThreads),
+                                   kThreads, 0, ctx.stream>>>(
+            d_t1a.data(), d_t1b.data(), d_t2ab.data(), d_f32_tau_ab.data(), oa, ob, va, vb);
+      }
+
+      // 3a. Hoisted Q-tiled auxiliary cuts in FP32 -> FP64 accumulators (zero O(Q O^2 V^3))
+      for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_aux) {
+        const std::size_t qblk = std::min(plan.q_aux, n_aux - q0);
+        hoist_f32::df_uccsd_hoist_aux_tiled_fp32_Inputs ain{};
+        ain.ba_ov = d_f32_ba_ov.data() + q0 * s1a;
+        ain.ba_vv = d_f32_ba_vv.data() + q0 * vaa;
+        ain.bb_ov = d_f32_bb_ov.data() + q0 * s1b;
+        ain.bb_vv = d_f32_bb_vv.data() + q0 * vbb;
+        ain.t1a = d_f32_t1a.data();
+        ain.t1b = d_f32_t1b.data();
+        ain.t2aa = d_f32_t2aa.data();
+        ain.t2ab = d_f32_t2ab.data();
+        ain.t2bb = d_f32_t2bb.data();
+        const auto aout = hoist_f32::run_df_uccsd_hoist_aux_tiled_fp32_cuda(
+            oa, ob, va, vb, qblk, ain, d_f32_arena.data(), d_f32_arena.size(), bh, ctx.stream,
+            ctx.d_nonfinite.data());
+        work_acc += hoist_f32::df_uccsd_hoist_aux_tiled_fp32_contraction_work(oa, ob, va, vb, qblk);
+        launch_uhf_accum_f32_to_f64(d_h_fvv_a.data(), aout.fvv_a, vaa, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_h_fvv_b.data(), aout.fvv_b, vbb, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_r1a.data(), aout.r1a_ovvv, s1a, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_r1b.data(), aout.r1b_ovvv, s1b, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_r2aa.data(), aout.r2aa_lin_wc, s2aa, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_r2ab.data(), aout.r2ab_lin_wc, s2ab, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_r2bb.data(), aout.r2bb_lin_wc, s2bb, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_h_wex_aa.data(), aout.wex_aa, s2aa, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_h_wex_bb.data(), aout.wex_bb, s2bb, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_h_wex_ba_b.data(), aout.wex_ba_b, ob * ob * vaa, ctx.stream);
+        launch_uhf_accum_f32_to_f64(d_h_wex_ab_a.data(), aout.wex_ab_a, oa * oa * vbb, ctx.stream);
+      }
+      // 3b. Zero-transpose batched FP32 symmetric ss & ab ladders -> FP64 accumulators
+      auto run_ss_f32 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const float* bov,
+                            const float* bvv, const float* t1, const float* tau_p, double* yp,
+                            double* hp) {
+        if (p_tot == 0 || v_s == 0) return;
+        const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+        if (plan.generated_primal) {
+          for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+            const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+            for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+              const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+              ss_f32::df_uccsd_ladder_ss_tile_fp32_Inputs lin{};
+              lin.bov = bov + q0 * ov_s;
+              lin.bvv = bvv + q0 * vv_s;
+              lin.t1 = t1;
+              lin.tau_p = tau_p + p0 * vv_s;
+              const auto lout = ss_f32::run_df_uccsd_ladder_ss_tile_fp32_cuda(
+                  pblk, o_s, v_s, qblk, lin, d_f32_arena.data(), d_f32_arena.size(),
+                  ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
+              work_acc +=
+                  ss_f32::df_uccsd_ladder_ss_tile_fp32_contraction_work(pblk, o_s, v_s, qblk);
+              launch_uhf_accum_f32_to_f64(yp + p0 * vv_s, lout.y_p, pblk * vv_s, ctx.stream);
+              launch_uhf_accum_f32_to_f64(hp + p0 * oo_s, lout.h_p, pblk * oo_s, ctx.stream);
+            }
+          }
+          return;
+        }
+        const std::size_t p_max = std::min(plan.p_ss, p_tot);
+        float* const m_eff = d_f32_arena.data();
+        float* const z_buf = m_eff + plan.q_ss * vv_s;
+        float* const g_buf = z_buf + p_max * vv_s;
+        float* const yp_tile = g_buf + p_max * ov_s;
+        float* const hp_tile = yp_tile + p_max * vv_s;
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+          const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+          check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(float),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ss m_eff_f32");
+          uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1, 0, bov + q0 * ov_s,
+                                  static_cast<long long>(ov_s), 1.0f, m_eff,
+                                  static_cast<long long>(vv_s), qblk, "uhf_ss_f32 m_eff");
+          for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+            const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+            check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vv_s * sizeof(float), ctx.stream),
+                       "zero ss yp_f32");
+            check_cuda(cudaMemsetAsync(hp_tile, 0, pblk * oo_s * sizeof(float), ctx.stream),
+                       "zero ss hp_f32");
+            const float* const tp = tau_p + p0 * vv_s;
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const float* const mq = m_eff + qi * vv_s;
+              const float* const bov_q = bov + (q0 + qi) * ov_s;
+              uhf_rm_gemm_f32(bh, false, true, pblk * v_s, v_s, v_s, 1.0f, tp, mq, 0.0f, z_buf,
+                              "uhf_ss_f32 Z");
+              uhf_rm_gemm_batched_f32(bh, false, false, v_s, v_s, v_s, 1.0f, mq, 0, z_buf,
+                                      static_cast<long long>(vv_s), 1.0f, yp_tile,
+                                      static_cast<long long>(vv_s), pblk, "uhf_ss_f32 Y");
+              uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tp,
+                                      static_cast<long long>(vv_s), 0.0f, g_buf,
+                                      static_cast<long long>(ov_s), pblk, "uhf_ss_f32 G");
+              uhf_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, g_buf, bov_q, 1.0f,
+                              hp_tile, "uhf_ss_f32 H");
+            }
+            launch_uhf_accum_f32_to_f64(yp + p0 * vv_s, yp_tile, pblk * vv_s, ctx.stream);
+            launch_uhf_accum_f32_to_f64(hp + p0 * oo_s, hp_tile, pblk * oo_s, ctx.stream);
+            work_acc += ss_f32::df_uccsd_ladder_ss_tile_fp32_contraction_work(pblk, o_s, v_s, qblk);
+          }
+        }
+      };
+      run_ss_f32(oa, va, paa, d_f32_ba_ov.data(), d_f32_ba_vv.data(), d_f32_t1a.data(),
+                 d_f32_tau_aa_p.data(), d_h_y_aa_p.data(), d_h_h_aa_p.data());
+      run_ss_f32(ob, vb, pbb, d_f32_bb_ov.data(), d_f32_bb_vv.data(), d_f32_t1b.data(),
+                 d_f32_tau_bb_p.data(), d_h_y_bb_p.data(), d_h_h_bb_p.data());
+      if (pab > 0 && va > 0 && vb > 0 && plan.generated_primal) {
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+          const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+          for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+            const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+            ab_f32::df_uccsd_ladder_ab_tile_fp32_Inputs lin{};
+            lin.ba_ov = d_f32_ba_ov.data() + q0 * s1a;
+            lin.ba_vv = d_f32_ba_vv.data() + q0 * vaa;
+            lin.bb_ov = d_f32_bb_ov.data() + q0 * s1b;
+            lin.bb_vv = d_f32_bb_vv.data() + q0 * vbb;
+            lin.t1a = d_f32_t1a.data();
+            lin.t1b = d_f32_t1b.data();
+            lin.tau_p = d_f32_tau_ab.data() + p0 * vab;
+            const auto lout = ab_f32::run_df_uccsd_ladder_ab_tile_fp32_cuda(
+                pblk, oa, ob, va, vb, qblk, lin, d_f32_arena.data(), d_f32_arena.size(),
+                ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
+            work_acc +=
+                ab_f32::df_uccsd_ladder_ab_tile_fp32_contraction_work(pblk, oa, ob, va, vb, qblk);
+            launch_uhf_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, lout.y_p, pblk * vab,
+                                        ctx.stream);
+            launch_uhf_accum_f32_to_f64(d_h_h_ab.data() + p0 * oa * ob, lout.h_p, pblk * oa * ob,
+                                        ctx.stream);
+          }
+        }
+      } else if (pab > 0 && va > 0 && vb > 0) {
+        const std::size_t oaob = oa * ob, oavb = oa * vb;
+        const std::size_t p_max = std::min(plan.p_ab, pab);
+        float* const ma = d_f32_arena.data();
+        float* const mb = ma + plan.q_ab * vaa;
+        float* const z_buf = mb + plan.q_ab * vbb;
+        float* const g_buf = z_buf + p_max * vab;
+        float* const yp_tile = g_buf + p_max * oavb;
+        float* const hp_tile = yp_tile + p_max * vab;
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+          const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+          check_cuda(cudaMemcpyAsync(ma, d_f32_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(float),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ab ma_f32");
+          check_cuda(cudaMemcpyAsync(mb, d_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ab mb_f32");
+          uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
+                                  d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a), 1.0f,
+                                  ma, static_cast<long long>(vaa), qblk, "uhf_ab_f32 ma");
+          uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
+                                  d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b), 1.0f,
+                                  mb, static_cast<long long>(vbb), qblk, "uhf_ab_f32 mb");
+          for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+            const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+            check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vab * sizeof(float), ctx.stream),
+                       "zero ab yp_f32");
+            check_cuda(cudaMemsetAsync(hp_tile, 0, pblk * oaob * sizeof(float), ctx.stream),
+                       "zero ab hp_f32");
+            const float* const tp = d_f32_tau_ab.data() + p0 * vab;
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const float* const maq = ma + qi * vaa;
+              const float* const mbq = mb + qi * vbb;
+              const float* const ba_q = d_f32_ba_ov.data() + (q0 + qi) * s1a;
+              const float* const bb_q = d_f32_bb_ov.data() + (q0 + qi) * s1b;
+              uhf_rm_gemm_f32(bh, false, true, pblk * va, vb, vb, 1.0f, tp, mbq, 0.0f, z_buf,
+                              "uhf_ab_f32 Z");
+              uhf_rm_gemm_batched_f32(bh, false, false, va, vb, va, 1.0f, maq, 0, z_buf,
+                                      static_cast<long long>(vab), 1.0f, yp_tile,
+                                      static_cast<long long>(vab), pblk, "uhf_ab_f32 Y");
+              uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tp,
+                                      static_cast<long long>(vab), 0.0f, g_buf,
+                                      static_cast<long long>(oavb), pblk, "uhf_ab_f32 G");
+              uhf_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, g_buf, bb_q, 1.0f, hp_tile,
+                              "uhf_ab_f32 H");
+            }
+            launch_uhf_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, yp_tile, pblk * vab,
+                                        ctx.stream);
+            launch_uhf_accum_f32_to_f64(d_h_h_ab.data() + p0 * oaob, hp_tile, pblk * oaob,
+                                        ctx.stream);
+            work_acc +=
+                ab_f32::df_uccsd_ladder_ab_tile_fp32_contraction_work(pblk, oa, ob, va, vb, qblk);
+          }
+        }
+      }
+      hoist_state_valid = false;
+    } else {
+      d_h_tau_aa_p.ensure_capacity(paa * vaa);
+      d_h_tau_bb_p.ensure_capacity(pbb * vbb);
+      d_h_tau_ab.ensure_capacity(pab * vab);
+      if (paa * vaa > 0) {
+        k_uhf_pack_tau_ss_strict<double>
+            <<<static_cast<unsigned>((paa * vaa + kThreads - 1) / kThreads), kThreads, 0,
+               ctx.stream>>>(d_t1a.data(), d_t2aa.data(), d_h_tau_aa_p.data(), paa, oa, va);
+      }
+      if (pbb * vbb > 0) {
+        k_uhf_pack_tau_ss_strict<double>
+            <<<static_cast<unsigned>((pbb * vbb + kThreads - 1) / kThreads), kThreads, 0,
+               ctx.stream>>>(d_t1b.data(), d_t2bb.data(), d_h_tau_bb_p.data(), pbb, ob, vb);
+      }
+      if (pab * vab > 0) {
+        k_uhf_pack_tau_ab<double><<<static_cast<unsigned>((pab * vab + kThreads - 1) / kThreads),
+                                    kThreads, 0, ctx.stream>>>(
+            d_t1a.data(), d_t1b.data(), d_t2ab.data(), d_h_tau_ab.data(), oa, ob, va, vb);
+      }
+
+      // 3a. Hoisted Q-tiled auxiliary cuts in FP64 (zero O(Q O^2 V^3))
+      for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_aux) {
+        const std::size_t qblk = std::min(plan.q_aux, n_aux - q0);
+        hoist_aot::df_uccsd_hoist_aux_tiled_Inputs ain{};
+        ain.ba_ov = d_ba_ov.data() + q0 * s1a;
+        ain.ba_vv = d_ba_vv.data() + q0 * vaa;
+        ain.bb_ov = d_bb_ov.data() + q0 * s1b;
+        ain.bb_vv = d_bb_vv.data() + q0 * vbb;
+        ain.t1a = d_t1a.data();
+        ain.t1b = d_t1b.data();
+        ain.t2aa = d_t2aa.data();
+        ain.t2ab = d_t2ab.data();
+        ain.t2bb = d_t2bb.data();
+        const auto aout = hoist_aot::run_df_uccsd_hoist_aux_tiled_cuda(
+            oa, ob, va, vb, qblk, ain, d_arena.data(), d_arena.size(), bh, ctx.stream,
+            ctx.d_nonfinite.data());
+        work_acc += hoist_aot::df_uccsd_hoist_aux_tiled_contraction_work(oa, ob, va, vb, qblk);
+        launch_axpy(d_h_fvv_a.data(), aout.fvv_a, vaa, ctx.stream);
+        launch_axpy(d_h_fvv_b.data(), aout.fvv_b, vbb, ctx.stream);
+        launch_axpy(d_r1a.data(), aout.r1a_ovvv, s1a, ctx.stream);
+        launch_axpy(d_r1b.data(), aout.r1b_ovvv, s1b, ctx.stream);
+        launch_axpy(d_r2aa.data(), aout.r2aa_lin_wc, s2aa, ctx.stream);
+        launch_axpy(d_r2ab.data(), aout.r2ab_lin_wc, s2ab, ctx.stream);
+        launch_axpy(d_r2bb.data(), aout.r2bb_lin_wc, s2bb, ctx.stream);
+        launch_axpy(d_h_wex_aa.data(), aout.wex_aa, s2aa, ctx.stream);
+        launch_axpy(d_h_wex_bb.data(), aout.wex_bb, s2bb, ctx.stream);
+        launch_axpy(d_h_wex_ba_b.data(), aout.wex_ba_b, ob * ob * vaa, ctx.stream);
+        launch_axpy(d_h_wex_ab_a.data(), aout.wex_ab_a, oa * oa * vbb, ctx.stream);
+      }
+      // Check anchor eligibility before FP64 ladder so U_{L,0}/U_{R,0} can be fused directly
+      // into the FP64 anchor pass (reusing m_eff and g_buf in cache with zero second Q pass).
+      bool can_save_anchor = !plan.generated_primal && std::max(va, vb) >= 32 && n_aux >= 48;
+      const std::size_t ulr_elems = paa * oa * va + pbb * ob * vb + pab * (oa * vb + va * ob);
+      if (can_save_anchor && device_memory_budget_bytes > 0) {
+        const std::size_t cuts_e = vaa + vbb + s2aa + s2bb + ob * ob * vaa + oa * oa * vbb;
+        const std::size_t lad_e =
+            2 * (paa * vaa + pbb * vbb + pab * vab) + paa * oa * oa + pbb * ob * ob + pab * oa * ob;
+        const std::size_t amp_e = s1a + s1b + s2aa + s2ab + s2bb;
+        const std::size_t anch_e = s1a + s1b + lad_e + ulr_elems;
+        const std::size_t f32_b_bytes =
+            (d_f32_ba_ov.size() + d_f32_ba_vv.size() + d_f32_bb_ov.size() + d_f32_bb_vv.size()) *
+            sizeof(float);
+        const std::size_t tot_b =
+            resident_integral_bytes() +
+            (cuts_e + lad_e + 2 * amp_e + plan.fp64_arena + anch_e) * sizeof(double) + f32_b_bytes;
+        can_save_anchor = (tot_b <= device_memory_budget_bytes);
+      }
+      const bool fuse_anchor_ulr = can_save_anchor && (ob <= vb);
+      if (fuse_anchor_ulr) {
+        auto prep_zero = [&](CcDeviceBuffer<double>& buf, std::size_t n, const char* tag) {
+          buf.ensure_capacity(n);
+          if (n > 0) {
+            check_cuda(cudaMemsetAsync(buf.data(), 0, n * sizeof(double), ctx.stream), tag);
+          }
+        };
+        prep_zero(d_u_l_aa, paa * oa * va, "zero fused ul_aa");
+        prep_zero(d_u_l_bb, pbb * ob * vb, "zero fused ul_bb");
+        prep_zero(d_u_l_ab, pab * oa * vb, "zero fused ul_ab");
+        prep_zero(d_u_r_ab, pab * va * ob, "zero fused ur_ab");
+      }
+
+      // 3b. Zero-transpose batched FP64 symmetric ss & ab ladders
+      auto run_ss_f64 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const double* bov,
+                            const double* bvv, const double* t1, const double* tau_p, double* yp,
+                            double* hp, double* ul_out) {
+        if (p_tot == 0 || v_s == 0) return;
+        const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+        if (plan.generated_primal) {
+          for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+            const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+            for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+              const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+              ss_aot::df_uccsd_ladder_ss_tile_Inputs lin{};
+              lin.bov = bov + q0 * ov_s;
+              lin.bvv = bvv + q0 * vv_s;
+              lin.t1 = t1;
+              lin.tau_p = tau_p + p0 * vv_s;
+              const auto lout = ss_aot::run_df_uccsd_ladder_ss_tile_cuda(
+                  pblk, o_s, v_s, qblk, lin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+                  ctx.stream, ctx.d_nonfinite.data());
+              work_acc += ss_aot::df_uccsd_ladder_ss_tile_contraction_work(pblk, o_s, v_s, qblk);
+              launch_axpy(yp + p0 * vv_s, lout.y_p, pblk * vv_s, ctx.stream);
+              launch_axpy(hp + p0 * oo_s, lout.h_p, pblk * oo_s, ctx.stream);
+            }
+          }
+          return;
+        }
+        const std::size_t p_max = std::min(plan.p_ss, p_tot);
+        double* const m_eff = d_arena.data();
+        double* const z_buf = m_eff + plan.q_ss * vv_s;
+        double* const g_buf = z_buf + p_max * vv_s;
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+          const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+          check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(double),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ss m_eff_f64");
+          uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, t1, 0, bov + q0 * ov_s,
+                                  static_cast<long long>(ov_s), 1.0, m_eff,
+                                  static_cast<long long>(vv_s), qblk, "uhf_ss_f64 m_eff");
+          for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+            const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+            const double* const tp = tau_p + p0 * vv_s;
+            double* const yp_sl = yp + p0 * vv_s;
+            double* const hp_sl = hp + p0 * oo_s;
+            double* const ul_sl = ul_out ? (ul_out + p0 * ov_s) : nullptr;
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const double* const mq = m_eff + qi * vv_s;
+              const double* const bov_q = bov + (q0 + qi) * ov_s;
+              uhf_rm_gemm_f64(bh, false, true, pblk * v_s, v_s, v_s, 1.0, tp, mq, 0.0, z_buf,
+                              "uhf_ss_f64 Z");
+              uhf_rm_gemm_batched_f64(bh, false, false, v_s, v_s, v_s, 1.0, mq, 0, z_buf,
+                                      static_cast<long long>(vv_s), 1.0, yp_sl,
+                                      static_cast<long long>(vv_s), pblk, "uhf_ss_f64 Y");
+              uhf_rm_gemm_batched_f64(bh, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
+                                      static_cast<long long>(vv_s), 0.0, g_buf,
+                                      static_cast<long long>(ov_s), pblk, "uhf_ss_f64 G");
+              uhf_rm_gemm_f64(bh, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0, hp_sl,
+                              "uhf_ss_f64 H");
+              if (ul_sl != nullptr) {
+                uhf_rm_gemm_f64(bh, false, true, pblk * o_s, v_s, v_s, 1.0, g_buf, mq, 1.0, ul_sl,
+                                "uhf_ss_f64 UL0");
+              }
+            }
+            work_acc += ss_aot::df_uccsd_ladder_ss_tile_contraction_work(pblk, o_s, v_s, qblk);
+          }
+        }
+      };
+      run_ss_f64(oa, va, paa, d_ba_ov.data(), d_ba_vv.data(), d_t1a.data(), d_h_tau_aa_p.data(),
+                 d_h_y_aa_p.data(), d_h_h_aa_p.data(), fuse_anchor_ulr ? d_u_l_aa.data() : nullptr);
+      run_ss_f64(ob, vb, pbb, d_bb_ov.data(), d_bb_vv.data(), d_t1b.data(), d_h_tau_bb_p.data(),
+                 d_h_y_bb_p.data(), d_h_h_bb_p.data(), fuse_anchor_ulr ? d_u_l_bb.data() : nullptr);
+      if (pab > 0 && va > 0 && vb > 0 && plan.generated_primal) {
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+          const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+          for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+            const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+            ab_aot::df_uccsd_ladder_ab_tile_Inputs lin{};
+            lin.ba_ov = d_ba_ov.data() + q0 * s1a;
+            lin.ba_vv = d_ba_vv.data() + q0 * vaa;
+            lin.bb_ov = d_bb_ov.data() + q0 * s1b;
+            lin.bb_vv = d_bb_vv.data() + q0 * vbb;
+            lin.t1a = d_t1a.data();
+            lin.t1b = d_t1b.data();
+            lin.tau_p = d_h_tau_ab.data() + p0 * vab;
+            const auto lout = ab_aot::run_df_uccsd_ladder_ab_tile_cuda(
+                pblk, oa, ob, va, vb, qblk, lin, d_arena.data(), d_arena.size(),
+                ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
+            work_acc +=
+                ab_aot::df_uccsd_ladder_ab_tile_contraction_work(pblk, oa, ob, va, vb, qblk);
+            launch_axpy(d_h_y_ab.data() + p0 * vab, lout.y_p, pblk * vab, ctx.stream);
+            launch_axpy(d_h_h_ab.data() + p0 * oa * ob, lout.h_p, pblk * oa * ob, ctx.stream);
+          }
+        }
+      } else if (pab > 0 && va > 0 && vb > 0) {
+        const std::size_t oaob = oa * ob, oavb = oa * vb, vaob = va * ob;
+        const std::size_t p_max = std::min(plan.p_ab, pab);
+        double* const ma = d_arena.data();
+        double* const mb = ma + plan.q_ab * vaa;
+        double* const z_buf = mb + plan.q_ab * vbb;
+        double* const g_buf = z_buf + p_max * vab;
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+          const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+          check_cuda(cudaMemcpyAsync(ma, d_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(double),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ab ma_f64");
+          check_cuda(cudaMemcpyAsync(mb, d_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(double),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ab mb_f64");
+          uhf_rm_gemm_batched_f64(bh, true, false, va, va, oa, -1.0, d_t1a.data(), 0,
+                                  d_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a), 1.0, ma,
+                                  static_cast<long long>(vaa), qblk, "uhf_ab_f64 ma");
+          uhf_rm_gemm_batched_f64(bh, true, false, vb, vb, ob, -1.0, d_t1b.data(), 0,
+                                  d_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b), 1.0, mb,
+                                  static_cast<long long>(vbb), qblk, "uhf_ab_f64 mb");
+          for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+            const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+            const double* const tp = d_h_tau_ab.data() + p0 * vab;
+            double* const yp_sl = d_h_y_ab.data() + p0 * vab;
+            double* const hp_sl = d_h_h_ab.data() + p0 * oaob;
+            double* const ul_sl = fuse_anchor_ulr ? (d_u_l_ab.data() + p0 * oavb) : nullptr;
+            double* const ur_sl = fuse_anchor_ulr ? (d_u_r_ab.data() + p0 * vaob) : nullptr;
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const double* const maq = ma + qi * vaa;
+              const double* const mbq = mb + qi * vbb;
+              const double* const ba_q = d_ba_ov.data() + (q0 + qi) * s1a;
+              const double* const bb_q = d_bb_ov.data() + (q0 + qi) * s1b;
+              uhf_rm_gemm_f64(bh, false, true, pblk * va, vb, vb, 1.0, tp, mbq, 0.0, z_buf,
+                              "uhf_ab_f64 Z");
+              uhf_rm_gemm_batched_f64(bh, false, false, va, vb, va, 1.0, maq, 0, z_buf,
+                                      static_cast<long long>(vab), 1.0, yp_sl,
+                                      static_cast<long long>(vab), pblk, "uhf_ab_f64 Y");
+              uhf_rm_gemm_batched_f64(bh, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
+                                      static_cast<long long>(vab), 0.0, g_buf,
+                                      static_cast<long long>(oavb), pblk, "uhf_ab_f64 G");
+              uhf_rm_gemm_f64(bh, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
+                              "uhf_ab_f64 H");
+              if (fuse_anchor_ulr) {
+                uhf_rm_gemm_f64(bh, false, true, pblk * oa, vb, vb, 1.0, g_buf, mbq, 1.0, ul_sl,
+                                "uhf_ab_f64 UL0");
+                uhf_rm_gemm_f64(bh, false, true, pblk * va, ob, vb, 1.0, tp, bb_q, 0.0, z_buf,
+                                "uhf_ab_f64 GR0");
+                uhf_rm_gemm_batched_f64(bh, false, false, va, ob, va, 1.0, maq, 0, z_buf,
+                                        static_cast<long long>(vaob), 1.0, ur_sl,
+                                        static_cast<long long>(vaob), pblk, "uhf_ab_f64 UR0");
+              }
+            }
+            work_acc +=
+                ab_aot::df_uccsd_ladder_ab_tile_contraction_work(pblk, oa, ob, va, vb, qblk);
+          }
+        }
+      }
+      record_cached_state(t1a, t1b, t2aa, t2ab, t2bb);
+
+      // Record exact FP64 anchor for subsequent FP32-delta refinement when budget permits.
+      if (can_save_anchor) {
+        auto copy_anch = [&](CcDeviceBuffer<double>& dst, const double* src, std::size_t n) {
+          dst.ensure_capacity(n);
+          if (n > 0) {
+            check_cuda(cudaMemcpyAsync(dst.data(), src, n * sizeof(double),
+                                       cudaMemcpyDeviceToDevice, ctx.stream),
+                       "save uhf anchor");
+          }
+        };
+        copy_anch(d_anch_t1a, d_t1a.data(), s1a);
+        copy_anch(d_anch_t1b, d_t1b.data(), s1b);
+        copy_anch(d_anch_tau_aa, d_h_tau_aa_p.data(), paa * vaa);
+        copy_anch(d_anch_y_aa, d_h_y_aa_p.data(), paa * vaa);
+        copy_anch(d_anch_h_aa, d_h_h_aa_p.data(), paa * oa * oa);
+        copy_anch(d_anch_tau_bb, d_h_tau_bb_p.data(), pbb * vbb);
+        copy_anch(d_anch_y_bb, d_h_y_bb_p.data(), pbb * vbb);
+        copy_anch(d_anch_h_bb, d_h_h_bb_p.data(), pbb * ob * ob);
+        copy_anch(d_anch_tau_ab, d_h_tau_ab.data(), pab * vab);
+        copy_anch(d_anch_y_ab, d_h_y_ab.data(), pab * vab);
+        copy_anch(d_anch_h_ab, d_h_h_ab.data(), pab * oa * ob);
+        anchor_ready = true;
+        anchor_delta_prep_ready = fuse_anchor_ulr;
+      } else {
+        anchor_ready = false;
+        anchor_delta_prep_ready = false;
+      }
+    }
+
+    // 4. Finalize hoisted core combine (fvv + wex) ONCE in FP64.
+    {
+      hoist_aot::df_uccsd_hoist_core_combine_Inputs hin{};
+      hin.fvv_a = d_h_fvv_a.data();
+      hin.fvv_b = d_h_fvv_b.data();
+      hin.t1a = d_t1a.data();
+      hin.t1b = d_t1b.data();
+      hin.t2aa = d_t2aa.data();
+      hin.t2ab = d_t2ab.data();
+      hin.t2bb = d_t2bb.data();
+      hin.wex_aa = d_h_wex_aa.data();
+      hin.wex_ab_a = d_h_wex_ab_a.data();
+      hin.wex_ba_b = d_h_wex_ba_b.data();
+      hin.wex_bb = d_h_wex_bb.data();
+      const auto hout = hoist_aot::run_df_uccsd_hoist_core_combine_cuda(
+          oa, ob, va, vb, 1, hin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(), ctx.stream,
+          ctx.d_nonfinite.data());
+      work_acc += hoist_aot::df_uccsd_hoist_core_combine_contraction_work(oa, ob, va, vb, 1);
+      launch_axpy(d_r1a.data(), hout.r1a, s1a, ctx.stream);
+      launch_axpy(d_r1b.data(), hout.r1b, s1b, ctx.stream);
+      launch_axpy(d_r2aa.data(), hout.r2aa, s2aa, ctx.stream);
+      launch_axpy(d_r2ab.data(), hout.r2ab, s2ab, ctx.stream);
+      launch_axpy(d_r2bb.data(), hout.r2bb, s2bb, ctx.stream);
+    }
+
+    // 5. Finalize ladder rank-O correction and unpack strict i<j -> full r2aa/r2bb + r2ab.
+    auto finalize_ss = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const double* yp,
+                           const double* hp, const double* t1, double* r2_full) {
+      if (p_tot == 0 || v_s == 0) return;
+      const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s;
+      for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+        const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+        ss_aot::df_uccsd_ladder_ss_finalize_Inputs fin{};
+        fin.h_p = hp + p0 * oo_s;
+        fin.t1 = t1;
+        fin.y_p = yp + p0 * vv_s;
+        const auto fout = ss_aot::run_df_uccsd_ladder_ss_finalize_cuda(
+            pblk, o_s, v_s, 1, fin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+            ctx.stream, ctx.d_nonfinite.data());
+        work_acc += ss_aot::df_uccsd_ladder_ss_finalize_contraction_work(pblk, o_s, v_s, 1);
+        k_uhf_unpack_r2_ss_strict_slice<<<static_cast<unsigned>((pblk * vv_s + kThreads - 1) /
+                                                                kThreads),
+                                          kThreads, 0, ctx.stream>>>(fout.r2_p, r2_full, p0, pblk,
+                                                                     o_s, vv_s);
+      }
+    };
+    finalize_ss(oa, va, paa, d_h_y_aa_p.data(), d_h_h_aa_p.data(), d_t1a.data(), d_r2aa.data());
+    finalize_ss(ob, vb, pbb, d_h_y_bb_p.data(), d_h_h_bb_p.data(), d_t1b.data(), d_r2bb.data());
+    if (pab > 0 && va > 0 && vb > 0) {
+      for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+        const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+        ab_aot::df_uccsd_ladder_ab_finalize_Inputs fin{};
+        fin.h_p = d_h_h_ab.data() + p0 * oa * ob;
+        fin.t1a = d_t1a.data();
+        fin.t1b = d_t1b.data();
+        fin.y_p = d_h_y_ab.data() + p0 * vab;
+        const auto fout = ab_aot::run_df_uccsd_ladder_ab_finalize_cuda(
+            pblk, oa, ob, va, vb, 1, fin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+            ctx.stream, ctx.d_nonfinite.data());
+        work_acc += ab_aot::df_uccsd_ladder_ab_finalize_contraction_work(pblk, oa, ob, va, vb, 1);
+        launch_axpy(d_r2ab.data() + p0 * vab, fout.r2_p, pblk * vab, ctx.stream);
+      }
+    }
+
+    r1a.assign(s1a, 0.0);
+    r1b.assign(s1b, 0.0);
+    r2aa.assign(s2aa, 0.0);
+    r2ab.assign(s2ab, 0.0);
+    r2bb.assign(s2bb, 0.0);
+    download_into(r1a, d_r1a.data(), ctx.stream);
+    download_into(r1b, d_r1b.data(), ctx.stream);
+    download_into(r2aa, d_r2aa.data(), ctx.stream);
+    download_into(r2ab, d_r2ab.data(), ctx.stream);
+    download_into(r2bb, d_r2bb.data(), ctx.stream);
+    ctx.sync_and_check_finite(delta_anchored
+                                  ? "UhfCcsdCudaEngine::eval_residuals_fp32_delta_anchored"
+                                  : (fp32_aux ? "UhfCcsdCudaEngine::eval_residuals_fp32_virtual"
+                                              : "UhfCcsdCudaEngine::eval_residuals"));
+    sync_guard.dismiss();
+    entry_sync_guard.dismiss();
+    e_conv_out = e_host[0];
+  }
+
+  void run_hoisted_vjp(std::span<const double> t1a, std::span<const double> t1b,
+                       std::span<const double> t2aa, std::span<const double> t2ab,
+                       std::span<const double> t2bb, double bar_energy,
+                       std::span<const double> bar_r1a, std::span<const double> bar_r1b,
+                       std::span<const double> bar_r2aa, std::span<const double> bar_r2ab,
+                       std::span<const double> bar_r2bb, const HoistPlan& plan,
+                       std::vector<double>& bar_t1a, std::vector<double>& bar_t1b,
+                       std::vector<double>& bar_t2aa, std::vector<double>& bar_t2ab,
+                       std::vector<double>& bar_t2bb, UccsdIntegralCotangentsView* bg,
+                       std::size_t& work_acc, bool packed_ladder, bool need_amplitudes) {
+    namespace core_aot = generativeqc::cc::df_uccsd_core_cuda_aot;
+    namespace hoist_aot = generativeqc::cc::df_uccsd_core_cuda_aot::hoist;
+    namespace ss_aot = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ss;
+    namespace ab_aot = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ab;
+
+    const std::size_t s1a = oa * va, s1b = ob * vb;
+    const std::size_t vaa = va * va, vbb = vb * vb, vab = va * vb;
+    const std::size_t s2aa = oa * oa * vaa, s2ab = oa * ob * vab, s2bb = ob * ob * vbb;
+    const std::size_t paa = (oa >= 2) ? (oa * (oa - 1) / 2) : 0;
+    const std::size_t pbb = (ob >= 2) ? (ob * (ob - 1) / 2) : 0;
+    const std::size_t pab = oa * ob;
+    const bool do_p = (bg != nullptr);
+    constexpr unsigned int kThreads = 256;
+
+    // Only the ordinary core contributes to the energy. Test the exact residual
+    // seeds once for an energy derivative, never during a Lambda iteration.
+    const auto zero = [](std::span<const double> seed) {
+      return std::all_of(seed.begin(), seed.end(), [](double x) { return x == 0.0; });
+    };
+    const bool energy_only = do_p && bar_energy != 0.0 && zero(bar_r1a) && zero(bar_r1b) &&
+                             zero(bar_r2aa) && zero(bar_r2ab) && zero(bar_r2bb);
+
+    release_fp32_cache();
+    StreamSyncOnUnwind entry_sync_guard(ctx.stream);
+    upload_into(d_t1a, t1a, ctx.stream);
+    upload_into(d_t1b, t1b, ctx.stream);
+    upload_into(d_t2aa, t2aa, ctx.stream);
+    upload_into(d_t2ab, t2ab, ctx.stream);
+    upload_into(d_t2bb, t2bb, ctx.stream);
+    upload_into(d_br1a, bar_r1a, ctx.stream);
+    upload_into(d_br1b, bar_r1b, ctx.stream);
+    upload_into(d_br2aa, bar_r2aa, ctx.stream);
+    upload_into(d_br2ab, bar_r2ab, ctx.stream);
+    upload_into(d_br2bb, bar_r2bb, ctx.stream);
+    check_cuda(cudaMemcpy(d_bar_e.data(), &bar_energy, sizeof(double), cudaMemcpyHostToDevice),
+               "cudaMemcpy bar_energy");
+    d_arena.ensure_capacity(plan.fp64_arena);
+
+    // Ensure cached (fvv, wex, h_p, tau_p) match current (t1, t2); zero V^3 recomputation if miss.
+    if (!energy_only && !state_matches_cache(t1a, t1b, t2aa, t2ab, t2bb)) {
+      ensure_hoist_buffers_and_zero_cuts();
+      d_h_tau_aa_p.ensure_capacity(paa * vaa);
+      d_h_tau_bb_p.ensure_capacity(pbb * vbb);
+      d_h_tau_ab.ensure_capacity(pab * vab);
+      if (paa * vaa > 0) {
+        k_uhf_pack_tau_ss_strict<double>
+            <<<static_cast<unsigned>((paa * vaa + kThreads - 1) / kThreads), kThreads, 0,
+               ctx.stream>>>(d_t1a.data(), d_t2aa.data(), d_h_tau_aa_p.data(), paa, oa, va);
+      }
+      if (pbb * vbb > 0) {
+        k_uhf_pack_tau_ss_strict<double>
+            <<<static_cast<unsigned>((pbb * vbb + kThreads - 1) / kThreads), kThreads, 0,
+               ctx.stream>>>(d_t1b.data(), d_t2bb.data(), d_h_tau_bb_p.data(), pbb, ob, vb);
+      }
+      if (pab * vab > 0) {
+        k_uhf_pack_tau_ab<double><<<static_cast<unsigned>((pab * vab + kThreads - 1) / kThreads),
+                                    kThreads, 0, ctx.stream>>>(
+            d_t1a.data(), d_t1b.data(), d_t2ab.data(), d_h_tau_ab.data(), oa, ob, va, vb);
+      }
+      for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_aux) {
+        const std::size_t qblk = std::min(plan.q_aux, n_aux - q0);
+        hoist_aot::df_uccsd_hoist_aux_tiled_Inputs ain{};
+        ain.ba_ov = d_ba_ov.data() + q0 * s1a;
+        ain.ba_vv = d_ba_vv.data() + q0 * vaa;
+        ain.bb_ov = d_bb_ov.data() + q0 * s1b;
+        ain.bb_vv = d_bb_vv.data() + q0 * vbb;
+        ain.t1a = d_t1a.data();
+        ain.t1b = d_t1b.data();
+        ain.t2aa = d_t2aa.data();
+        ain.t2ab = d_t2ab.data();
+        ain.t2bb = d_t2bb.data();
+        const auto aout = hoist_aot::run_df_uccsd_hoist_aux_tiled_cuda(
+            oa, ob, va, vb, qblk, ain, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+            ctx.stream, ctx.d_nonfinite.data());
+        launch_axpy(d_h_fvv_a.data(), aout.fvv_a, vaa, ctx.stream);
+        launch_axpy(d_h_fvv_b.data(), aout.fvv_b, vbb, ctx.stream);
+        launch_axpy(d_h_wex_aa.data(), aout.wex_aa, s2aa, ctx.stream);
+        launch_axpy(d_h_wex_bb.data(), aout.wex_bb, s2bb, ctx.stream);
+        launch_axpy(d_h_wex_ba_b.data(), aout.wex_ba_b, ob * ob * vaa, ctx.stream);
+        launch_axpy(d_h_wex_ab_a.data(), aout.wex_ab_a, oa * oa * vbb, ctx.stream);
+      }
+      cublasHandle_t bh_hp = ctx.blas_ctx.handle();
+      auto build_hp_ss = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const double* bov,
+                             const double* tau_p, double* hp) {
+        if (p_tot == 0 || v_s == 0) return;
+        const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+        double* const g_buf = d_arena.data();
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+          const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+          for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+            const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+            const double* const tp = tau_p + p0 * vv_s;
+            double* const hp_sl = hp + p0 * oo_s;
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const double* const bov_q = bov + (q0 + qi) * ov_s;
+              uhf_rm_gemm_batched_f64(bh_hp, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
+                                      static_cast<long long>(vv_s), 0.0, g_buf,
+                                      static_cast<long long>(ov_s), pblk, "uhf_hp_ss G");
+              uhf_rm_gemm_f64(bh_hp, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0,
+                              hp_sl, "uhf_hp_ss H");
+            }
+          }
+        }
+      };
+      build_hp_ss(oa, va, paa, d_ba_ov.data(), d_h_tau_aa_p.data(), d_h_h_aa_p.data());
+      build_hp_ss(ob, vb, pbb, d_bb_ov.data(), d_h_tau_bb_p.data(), d_h_h_bb_p.data());
+      if (pab > 0 && va > 0 && vb > 0) {
+        const std::size_t oaob = oa * ob, oavb = oa * vb;
+        double* const g_buf = d_arena.data();
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+          const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+          for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+            const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+            const double* const tp = d_h_tau_ab.data() + p0 * vab;
+            double* const hp_sl = d_h_h_ab.data() + p0 * oaob;
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const double* const ba_q = d_ba_ov.data() + (q0 + qi) * s1a;
+              const double* const bb_q = d_bb_ov.data() + (q0 + qi) * s1b;
+              uhf_rm_gemm_batched_f64(bh_hp, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
+                                      static_cast<long long>(vab), 0.0, g_buf,
+                                      static_cast<long long>(oavb), pblk, "uhf_hp_ab G");
+              uhf_rm_gemm_f64(bh_hp, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
+                              "uhf_hp_ab H");
+            }
+          }
+        }
+      }
+      record_cached_state(t1a, t1b, t2aa, t2ab, t2bb);
+    }
+
+    auto d_bt1a = make_zero_buf(need_amplitudes ? s1a : 0, ctx.stream);
+    auto d_bt1b = make_zero_buf(need_amplitudes ? s1b : 0, ctx.stream);
+    auto d_bt2aa = make_zero_buf(need_amplitudes ? s2aa : 0, ctx.stream);
+    auto d_bt2ab = make_zero_buf(need_amplitudes ? s2ab : 0, ctx.stream);
+    auto d_bt2bb = make_zero_buf(need_amplitudes ? s2bb : 0, ctx.stream);
+
+    // The converged Lambda pullback consumes integral cotangents alone.
+    // The combine and ladder finalize kernels also produce seeds for the
+    // factor VJPs. Keep those kernels and the copies out of their shared arena.
+    if (need_amplitudes) {
+      core_aot::df_uccsd_core_amp_vjp_Inputs ain{};
+      ain.bar_correlation_energy = d_bar_e.data();
+      ain.bar_r1a = d_br1a.data();
+      ain.bar_r1b = d_br1b.data();
+      ain.bar_r2aa = d_br2aa.data();
+      ain.bar_r2ab = d_br2ab.data();
+      ain.bar_r2bb = d_br2bb.data();
+      ain.foo_a = d_foo_a.data();
+      ain.foo_b = d_foo_b.data();
+      ain.fov_a = d_fov_a.data();
+      ain.fov_b = d_fov_b.data();
+      ain.fvv_a = d_fvv_a.data();
+      ain.fvv_b = d_fvv_b.data();
+      ain.goooo_aa = d_goooo_aa.data();
+      ain.goooo_ab = d_goooo_ab.data();
+      ain.goooo_bb = d_goooo_bb.data();
+      ain.gooov_aa = d_gooov_aa.data();
+      ain.gooov_ab = d_gooov_ab.data();
+      ain.gooov_ba = d_gooov_ba.data();
+      ain.gooov_bb = d_gooov_bb.data();
+      ain.goovv_aa = d_goovv_aa.data();
+      ain.goovv_ab = d_goovv_ab.data();
+      ain.goovv_bb = d_goovv_bb.data();
+      ain.govov_aa = d_govov_aa.data();
+      ain.govov_ab = d_govov_ab.data();
+      ain.govov_ba = d_govov_ba.data();
+      ain.govov_bb = d_govov_bb.data();
+      ain.t1a = d_t1a.data();
+      ain.t1b = d_t1b.data();
+      ain.t2aa = d_t2aa.data();
+      ain.t2ab = d_t2ab.data();
+      ain.t2bb = d_t2bb.data();
+      const auto aout = core_aot::run_df_uccsd_core_amp_vjp_cuda(
+          oa, ob, va, vb, 0, ain, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(), ctx.stream,
+          ctx.d_nonfinite.data());
+      work_acc += core_aot::df_uccsd_core_amp_vjp_contraction_work(oa, ob, va, vb, 0);
+      launch_axpy(d_bt1a.data(), aout.bar_t1a, s1a, ctx.stream);
+      launch_axpy(d_bt1b.data(), aout.bar_t1b, s1b, ctx.stream);
+      launch_axpy(d_bt2aa.data(), aout.bar_t2aa, s2aa, ctx.stream);
+      launch_axpy(d_bt2ab.data(), aout.bar_t2ab, s2ab, ctx.stream);
+      launch_axpy(d_bt2bb.data(), aout.bar_t2bb, s2bb, ctx.stream);
+    }
+
+    std::vector<double> h_foo_a, h_foo_b, h_fov_a, h_fov_b, h_fvv_a, h_fvv_b;
+    std::vector<double> h_goooo_aa, h_goooo_ab, h_goooo_bb;
+    std::vector<double> h_gooov_aa, h_gooov_ab, h_gooov_ba, h_gooov_bb;
+    std::vector<double> h_goovv_aa, h_goovv_ab, h_goovv_bb;
+    std::vector<double> h_govov_aa, h_govov_ab, h_govov_ba, h_govov_bb;
+    std::vector<double> h_bba_ov, h_bba_vv, h_bbb_ov, h_bbb_vv;
+    StreamSyncOnUnwind sync_guard(ctx.stream);
+    if (do_p) {
+      core_aot::df_uccsd_core_param_vjp_Inputs pin{};
+      pin.bar_correlation_energy = d_bar_e.data();
+      pin.bar_r1a = d_br1a.data();
+      pin.bar_r1b = d_br1b.data();
+      pin.bar_r2aa = d_br2aa.data();
+      pin.bar_r2ab = d_br2ab.data();
+      pin.bar_r2bb = d_br2bb.data();
+      pin.t1a = d_t1a.data();
+      pin.t1b = d_t1b.data();
+      pin.t2aa = d_t2aa.data();
+      pin.t2ab = d_t2ab.data();
+      pin.t2bb = d_t2bb.data();
+      const auto pout = core_aot::run_df_uccsd_core_param_vjp_cuda(
+          oa, ob, va, vb, 0, pin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(), ctx.stream,
+          ctx.d_nonfinite.data());
+      work_acc += core_aot::df_uccsd_core_param_vjp_contraction_work(oa, ob, va, vb, 0);
+      auto dl = [&](std::vector<double>& h, const double* d, std::size_t n) {
+        h.assign(n, 0.0);
+        download_into(h, d, ctx.stream);
+      };
+      dl(h_foo_a, pout.bar_foo_a, bg->bar_foo_a.size());
+      dl(h_foo_b, pout.bar_foo_b, bg->bar_foo_b.size());
+      dl(h_fov_a, pout.bar_fov_a, bg->bar_fov_a.size());
+      dl(h_fov_b, pout.bar_fov_b, bg->bar_fov_b.size());
+      dl(h_fvv_a, pout.bar_fvv_a, bg->bar_fvv_a.size());
+      dl(h_fvv_b, pout.bar_fvv_b, bg->bar_fvv_b.size());
+      dl(h_goooo_aa, pout.bar_goooo_aa, bg->bar_goooo_aa.size());
+      dl(h_goooo_ab, pout.bar_goooo_ab, bg->bar_goooo_ab.size());
+      dl(h_goooo_bb, pout.bar_goooo_bb, bg->bar_goooo_bb.size());
+      dl(h_gooov_aa, pout.bar_gooov_aa, bg->bar_gooov_aa.size());
+      dl(h_gooov_ab, pout.bar_gooov_ab, bg->bar_gooov_ab.size());
+      dl(h_gooov_ba, pout.bar_gooov_ba, bg->bar_gooov_ba.size());
+      dl(h_gooov_bb, pout.bar_gooov_bb, bg->bar_gooov_bb.size());
+      dl(h_goovv_aa, pout.bar_goovv_aa, bg->bar_goovv_aa.size());
+      dl(h_goovv_ab, pout.bar_goovv_ab, bg->bar_goovv_ab.size());
+      dl(h_goovv_bb, pout.bar_goovv_bb, bg->bar_goovv_bb.size());
+      dl(h_govov_aa, pout.bar_govov_aa, bg->bar_govov_aa.size());
+      dl(h_govov_ab, pout.bar_govov_ab, bg->bar_govov_ab.size());
+      dl(h_govov_ba, pout.bar_govov_ba, bg->bar_govov_ba.size());
+      dl(h_govov_bb, pout.bar_govov_bb, bg->bar_govov_bb.size());
+    }
+
+    const auto download_amplitudes = [&] {
+      bar_t1a.assign(s1a, 0.0);
+      bar_t1b.assign(s1b, 0.0);
+      bar_t2aa.assign(s2aa, 0.0);
+      bar_t2ab.assign(s2ab, 0.0);
+      bar_t2bb.assign(s2bb, 0.0);
+      download_into(bar_t1a, d_bt1a.data(), ctx.stream);
+      download_into(bar_t1b, d_bt1b.data(), ctx.stream);
+      download_into(bar_t2aa, d_bt2aa.data(), ctx.stream);
+      download_into(bar_t2ab, d_bt2ab.data(), ctx.stream);
+      download_into(bar_t2bb, d_bt2bb.data(), ctx.stream);
+    };
+    const auto acc = [](std::span<double> dst, const std::vector<double>& src) {
+      for (std::size_t k = 0; k < dst.size(); ++k) dst[k] += src[k];
+    };
+    const auto accumulate_core = [&] {
+      acc(bg->bar_foo_a, h_foo_a);
+      acc(bg->bar_foo_b, h_foo_b);
+      acc(bg->bar_fov_a, h_fov_a);
+      acc(bg->bar_fov_b, h_fov_b);
+      acc(bg->bar_fvv_a, h_fvv_a);
+      acc(bg->bar_fvv_b, h_fvv_b);
+      acc(bg->bar_goooo_aa, h_goooo_aa);
+      acc(bg->bar_goooo_ab, h_goooo_ab);
+      acc(bg->bar_goooo_bb, h_goooo_bb);
+      acc(bg->bar_gooov_aa, h_gooov_aa);
+      acc(bg->bar_gooov_ab, h_gooov_ab);
+      acc(bg->bar_gooov_ba, h_gooov_ba);
+      acc(bg->bar_gooov_bb, h_gooov_bb);
+      acc(bg->bar_goovv_aa, h_goovv_aa);
+      acc(bg->bar_goovv_ab, h_goovv_ab);
+      acc(bg->bar_goovv_bb, h_goovv_bb);
+      acc(bg->bar_govov_aa, h_govov_aa);
+      acc(bg->bar_govov_ab, h_govov_ab);
+      acc(bg->bar_govov_ba, h_govov_ba);
+      acc(bg->bar_govov_bb, h_govov_bb);
+    };
+    if (energy_only) {
+      // The four independent DF factors have zero cotangents here. Preserve any
+      // contributions already present in the caller's accumulation buffers.
+      download_amplitudes();
+      ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_residual_vjp(energy)");
+      sync_guard.dismiss();
+      entry_sync_guard.dismiss();
+      accumulate_core();
+      if (F12Profiler::enabled()) {
+        F12Profiler::instance().record_hierarchical("uhf_energy_core_vjp", 0.0, 0.0, false);
+      }
+      return;
+    }
+
+    // 2. Hoisted core combine VJP ONCE -> bar_{fvv_a, fvv_b, wex_aa, wex_bb, wex_ba_b, wex_ab_a}.
+    auto d_bfvv_a = make_zero_buf(vaa, ctx.stream);
+    auto d_bfvv_b = make_zero_buf(vbb, ctx.stream);
+    auto d_bwex_aa = make_zero_buf(s2aa, ctx.stream);
+    auto d_bwex_bb = make_zero_buf(s2bb, ctx.stream);
+    auto d_bwex_ba_b = make_zero_buf(ob * ob * vaa, ctx.stream);
+    auto d_bwex_ab_a = make_zero_buf(oa * oa * vbb, ctx.stream);
+    StreamSyncOnUnwind cut_buf_guard(ctx.stream);
+    {
+      hoist_aot::df_uccsd_hoist_core_combine_vjp_Inputs hvin{};
+      hvin.bar_r1a = d_br1a.data();
+      hvin.bar_r1b = d_br1b.data();
+      hvin.bar_r2aa = d_br2aa.data();
+      hvin.bar_r2ab = d_br2ab.data();
+      hvin.bar_r2bb = d_br2bb.data();
+      hvin.fvv_a = d_h_fvv_a.data();
+      hvin.fvv_b = d_h_fvv_b.data();
+      hvin.t1a = d_t1a.data();
+      hvin.t1b = d_t1b.data();
+      hvin.t2aa = d_t2aa.data();
+      hvin.t2ab = d_t2ab.data();
+      hvin.t2bb = d_t2bb.data();
+      hvin.wex_aa = d_h_wex_aa.data();
+      hvin.wex_ab_a = d_h_wex_ab_a.data();
+      hvin.wex_ba_b = d_h_wex_ba_b.data();
+      hvin.wex_bb = d_h_wex_bb.data();
+      const auto hvout = hoist_aot::run_df_uccsd_hoist_core_combine_vjp_cuda(
+          oa, ob, va, vb, 1, hvin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+          ctx.stream, ctx.d_nonfinite.data());
+      work_acc += hoist_aot::df_uccsd_hoist_core_combine_vjp_contraction_work(oa, ob, va, vb, 1);
+      if (need_amplitudes) {
+        launch_axpy(d_bt1a.data(), hvout.bar_t1a, s1a, ctx.stream);
+        launch_axpy(d_bt1b.data(), hvout.bar_t1b, s1b, ctx.stream);
+        launch_axpy(d_bt2aa.data(), hvout.bar_t2aa, s2aa, ctx.stream);
+        launch_axpy(d_bt2ab.data(), hvout.bar_t2ab, s2ab, ctx.stream);
+        launch_axpy(d_bt2bb.data(), hvout.bar_t2bb, s2bb, ctx.stream);
+      }
+      auto copy_d2d = [&](double* dst, const double* src, std::size_t n) {
+        if (n > 0)
+          check_cuda(
+              cudaMemcpyAsync(dst, src, n * sizeof(double), cudaMemcpyDeviceToDevice, ctx.stream),
+              "copy hoisted bar cut");
+      };
+      copy_d2d(d_bfvv_a.data(), hvout.bar_fvv_a, vaa);
+      copy_d2d(d_bfvv_b.data(), hvout.bar_fvv_b, vbb);
+      copy_d2d(d_bwex_aa.data(), hvout.bar_wex_aa, s2aa);
+      copy_d2d(d_bwex_bb.data(), hvout.bar_wex_bb, s2bb);
+      copy_d2d(d_bwex_ba_b.data(), hvout.bar_wex_ba_b, ob * ob * vaa);
+      copy_d2d(d_bwex_ab_a.data(), hvout.bar_wex_ab_a, oa * oa * vbb);
+    }
+
+    CcDeviceBuffer<double> d_bar_ba_ov, d_bar_ba_vv, d_bar_bb_ov, d_bar_bb_vv;
+    if (do_p) {
+      d_bar_ba_ov = make_zero_buf(n_aux * s1a, ctx.stream);
+      d_bar_ba_vv = make_zero_buf(n_aux * vaa, ctx.stream);
+      d_bar_bb_ov = make_zero_buf(n_aux * s1b, ctx.stream);
+      d_bar_bb_vv = make_zero_buf(n_aux * vbb, ctx.stream);
+    }
+    StreamSyncOnUnwind param_buf_guard(ctx.stream);
+
+    // 3. Hoisted Q-tiled auxiliary VJP (zero O(Q O^2 V^3)!)
+    for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_aux) {
+      const std::size_t qblk = std::min(plan.q_aux, n_aux - q0);
+      if (need_amplitudes) {
+        hoist_aot::df_uccsd_hoist_aux_amp_vjp_Inputs avin{};
+        avin.ba_ov = d_ba_ov.data() + q0 * s1a;
+        avin.ba_vv = d_ba_vv.data() + q0 * vaa;
+        avin.bar_fvv_a = d_bfvv_a.data();
+        avin.bar_fvv_b = d_bfvv_b.data();
+        avin.bar_r1a_ovvv = d_br1a.data();
+        avin.bar_r1b_ovvv = d_br1b.data();
+        avin.bar_r2aa_lin_wc = d_br2aa.data();
+        avin.bar_r2ab_lin_wc = d_br2ab.data();
+        avin.bar_r2bb_lin_wc = d_br2bb.data();
+        avin.bar_wex_aa = d_bwex_aa.data();
+        avin.bar_wex_ab_a = d_bwex_ab_a.data();
+        avin.bar_wex_ba_b = d_bwex_ba_b.data();
+        avin.bar_wex_bb = d_bwex_bb.data();
+        avin.bb_ov = d_bb_ov.data() + q0 * s1b;
+        avin.bb_vv = d_bb_vv.data() + q0 * vbb;
+        avin.t1a = d_t1a.data();
+        avin.t1b = d_t1b.data();
+        avin.t2aa = d_t2aa.data();
+        avin.t2ab = d_t2ab.data();
+        avin.t2bb = d_t2bb.data();
+        const auto avout = hoist_aot::run_df_uccsd_hoist_aux_amp_vjp_cuda(
+            oa, ob, va, vb, qblk, avin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+            ctx.stream, ctx.d_nonfinite.data());
+        work_acc += hoist_aot::df_uccsd_hoist_aux_amp_vjp_contraction_work(oa, ob, va, vb, qblk);
+        launch_axpy(d_bt1a.data(), avout.bar_t1a, s1a, ctx.stream);
+        launch_axpy(d_bt1b.data(), avout.bar_t1b, s1b, ctx.stream);
+        launch_axpy(d_bt2aa.data(), avout.bar_t2aa, s2aa, ctx.stream);
+        launch_axpy(d_bt2ab.data(), avout.bar_t2ab, s2ab, ctx.stream);
+        launch_axpy(d_bt2bb.data(), avout.bar_t2bb, s2bb, ctx.stream);
+      }
+      if (do_p) {
+        hoist_aot::df_uccsd_hoist_aux_factor_vjp_Inputs fvin{};
+        fvin.ba_ov = d_ba_ov.data() + q0 * s1a;
+        fvin.ba_vv = d_ba_vv.data() + q0 * vaa;
+        fvin.bar_fvv_a = d_bfvv_a.data();
+        fvin.bar_fvv_b = d_bfvv_b.data();
+        fvin.bar_r1a_ovvv = d_br1a.data();
+        fvin.bar_r1b_ovvv = d_br1b.data();
+        fvin.bar_r2aa_lin_wc = d_br2aa.data();
+        fvin.bar_r2ab_lin_wc = d_br2ab.data();
+        fvin.bar_r2bb_lin_wc = d_br2bb.data();
+        fvin.bar_wex_aa = d_bwex_aa.data();
+        fvin.bar_wex_ab_a = d_bwex_ab_a.data();
+        fvin.bar_wex_ba_b = d_bwex_ba_b.data();
+        fvin.bar_wex_bb = d_bwex_bb.data();
+        fvin.bb_ov = d_bb_ov.data() + q0 * s1b;
+        fvin.bb_vv = d_bb_vv.data() + q0 * vbb;
+        fvin.t1a = d_t1a.data();
+        fvin.t1b = d_t1b.data();
+        fvin.t2aa = d_t2aa.data();
+        fvin.t2ab = d_t2ab.data();
+        fvin.t2bb = d_t2bb.data();
+        const auto fvout = hoist_aot::run_df_uccsd_hoist_aux_factor_vjp_cuda(
+            oa, ob, va, vb, qblk, fvin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+            ctx.stream, ctx.d_nonfinite.data());
+        work_acc += hoist_aot::df_uccsd_hoist_aux_factor_vjp_contraction_work(oa, ob, va, vb, qblk);
+        launch_axpy(d_bar_ba_ov.data() + q0 * s1a, fvout.bar_ba_ov, qblk * s1a, ctx.stream);
+        launch_axpy(d_bar_ba_vv.data() + q0 * vaa, fvout.bar_ba_vv, qblk * vaa, ctx.stream);
+        launch_axpy(d_bar_bb_ov.data() + q0 * s1b, fvout.bar_bb_ov, qblk * s1b, ctx.stream);
+        launch_axpy(d_bar_bb_vv.data() + q0 * vbb, fvout.bar_bb_vv, qblk * vbb, ctx.stream);
+      }
+    }
+
+    // 4. Symmetric strict-i<j same-spin ladder + Xooov VJP (aa & bb).
+    auto run_ss_vjp = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const double* bov,
+                          const double* bvv, const double* t1, const double* tau_p,
+                          const double* hp, const double* bar_r2, double* d_bt1_dst,
+                          double* d_bt2_dst, double* d_bbov_dst, double* d_bbvv_dst) {
+      if (p_tot == 0 || v_s == 0 || (packed_ladder && v_s == 1)) return;
+      const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+      const bool skew_tau = packed_ladder && v_s >= 128;
+      CcDeviceBuffer<double> d_br2_p(p_tot * vv_s);
+      CcDeviceBuffer<double> d_ladder_scratch(p_tot * vv_s);
+      // Finalize adds y directly into r2, so bar_y can read the packed seed itself.
+      const double* const bar_y = packed_ladder ? d_br2_p.data() : d_ladder_scratch.data();
+      CcDeviceBuffer<double> d_bhp(p_tot * oo_s);
+      auto d_btau_p = make_zero_buf(need_amplitudes ? p_tot * vv_s : 0, ctx.stream);
+      StreamSyncOnUnwind ss_buf_guard(ctx.stream);
+      k_uhf_pack_bar_r2_ss_strict<<<static_cast<unsigned>((p_tot * vv_s + kThreads - 1) / kThreads),
+                                    kThreads, 0, ctx.stream>>>(bar_r2, d_br2_p.data(), p_tot, o_s,
+                                                               vv_s);
+      for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+        const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+        ss_aot::df_uccsd_ladder_ss_finalize_vjp_Inputs fvin{};
+        fvin.bar_r2_p = d_br2_p.data() + p0 * vv_s;
+        fvin.h_p = hp + p0 * oo_s;
+        fvin.t1 = t1;
+        const auto fvout = ss_aot::run_df_uccsd_ladder_ss_finalize_vjp_cuda(
+            pblk, o_s, v_s, 1, fvin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+            ctx.stream, ctx.d_nonfinite.data());
+        work_acc += ss_aot::df_uccsd_ladder_ss_finalize_vjp_contraction_work(pblk, o_s, v_s, 1);
+        if (!packed_ladder) {
+          check_cuda(
+              cudaMemcpyAsync(d_ladder_scratch.data() + p0 * vv_s, fvout.bar_y_p,
+                              pblk * vv_s * sizeof(double), cudaMemcpyDeviceToDevice, ctx.stream),
+              "copy ss bar_y_p");
+        }
+        check_cuda(
+            cudaMemcpyAsync(d_bhp.data() + p0 * oo_s, fvout.bar_h_p, pblk * oo_s * sizeof(double),
+                            cudaMemcpyDeviceToDevice, ctx.stream),
+            "copy ss bar_h_p");
+        if (need_amplitudes) launch_axpy(d_bt1_dst, fvout.bar_t1, ov_s, ctx.stream);
+      }
+      const double* tau_for_t1 = tau_p;
+      if (packed_ladder) {
+        k_uhf_tau_minus_transpose<<<static_cast<unsigned>((p_tot * vv_s + kThreads - 1) / kThreads),
+                                    kThreads, 0, ctx.stream>>>(tau_p, d_ladder_scratch.data(),
+                                                               p_tot, v_s);
+        check_cuda(cudaGetLastError(), "form same-spin tau minus transpose");
+        tau_for_t1 = d_ladder_scratch.data();
+      }
+      // Zero-transpose q-batched factored same-spin (aa/bb) ladder amplitude VJP:
+      // contracts across all qblk simultaneously via giant M^T*T_y / Bov^T*T_h / Bov*tau DGEMMs,
+      // eliminating 4D transposes and cutting cuBLAS kernel launches by 15x-40x on H2O+/CH2O3.
+      if (need_amplitudes) {
+        cublasHandle_t bh = ctx.blas_ctx.handle();
+        double* const m_eff = d_arena.data();
+        double* const t_y = m_eff + plan.q_ss * vv_s;
+        double* const buf_ov_1 = t_y + plan.q_ss * vv_s;
+        double* const bt1_q = buf_ov_1 + plan.q_ss * ov_s;
+        double* const buf_ov_2 = bt1_q + plan.q_ss * ov_s;
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+          const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+          const double* const bov_q0 = bov + q0 * ov_s;
+          check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(double),
+                                     cudaMemcpyDeviceToDevice, ctx.stream),
+                     "copy ss_vjp m_eff");
+          uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, t1, 0, bov_q0,
+                                  static_cast<long long>(ov_s), 1.0, m_eff,
+                                  static_cast<long long>(vv_s), qblk, "uhf_ss_vjp m_eff");
+          check_cuda(cudaMemsetAsync(bt1_q, 0, qblk * ov_s * sizeof(double), ctx.stream),
+                     "zero ss_vjp bt1_q");
+          for (std::size_t p = 0; p < p_tot; ++p) {
+            const double* const byp_p = bar_y + p * vv_s;
+            const double* const bhp_p = d_bhp.data() + p * oo_s;
+            const double* const tau_sl = tau_for_t1 + p * vv_s;
+            double* const btau_p = d_btau_p.data() + p * vv_s;
+            // bar_tau_p += sum_q (M_q^T * bar_y_p * M_q + Bov_q^T * bar_h_p * Bov_q)
+            uhf_rm_gemm_batched_f64(bh, false, false, v_s, v_s, v_s, 1.0, byp_p, 0, m_eff,
+                                    static_cast<long long>(vv_s), 0.0, t_y,
+                                    static_cast<long long>(vv_s), qblk, "uhf_ss_vjp T_y");
+            if (skew_tau) {
+              work_acc += uhf_accumulate_skew_ladder(bh, v_s, qblk * v_s, m_eff, t_y, btau_p);
+            } else {
+              uhf_rm_gemm_f64(bh, true, false, v_s, v_s, qblk * v_s, 1.0, m_eff, t_y, 1.0, btau_p,
+                              "uhf_ss_vjp btau_y");
+              work_acc += qblk * v_s * vv_s;
+            }
+            uhf_rm_gemm_batched_f64(bh, false, false, o_s, v_s, o_s, 1.0, bhp_p, 0, bov_q0,
+                                    static_cast<long long>(ov_s), 0.0, buf_ov_1,
+                                    static_cast<long long>(ov_s), qblk, "uhf_ss_vjp T_h");
+            uhf_rm_gemm_f64(bh, true, false, v_s, v_s, qblk * o_s, 1.0, bov_q0, buf_ov_1, 1.0,
+                            btau_p, "uhf_ss_vjp btau_h");
+            // For skew bar_y_p the two terms combine into -Bov (tau - tau^T) T_y^T.
+            uhf_rm_gemm_f64(bh, false, false, qblk * o_s, v_s, v_s, 1.0, bov_q0, tau_sl, 0.0,
+                            buf_ov_1, "uhf_ss_vjp GL");
+            uhf_rm_gemm_batched_f64(bh, false, true, o_s, v_s, v_s, -1.0, buf_ov_1,
+                                    static_cast<long long>(ov_s), t_y, static_cast<long long>(vv_s),
+                                    1.0, bt1_q, static_cast<long long>(ov_s), qblk,
+                                    "uhf_ss_vjp bt1_1");
+            if (!packed_ladder) {
+              uhf_rm_gemm_batched_f64(bh, false, true, v_s, o_s, v_s, 1.0, tau_sl, 0, bov_q0,
+                                      static_cast<long long>(ov_s), 0.0, buf_ov_1,
+                                      static_cast<long long>(ov_s), qblk, "uhf_ss_vjp GR");
+              uhf_rm_gemm_batched_f64(bh, false, false, v_s, o_s, v_s, 1.0, m_eff,
+                                      static_cast<long long>(vv_s), buf_ov_1,
+                                      static_cast<long long>(ov_s), 0.0, buf_ov_2,
+                                      static_cast<long long>(ov_s), qblk, "uhf_ss_vjp S2");
+              uhf_rm_gemm_batched_f64(bh, true, false, o_s, v_s, v_s, -1.0, buf_ov_2,
+                                      static_cast<long long>(ov_s), byp_p, 0, 1.0, bt1_q,
+                                      static_cast<long long>(ov_s), qblk, "uhf_ss_vjp bt1_2");
+            }
+          }
+          launch_uhf_reduce_sum_p(bt1_q, d_bt1_dst, qblk, ov_s, ctx.stream);
+          // Count GEMM summands for M, bar_tau, and the singles pullback.
+          const std::size_t ovv = o_s * vv_s;
+          work_acc +=
+              qblk * (ovv + p_tot * (v_s * vv_s + oo_s * v_s + (packed_ladder ? 3 : 6) * ovv));
+        }
+      }
+      if (skew_tau) {
+        // Both cotangents are skew: M^T Y M and Bov^T (-t1 Y t1^T) Bov.
+        // Restore the signs before the shared tau pullback reads both triangles.
+        k_uhf_complete_skew_tau<<<static_cast<unsigned>((p_tot * vv_s + kThreads - 1) / kThreads),
+                                  kThreads, 0, ctx.stream>>>(d_btau_p.data(), p_tot, v_s);
+        check_cuda(cudaGetLastError(), "complete skew same-spin tau cotangent");
+        if (F12Profiler::enabled()) {
+          F12Profiler::instance().record_hierarchical("uhf_lambda_skew_tau", 0.0, 0.0, false);
+        }
+      }
+      if (do_p) {
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ss) {
+          const std::size_t qblk = std::min(plan.q_ss, n_aux - q0);
+          for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
+            const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
+            ss_aot::df_uccsd_ladder_ss_tile_factor_vjp_Inputs fvin{};
+            fvin.bar_h_p = d_bhp.data() + p0 * oo_s;
+            fvin.bar_y_p = bar_y + p0 * vv_s;
+            fvin.bov = bov + q0 * ov_s;
+            fvin.bvv = bvv + q0 * vv_s;
+            fvin.t1 = t1;
+            fvin.tau_p = tau_p + p0 * vv_s;
+            const auto fvout = ss_aot::run_df_uccsd_ladder_ss_tile_factor_vjp_cuda(
+                pblk, o_s, v_s, qblk, fvin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+                ctx.stream, ctx.d_nonfinite.data());
+            work_acc +=
+                ss_aot::df_uccsd_ladder_ss_tile_factor_vjp_contraction_work(pblk, o_s, v_s, qblk);
+            launch_axpy(d_bbov_dst + q0 * ov_s, fvout.bar_bov, qblk * ov_s, ctx.stream);
+            launch_axpy(d_bbvv_dst + q0 * vv_s, fvout.bar_bvv, qblk * vv_s, ctx.stream);
+          }
+        }
+      }
+      if (!need_amplitudes) return;
+      // Pull back bar_tau_p -> (bar_t2, bar_t1) directly on GPU!
+      k_uhf_pullback_bar_tau_ss_t2<<<static_cast<unsigned>((p_tot * vv_s + kThreads - 1) /
+                                                           kThreads),
+                                     kThreads, 0, ctx.stream>>>(d_btau_p.data(), d_bt2_dst, p_tot,
+                                                                o_s, v_s);
+      k_uhf_pullback_bar_tau_ss_t1<<<static_cast<unsigned>((ov_s + kThreads - 1) / kThreads),
+                                     kThreads, 0, ctx.stream>>>(d_btau_p.data(), t1, d_bt1_dst, o_s,
+                                                                v_s);
+      check_cuda(cudaStreamSynchronize(ctx.stream), "run_hoisted_vjp ss sync");
+      ss_buf_guard.dismiss();
+    };
+    run_ss_vjp(oa, va, paa, d_ba_ov.data(), d_ba_vv.data(), d_t1a.data(), d_h_tau_aa_p.data(),
+               d_h_h_aa_p.data(), d_br2aa.data(), d_bt1a.data(), d_bt2aa.data(),
+               do_p ? d_bar_ba_ov.data() : nullptr, do_p ? d_bar_ba_vv.data() : nullptr);
+    run_ss_vjp(ob, vb, pbb, d_bb_ov.data(), d_bb_vv.data(), d_t1b.data(), d_h_tau_bb_p.data(),
+               d_h_h_bb_p.data(), d_br2bb.data(), d_bt1b.data(), d_bt2bb.data(),
+               do_p ? d_bar_bb_ov.data() : nullptr, do_p ? d_bar_bb_vv.data() : nullptr);
+
+    // 5. Opposite-spin (ab) ladder + Xooov VJP.
+    if (pab > 0 && va > 0 && vb > 0) {
+      CcDeviceBuffer<double> d_byp(packed_ladder ? 0 : pab * vab);
+      const double* const bar_y = packed_ladder ? d_br2ab.data() : d_byp.data();
+      CcDeviceBuffer<double> d_bhp(pab * oa * ob);
+      auto d_btau_ab = make_zero_buf(need_amplitudes ? pab * vab : 0, ctx.stream);
+      StreamSyncOnUnwind ab_buf_guard(ctx.stream);
+      for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+        const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+        ab_aot::df_uccsd_ladder_ab_finalize_vjp_Inputs fvin{};
+        fvin.bar_r2_p = d_br2ab.data() + p0 * vab;
+        fvin.h_p = d_h_h_ab.data() + p0 * oa * ob;
+        fvin.t1a = d_t1a.data();
+        fvin.t1b = d_t1b.data();
+        const auto fvout = ab_aot::run_df_uccsd_ladder_ab_finalize_vjp_cuda(
+            pblk, oa, ob, va, vb, 1, fvin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+            ctx.stream, ctx.d_nonfinite.data());
+        work_acc +=
+            ab_aot::df_uccsd_ladder_ab_finalize_vjp_contraction_work(pblk, oa, ob, va, vb, 1);
+        if (!packed_ladder) {
+          check_cuda(
+              cudaMemcpyAsync(d_byp.data() + p0 * vab, fvout.bar_y_p, pblk * vab * sizeof(double),
+                              cudaMemcpyDeviceToDevice, ctx.stream),
+              "copy ab bar_y_p");
+        }
+        check_cuda(
+            cudaMemcpyAsync(d_bhp.data() + p0 * oa * ob, fvout.bar_h_p,
+                            pblk * oa * ob * sizeof(double), cudaMemcpyDeviceToDevice, ctx.stream),
+            "copy ab bar_h_p");
+        if (need_amplitudes) {
+          launch_axpy(d_bt1a.data(), fvout.bar_t1a, s1a, ctx.stream);
+          launch_axpy(d_bt1b.data(), fvout.bar_t1b, s1b, ctx.stream);
+        }
+      }
+      // Factored opposite-spin ladder. Full wide tiles may fuse Q into a GEMM dimension.
+      if (need_amplitudes) {
+        cublasHandle_t bh = ctx.blas_ctx.handle();
+        const std::size_t oaob = oa * ob, oavb = oa * vb, vaob = va * ob;
+        double* const ma = d_arena.data();
+        double* const mb = ma + plan.q_ab * vaa;
+        double* const t_y = mb + plan.q_ab * vbb;
+        double* const buf_oavb = t_y + plan.q_ab * vab;
+        double* const buf_vaob_1 = buf_oavb + plan.q_ab * oavb;
+        double* const buf_vaob_2 = buf_vaob_1 + plan.q_ab * vaob;
+        double* const bt1a_q = buf_vaob_2 + plan.q_ab * vaob;
+        double* const bt1b_q = bt1a_q + plan.q_ab * s1a;
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+          const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+          // All GEMM leading dimensions and the concatenated reduction
+          // in this block use the provider's signed 32-bit interface.
+          constexpr auto max_dim = static_cast<std::size_t>(std::numeric_limits<int>::max());
+          if (va > max_dim / qblk || oa > max_dim / qblk || vb > max_dim || ob > max_dim) {
+            throw std::length_error("UHF opposite-spin ladder GEMM extent exceeds int");
+          }
+          const bool rectangular = packed_ladder && va >= 128 && vb >= 128 && qblk == 128;
+          const double* const ba_q0 = d_ba_ov.data() + q0 * s1a;
+          const double* const bb_q0 = d_bb_ov.data() + q0 * s1b;
+          // Scratch T_y is free until the pair loop. Borrow it for one occupied
+          // block at a time only when both shapes fit. Keep the exact original
+          // layout for short tiles, general VJPs and small virtual spaces.
+          const bool fused_q = rectangular && oa <= vb && ob <= va && vb <= max_dim / qblk;
+          if (fused_q) {
+            const auto form_m = [&](std::size_t o, std::size_t v, const double* vv,
+                                    const double* ov, const double* t1, double* m) {
+              k_uhf_pack_aux_rows<<<static_cast<unsigned>(qblk * v), kThreads, 0, ctx.stream>>>(
+                  vv, m, v, v, qblk);
+              check_cuda(cudaGetLastError(), "pack ab virtual factors");
+              k_uhf_pack_aux_rows<<<static_cast<unsigned>(qblk * o), kThreads, 0, ctx.stream>>>(
+                  ov, t_y, o, v, qblk);
+              check_cuda(cudaGetLastError(), "pack ab occupied factors");
+              uhf_rm_gemm_f64(bh, true, false, v, qblk * v, o, -1.0, t1, t_y, 1.0, m,
+                              "uhf_ab_vjp packed M");
+            };
+            form_m(oa, va, d_ba_vv.data() + q0 * vaa, ba_q0, d_t1a.data(), ma);
+            form_m(ob, vb, d_bb_vv.data() + q0 * vbb, bb_q0, d_t1b.data(), mb);
+          } else {
+            check_cuda(cudaMemcpyAsync(ma, d_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(double),
+                                       cudaMemcpyDeviceToDevice, ctx.stream),
+                       "copy ab_vjp ma");
+            check_cuda(cudaMemcpyAsync(mb, d_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(double),
+                                       cudaMemcpyDeviceToDevice, ctx.stream),
+                       "copy ab_vjp mb");
+            uhf_rm_gemm_batched_f64(bh, true, false, va, va, oa, -1.0, d_t1a.data(), 0, ba_q0,
+                                    static_cast<long long>(s1a), 1.0, ma,
+                                    static_cast<long long>(vaa), qblk, "uhf_ab_vjp ma");
+            uhf_rm_gemm_batched_f64(bh, true, false, vb, vb, ob, -1.0, d_t1b.data(), 0, bb_q0,
+                                    static_cast<long long>(s1b), 1.0, mb,
+                                    static_cast<long long>(vbb), qblk, "uhf_ab_vjp mb");
+          }
+          check_cuda(cudaMemsetAsync(bt1a_q, 0, qblk * s1a * sizeof(double), ctx.stream),
+                     "zero ab_vjp bt1a_q");
+          check_cuda(cudaMemsetAsync(bt1b_q, 0, qblk * s1b * sizeof(double), ctx.stream),
+                     "zero ab_vjp bt1b_q");
+          for (std::size_t p = 0; p < pab; ++p) {
+            const double* const byp_p = bar_y + p * vab;
+            const double* const bhp_p = d_bhp.data() + p * oaob;
+            const double* const tau_sl = d_h_tau_ab.data() + p * vab;
+            double* const btau_p = d_btau_ab.data() + p * vab;
+            // bar_tau_p += sum_q (Ma_q^T * bar_y_p * Mb_q + Ba_q^T * bar_h_p * Bb_q)
+            // With packed factors, T_y[a,Q,b] and Ma[a,Q,c] share the
+            // same flattened (a,Q) reduction in the subsequent tau panels.
+            if (fused_q) {
+              uhf_rm_gemm_f64(bh, false, false, va, qblk * vb, vb, 1.0, byp_p, mb, 0.0, t_y,
+                              "uhf_ab_vjp packed T_y");
+            } else {
+              uhf_rm_gemm_batched_f64(bh, false, false, va, vb, vb, 1.0, byp_p, 0, mb,
+                                      static_cast<long long>(vbb), 0.0, t_y,
+                                      static_cast<long long>(vab), qblk, "uhf_ab_vjp T_y");
+            }
+            if (rectangular) {
+              // No skew symmetry across spins. Each panel uses all alpha rows
+              // and the entire auxiliary reduction, preserving the physical strides.
+              constexpr std::size_t panel = 32;
+              for (std::size_t first = 0; first < vb; first += panel) {
+                const int width = static_cast<int>(std::min(panel, vb - first));
+                cc_col_gemm(bh, false, true, width, static_cast<int>(va),
+                            static_cast<int>(qblk * va), 1.0, t_y + first, static_cast<int>(vb), ma,
+                            static_cast<int>(va), 1.0, btau_p + first, static_cast<int>(vb),
+                            "uhf_ab_vjp rectangular btau_y");
+              }
+            } else {
+              uhf_rm_gemm_f64(bh, true, false, va, vb, qblk * va, 1.0, ma, t_y, 1.0, btau_p,
+                              "uhf_ab_vjp btau_y");
+            }
+            uhf_rm_gemm_batched_f64(bh, false, false, oa, vb, ob, 1.0, bhp_p, 0, bb_q0,
+                                    static_cast<long long>(s1b), 0.0, buf_oavb,
+                                    static_cast<long long>(oavb), qblk, "uhf_ab_vjp T_h");
+            uhf_rm_gemm_f64(bh, true, false, va, vb, qblk * oa, 1.0, ba_q0, buf_oavb, 1.0, btau_p,
+                            "uhf_ab_vjp btau_h");
+            // Factored O(O^3 Q V^2) bar_t1a = -G_L * T_y^T, bar_t1b = -S_b^T * bar_y_p
+            uhf_rm_gemm_f64(bh, false, false, qblk * oa, vb, va, 1.0, ba_q0, tau_sl, 0.0, buf_oavb,
+                            "uhf_ab_vjp GL");
+            uhf_rm_gemm_batched_f64(bh, false, true, oa, va, vb, -1.0, buf_oavb,
+                                    static_cast<long long>(oavb), t_y,
+                                    static_cast<long long>(fused_q ? vb : vab), 1.0, bt1a_q,
+                                    static_cast<long long>(s1a), qblk, "uhf_ab_vjp bt1a", 0,
+                                    fused_q ? static_cast<int>(qblk * vb) : 0);
+            uhf_rm_gemm_batched_f64(bh, false, true, va, ob, vb, 1.0, tau_sl, 0, bb_q0,
+                                    static_cast<long long>(s1b), 0.0, buf_vaob_1,
+                                    static_cast<long long>(vaob), qblk, "uhf_ab_vjp GR");
+            uhf_rm_gemm_batched_f64(bh, false, false, va, ob, va, 1.0, ma,
+                                    static_cast<long long>(fused_q ? va : vaa), buf_vaob_1,
+                                    static_cast<long long>(vaob), 0.0, buf_vaob_2,
+                                    static_cast<long long>(vaob), qblk, "uhf_ab_vjp Sb",
+                                    fused_q ? static_cast<int>(qblk * va) : 0);
+            uhf_rm_gemm_batched_f64(bh, true, false, ob, vb, va, -1.0, buf_vaob_2,
+                                    static_cast<long long>(vaob), byp_p, 0, 1.0, bt1b_q,
+                                    static_cast<long long>(s1b), qblk, "uhf_ab_vjp bt1b");
+          }
+          if (fused_q && F12Profiler::enabled()) {
+            F12Profiler::instance().record_hierarchical("uhf_lambda_packed_aux_rows", 0.0, 0.0,
+                                                        false);
+          }
+          if (rectangular && F12Profiler::enabled()) {
+            const char* marker =
+                q0 == 0 ? "uhf_lambda_rectangular_tau" : "uhf_lambda_rectangular_tau_accumulate";
+            F12Profiler::instance().record_hierarchical(marker, 0.0, 0.0, false);
+          }
+          launch_uhf_reduce_sum_p(bt1a_q, d_bt1a.data(), qblk, s1a, ctx.stream);
+          launch_uhf_reduce_sum_p(bt1b_q, d_bt1b.data(), qblk, s1b, ctx.stream);
+          work_acc +=
+              ab_aot::df_uccsd_ladder_ab_tile_amp_vjp_contraction_work(pab, oa, ob, va, vb, qblk);
+        }
+      }
+      if (do_p) {
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_ab) {
+          const std::size_t qblk = std::min(plan.q_ab, n_aux - q0);
+          for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
+            const std::size_t pblk = std::min(plan.p_ab, pab - p0);
+            ab_aot::df_uccsd_ladder_ab_tile_factor_vjp_Inputs fvin{};
+            fvin.ba_ov = d_ba_ov.data() + q0 * s1a;
+            fvin.ba_vv = d_ba_vv.data() + q0 * vaa;
+            fvin.bar_h_p = d_bhp.data() + p0 * oa * ob;
+            fvin.bar_y_p = bar_y + p0 * vab;
+            fvin.bb_ov = d_bb_ov.data() + q0 * s1b;
+            fvin.bb_vv = d_bb_vv.data() + q0 * vbb;
+            fvin.t1a = d_t1a.data();
+            fvin.t1b = d_t1b.data();
+            fvin.tau_p = d_h_tau_ab.data() + p0 * vab;
+            const auto fvout = ab_aot::run_df_uccsd_ladder_ab_tile_factor_vjp_cuda(
+                pblk, oa, ob, va, vb, qblk, fvin, d_arena.data(), d_arena.size(),
+                ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
+            work_acc += ab_aot::df_uccsd_ladder_ab_tile_factor_vjp_contraction_work(pblk, oa, ob,
+                                                                                    va, vb, qblk);
+            launch_axpy(d_bar_ba_ov.data() + q0 * s1a, fvout.bar_ba_ov, qblk * s1a, ctx.stream);
+            launch_axpy(d_bar_ba_vv.data() + q0 * vaa, fvout.bar_ba_vv, qblk * vaa, ctx.stream);
+            launch_axpy(d_bar_bb_ov.data() + q0 * s1b, fvout.bar_bb_ov, qblk * s1b, ctx.stream);
+            launch_axpy(d_bar_bb_vv.data() + q0 * vbb, fvout.bar_bb_vv, qblk * vbb, ctx.stream);
+          }
+        }
+      }
+      if (need_amplitudes) {
+        launch_axpy(d_bt2ab.data(), d_btau_ab.data(), s2ab, ctx.stream);
+        k_uhf_pullback_bar_tau_ab_t1a<<<static_cast<unsigned>((s1a + kThreads - 1) / kThreads),
+                                        kThreads, 0, ctx.stream>>>(d_btau_ab.data(), d_t1b.data(),
+                                                                   d_bt1a.data(), oa, ob, va, vb);
+        k_uhf_pullback_bar_tau_ab_t1b<<<static_cast<unsigned>((s1b + kThreads - 1) / kThreads),
+                                        kThreads, 0, ctx.stream>>>(d_btau_ab.data(), d_t1a.data(),
+                                                                   d_bt1b.data(), oa, ob, va, vb);
+      }
+      check_cuda(cudaStreamSynchronize(ctx.stream), "run_hoisted_vjp ab sync");
+      ab_buf_guard.dismiss();
+    }
+
+    if (need_amplitudes) download_amplitudes();
+
+    if (do_p) {
+      h_bba_ov.assign(n_aux * s1a, 0.0);
+      h_bba_vv.assign(n_aux * vaa, 0.0);
+      h_bbb_ov.assign(n_aux * s1b, 0.0);
+      h_bbb_vv.assign(n_aux * vbb, 0.0);
+      download_into(h_bba_ov, d_bar_ba_ov.data(), ctx.stream);
+      download_into(h_bba_vv, d_bar_ba_vv.data(), ctx.stream);
+      download_into(h_bbb_ov, d_bar_bb_ov.data(), ctx.stream);
+      download_into(h_bbb_vv, d_bar_bb_vv.data(), ctx.stream);
+    }
+    ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_residual_vjp(hoisted)");
+    param_buf_guard.dismiss();
+    cut_buf_guard.dismiss();
+    sync_guard.dismiss();
+    entry_sync_guard.dismiss();
+
+    if (do_p) {
+      accumulate_core();
+      acc(bg->bar_ba_ov, h_bba_ov);
+      acc(bg->bar_ba_vv, h_bba_vv);
+      acc(bg->bar_bb_ov, h_bbb_ov);
+      acc(bg->bar_bb_vv, h_bbb_vv);
+    }
+  }
+
+  Impl(int device_id, const UccsdIntegralsView& g, std::size_t budget_bytes)
+      : ctx(device_id),
+        oa(g.oa),
+        ob(g.ob),
+        va(g.va),
+        vb(g.vb),
+        n_aux(g.n_aux),
+        device_memory_budget_bytes(budget_bytes) {
     // Upload in the constructor body behind StreamSyncOnUnwind so partial-init
     // exceptions drain ctx.stream before any CcDeviceBuffer member is freed, and
     // synchronize before returning so caller-owned host spans in g may be freed.
@@ -148,10 +2954,16 @@ struct UhfCcsdCudaEngine::Impl {
   }
 };
 
-UhfCcsdCudaEngine::UhfCcsdCudaEngine(int device_id, const UccsdIntegralsView& g)
-    : impl_(std::make_unique<Impl>(device_id, g)) {}
+UhfCcsdCudaEngine::UhfCcsdCudaEngine(int device_id, const UccsdIntegralsView& g,
+                                     std::size_t device_memory_budget_bytes)
+    : impl_(std::make_unique<Impl>(device_id, g, device_memory_budget_bytes)) {}
 
-UhfCcsdCudaEngine::~UhfCcsdCudaEngine() noexcept = default;
+UhfCcsdCudaEngine::~UhfCcsdCudaEngine() noexcept {
+  if (impl_) {
+    (void)cudaStreamSynchronize(impl_->ctx.stream);
+  }
+  impl_.reset();
+}
 
 std::size_t UhfCcsdCudaEngine::estimate_device_bytes(const UccsdIntegralsView& g,
                                                      std::size_t aux_tile, bool with_forces,
@@ -288,6 +3100,12 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
   namespace core_aot = generativeqc::cc::df_uccsd_core_cuda_aot;
   namespace ladder_aot = generativeqc::cc::ucc_df_ladder_cuda_aot;
   auto& st = *impl_;
+  const auto hplan = st.select_hoist_plan(/*fp32_aux=*/false, /*is_vjp=*/false, /*do_p=*/false);
+  if (hplan.q_aux >= 1) {
+    st.run_hoisted_primal(t1a, t1b, t2aa, t2ab, t2bb, /*fp32_aux=*/false, hplan, e_conv_out, r1a,
+                          r1b, r2aa, r2ab, r2bb, work_acc);
+    return;
+  }
   const std::size_t oa = st.oa, ob = st.ob, va = st.va, vb = st.vb, n_aux = st.n_aux;
   const std::size_t s1a = oa * va, s1b = ob * vb;
   const std::size_t s2aa = oa * oa * va * va, s2ab = oa * ob * va * vb, s2bb = ob * ob * vb * vb;
@@ -420,6 +3238,71 @@ void UhfCcsdCudaEngine::eval_residuals(std::span<const double> t1a, std::span<co
   e_conv_out = e_host[0];
 }
 
+bool UhfCcsdCudaEngine::eval_residuals_fp32_virtual(
+    std::span<const double> t1a, std::span<const double> t1b, std::span<const double> t2aa,
+    std::span<const double> t2ab, std::span<const double> t2bb, std::size_t aux_tile,
+    double& e_conv_out, std::vector<double>& r1a, std::vector<double>& r1b,
+    std::vector<double>& r2aa, std::vector<double>& r2ab, std::vector<double>& r2bb,
+    std::size_t& work_acc) {
+  (void)aux_tile;
+  auto& st = *impl_;
+  try {
+    const auto hplan = st.select_hoist_plan(/*fp32_aux=*/true, /*is_vjp=*/false, /*do_p=*/false);
+    if (hplan.q_aux == 0) {
+      st.release_fp32_cache();
+      return false;
+    }
+    st.run_hoisted_primal(t1a, t1b, t2aa, t2ab, t2bb, /*fp32_aux=*/true, hplan, e_conv_out, r1a,
+                          r1b, r2aa, r2ab, r2bb, work_acc);
+    return true;
+  } catch (...) {
+    (void)cudaGetLastError();
+    if (st.ctx.stream != nullptr && st.ctx.d_nonfinite.data() != nullptr) {
+      (void)cudaMemsetAsync(st.ctx.d_nonfinite.data(), 0, sizeof(int), st.ctx.stream);
+      (void)cudaStreamSynchronize(st.ctx.stream);
+    }
+    st.release_fp32_cache();
+    return false;
+  }
+}
+
+bool UhfCcsdCudaEngine::eval_residuals_fp32_delta_anchored(
+    std::span<const double> t1a, std::span<const double> t1b, std::span<const double> t2aa,
+    std::span<const double> t2ab, std::span<const double> t2bb, std::size_t aux_tile,
+    double& e_conv_out, std::vector<double>& r1a, std::vector<double>& r1b,
+    std::vector<double>& r2aa, std::vector<double>& r2ab, std::vector<double>& r2bb,
+    std::size_t& work_acc) {
+  (void)aux_tile;
+  auto& st = *impl_;
+  if (!st.anchor_ready) return false;
+  try {
+    const auto hplan = st.select_hoist_plan(/*fp32_aux=*/false, /*is_vjp=*/false, /*do_p=*/false,
+                                            /*delta_anchored=*/true);
+    if (hplan.q_aux == 0) return false;
+    st.run_hoisted_primal(t1a, t1b, t2aa, t2ab, t2bb, /*fp32_aux=*/false, hplan, e_conv_out, r1a,
+                          r1b, r2aa, r2ab, r2bb, work_acc, /*delta_anchored=*/true);
+    return true;
+  } catch (const DeviceNonfinite&) {
+    (void)cudaGetLastError();
+    if (st.ctx.stream != nullptr && st.ctx.d_nonfinite.data() != nullptr) {
+      (void)cudaMemsetAsync(st.ctx.d_nonfinite.data(), 0, sizeof(int), st.ctx.stream);
+      (void)cudaStreamSynchronize(st.ctx.stream);
+    }
+    st.release_fp32_cache();
+    throw;
+  } catch (...) {
+    (void)cudaGetLastError();
+    if (st.ctx.stream != nullptr && st.ctx.d_nonfinite.data() != nullptr) {
+      (void)cudaMemsetAsync(st.ctx.d_nonfinite.data(), 0, sizeof(int), st.ctx.stream);
+      (void)cudaStreamSynchronize(st.ctx.stream);
+    }
+    st.release_fp32_cache();
+    return false;
+  }
+}
+
+void UhfCcsdCudaEngine::release_fp32_cache() noexcept { impl_->release_fp32_cache(); }
+
 void UhfCcsdCudaEngine::eval_residual_vjp(
     std::span<const double> t1a, std::span<const double> t1b, std::span<const double> t2aa,
     std::span<const double> t2ab, std::span<const double> t2bb, double bar_energy,
@@ -427,10 +3310,38 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
     std::span<const double> bar_r2aa, std::span<const double> bar_r2ab,
     std::span<const double> bar_r2bb, std::size_t aux_tile, std::vector<double>& bar_t1a,
     std::vector<double>& bar_t1b, std::vector<double>& bar_t2aa, std::vector<double>& bar_t2ab,
-    std::vector<double>& bar_t2bb, UccsdIntegralCotangentsView* bg, std::size_t& work_acc) {
+    std::vector<double>& bar_t2bb, UccsdIntegralCotangentsView* bg, std::size_t& work_acc,
+    bool packed_lambda, bool parameters_only) {
+  if (parameters_only && (!bg || bar_energy != 0.0 || packed_lambda)) {
+    throw std::invalid_argument("UHF parameter-only VJP requires a residual and integral outputs");
+  }
+  const auto discard_amplitudes = [&] {
+    bar_t1a.clear();
+    bar_t1b.clear();
+    bar_t2aa.clear();
+    bar_t2ab.clear();
+    bar_t2bb.clear();
+  };
   namespace core_aot = generativeqc::cc::df_uccsd_core_cuda_aot;
   namespace ladder_aot = generativeqc::cc::ucc_df_ladder_cuda_aot;
   auto& st = *impl_;
+  if (bg != nullptr) st.release_lambda_fp32_cache();
+  const auto hplan = st.select_hoist_plan(/*fp32_aux=*/false, /*is_vjp=*/true, bg != nullptr);
+  if (hplan.q_aux >= 1) {
+    const bool packed_ladder = packed_lambda && bg == nullptr &&
+                               use_large_uhf_ccsd_primal(st.oa, st.ob, st.va, st.vb) &&
+                               ((st.oa >= 2 && st.va >= 2) || (st.ob >= 2 && st.vb >= 2) ||
+                                (st.oa > 0 && st.ob > 0 && st.va > 0 && st.vb > 0));
+    st.run_hoisted_vjp(t1a, t1b, t2aa, t2ab, t2bb, bar_energy, bar_r1a, bar_r1b, bar_r2aa, bar_r2ab,
+                       bar_r2bb, hplan, bar_t1a, bar_t1b, bar_t2aa, bar_t2ab, bar_t2bb, bg,
+                       work_acc, packed_ladder, !parameters_only);
+    if (parameters_only) discard_amplitudes();
+    if (packed_ladder && F12Profiler::enabled()) {
+      F12Profiler::instance().record_hierarchical("uhf_lambda_packed_ladder", 0.0, 0.0, false);
+    }
+    return;
+  }
+  st.release_hoist_scratch();
   const std::size_t oa = st.oa, ob = st.ob, va = st.va, vb = st.vb, n_aux = st.n_aux;
   const std::size_t s1a = oa * va, s1b = ob * vb;
   const std::size_t s2aa = oa * oa * va * va, s2ab = oa * ob * va * vb, s2bb = ob * ob * vb * vb;
@@ -460,9 +3371,9 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
   upload_into(st.d_br2aa, bar_r2aa, st.ctx.stream);
   upload_into(st.d_br2ab, bar_r2ab, st.ctx.stream);
   upload_into(st.d_br2bb, bar_r2bb, st.ctx.stream);
-  check_cuda(cudaMemcpyAsync(st.d_bar_e.data(), &bar_energy, sizeof(double), cudaMemcpyHostToDevice,
-                             st.ctx.stream),
-             "cudaMemcpyAsync bar_energy");
+  // Upload scalar bar_energy synchronously so the stack parameter is never read asynchronously.
+  check_cuda(cudaMemcpy(st.d_bar_e.data(), &bar_energy, sizeof(double), cudaMemcpyHostToDevice),
+             "cudaMemcpy bar_energy");
 
   const std::size_t slice_max = std::min(aux_tile, n_aux);
   std::size_t need_arena = core_aot::df_uccsd_core_amp_vjp_arena_elements(oa, ob, va, vb, 0);
@@ -797,24 +3708,853 @@ void UhfCcsdCudaEngine::eval_residual_vjp(
       acc(bg->bar_bb_vv, h_bbb_vv);
     }
   }
+  if (parameters_only) discard_amplitudes();
+}
+
+void UhfCcsdCudaEngine::release_lambda_fp32_cache() noexcept { impl_->release_lambda_fp32_cache(); }
+
+bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
+    std::span<const double> t1a, std::span<const double> t1b, std::span<const double> t2aa,
+    std::span<const double> t2ab, std::span<const double> t2bb, std::span<const double> bar_r1a,
+    std::span<const double> bar_r1b, std::span<const double> bar_r2aa,
+    std::span<const double> bar_r2ab, std::span<const double> bar_r2bb,
+    std::vector<double>& bar_t1a, std::vector<double>& bar_t1b, std::vector<double>& bar_t2aa,
+    std::vector<double>& bar_t2ab, std::vector<double>& bar_t2bb, std::size_t& work_acc,
+    bool packed_lambda) {
+  namespace core_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::fp32;
+  namespace hoist_aot = generativeqc::cc::df_uccsd_core_cuda_aot::hoist;
+  namespace hoist_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::hoist_fp32;
+  namespace ss_aot = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ss;
+  namespace ss_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ss_fp32;
+  namespace ab_aot = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ab;
+  namespace ab_f32 = generativeqc::cc::df_uccsd_core_cuda_aot::ladder_ab_fp32;
+
+  auto& st = *impl_;
+  const std::size_t oa = st.oa, ob = st.ob, va = st.va, vb = st.vb, n_aux = st.n_aux;
+  const std::size_t s1a = oa * va, s1b = ob * vb;
+  const std::size_t vaa = va * va, vbb = vb * vb, vab = va * vb;
+  const std::size_t s2aa = oa * oa * vaa, s2ab = oa * ob * vab, s2bb = ob * ob * vbb;
+  if (n_aux == 0 || (s1a == 0 && s1b == 0)) return false;
+
+  const auto is_nonzero = [](std::span<const double> s) {
+    return std::any_of(s.begin(), s.end(), [](double x) { return x != 0.0; });
+  };
+  if (!is_nonzero(bar_r1a) && !is_nonzero(bar_r1b) && !is_nonzero(bar_r2aa) &&
+      !is_nonzero(bar_r2ab) && !is_nonzero(bar_r2bb)) {
+    bar_t1a.assign(s1a, 0.0);
+    bar_t1b.assign(s1b, 0.0);
+    bar_t2aa.assign(s2aa, 0.0);
+    bar_t2ab.assign(s2ab, 0.0);
+    bar_t2bb.assign(s2bb, 0.0);
+    return true;
+  }
+
+  try {
+    st.release_fp32_cache();
+    // Enforce strict IEEE FP32 (CUBLAS_PEDANTIC_MATH, no TF32 truncation) on the shared handle.
+    check_cublas(tensor::borrowed_set_pedantic_math(st.ctx.blas_ctx.handle()),
+                 "borrowed_set_pedantic_math (UHF Lambda FP32)");
+
+    const std::size_t paa = (oa >= 2) ? (oa * (oa - 1) / 2) : 0;
+    const std::size_t pbb = (ob >= 2) ? (ob * (ob - 1) / 2) : 0;
+    const std::size_t pab = oa * ob;
+    const std::size_t max_ss_p = std::max(paa, pbb);
+    const std::size_t amp_elems = s1a + s1b + s2aa + s2ab + s2bb;
+    const std::size_t cuts_elems = vaa + vbb + s2aa + s2bb + ob * ob * vaa + oa * oa * vbb;
+    const std::size_t h_ladder_elems =
+        paa * vaa + pbb * vbb + pab * vab + paa * oa * oa + pbb * ob * ob + pab * oa * ob;
+
+    // Ensure FP64 hoisted state cuts match (t1, t2) once before casting to FP32.
+    const bool state_ok = st.state_matches_cache(t1a, t1b, t2aa, t2ab, t2bb);
+    const auto hplan64 = st.select_hoist_plan(/*fp32_aux=*/false, /*is_vjp=*/true, /*do_p=*/false);
+    if (hplan64.q_aux == 0) {
+      st.release_lambda_fp32_cache();
+      return false;
+    }
+
+    // Account for all FP32 cached + working buffers and FP64 accumulators under caller & VRAM
+    // limits.
+    const std::size_t integral_f32_elems =
+        st.d_foo_a.size() + st.d_fov_a.size() + st.d_fvv_a.size() + st.d_foo_b.size() +
+        st.d_fov_b.size() + st.d_fvv_b.size() + st.d_goooo_aa.size() + st.d_goooo_bb.size() +
+        st.d_goooo_ab.size() + st.d_gooov_aa.size() + st.d_gooov_bb.size() + st.d_gooov_ab.size() +
+        st.d_gooov_ba.size() + st.d_goovv_aa.size() + st.d_goovv_bb.size() + st.d_goovv_ab.size() +
+        st.d_govov_aa.size() + st.d_govov_bb.size() + st.d_govov_ab.size() + st.d_govov_ba.size() +
+        st.d_ba_ov.size() + st.d_ba_vv.size() + st.d_bb_ov.size() + st.d_bb_vv.size() + 1;
+    const std::size_t state_f32_elems = amp_elems + cuts_elems + h_ladder_elems;
+    const std::size_t work_f32_elems = amp_elems + cuts_elems +
+                                       2 * (paa * vaa + pbb * vbb + pab * vab) + paa * oa * oa +
+                                       pbb * ob * ob + pab * oa * ob;
+    const std::size_t needed_fp64_arena =
+        state_ok ? st.d_arena.size() : std::max(st.d_arena.size(), hplan64.fp64_arena);
+    const std::size_t new_fp64_arena_bytes =
+        (needed_fp64_arena > st.d_arena.size())
+            ? (needed_fp64_arena - st.d_arena.size()) * sizeof(double)
+            : 0;
+    const std::size_t fp64_bytes =
+        st.resident_integral_bytes() + (cuts_elems + h_ladder_elems + 3 * amp_elems + paa * vaa +
+                                        pbb * vbb + pab * vab + needed_fp64_arena) *
+                                           sizeof(double);
+
+    std::size_t free_bytes = 0, total_bytes = 0;
+    const bool have_meminfo = (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess);
+    const std::size_t already_f32_bytes =
+        (st.d_lam_f32_foo_a.size() + st.d_lam_f32_fov_a.size() + st.d_lam_f32_fvv_a.size() +
+         st.d_lam_f32_foo_b.size() + st.d_lam_f32_fov_b.size() + st.d_lam_f32_fvv_b.size() +
+         st.d_lam_f32_goooo_aa.size() + st.d_lam_f32_goooo_bb.size() +
+         st.d_lam_f32_goooo_ab.size() + st.d_lam_f32_gooov_aa.size() +
+         st.d_lam_f32_gooov_bb.size() + st.d_lam_f32_gooov_ab.size() +
+         st.d_lam_f32_gooov_ba.size() + st.d_lam_f32_goovv_aa.size() +
+         st.d_lam_f32_goovv_bb.size() + st.d_lam_f32_goovv_ab.size() +
+         st.d_lam_f32_govov_aa.size() + st.d_lam_f32_govov_bb.size() +
+         st.d_lam_f32_govov_ab.size() + st.d_lam_f32_govov_ba.size() + st.d_lam_f32_ba_ov.size() +
+         st.d_lam_f32_ba_vv.size() + st.d_lam_f32_bb_ov.size() + st.d_lam_f32_bb_vv.size() +
+         st.d_lam_f32_bar_e.size() + st.d_lam_f32_t1a.size() + st.d_lam_f32_t1b.size() +
+         st.d_lam_f32_t2aa.size() + st.d_lam_f32_t2ab.size() + st.d_lam_f32_t2bb.size() +
+         st.d_lam_f32_h_fvv_a.size() + st.d_lam_f32_h_fvv_b.size() + st.d_lam_f32_h_wex_aa.size() +
+         st.d_lam_f32_h_wex_bb.size() + st.d_lam_f32_h_wex_ba_b.size() +
+         st.d_lam_f32_h_wex_ab_a.size() + st.d_lam_f32_h_tau_aa_p.size() +
+         st.d_lam_f32_h_tau_bb_p.size() + st.d_lam_f32_h_tau_ab.size() +
+         st.d_lam_f32_h_h_aa_p.size() + st.d_lam_f32_h_h_bb_p.size() + st.d_lam_f32_h_h_ab.size() +
+         st.d_lam_f32_br1a.size() + st.d_lam_f32_br1b.size() + st.d_lam_f32_br2aa.size() +
+         st.d_lam_f32_br2ab.size() + st.d_lam_f32_br2bb.size() + st.d_lam_f32_bfvv_a.size() +
+         st.d_lam_f32_bfvv_b.size() + st.d_lam_f32_bwex_aa.size() + st.d_lam_f32_bwex_bb.size() +
+         st.d_lam_f32_bwex_ba_b.size() + st.d_lam_f32_bwex_ab_a.size() +
+         st.d_lam_f32_arena.size()) *
+        sizeof(float);
+
+    constexpr std::size_t kMaxF32TileBytes = 512ULL << 20;
+    auto fits_f32 = [&](std::size_t arena_elems) {
+      const std::size_t total_f32_bytes =
+          (integral_f32_elems + state_f32_elems + work_f32_elems + arena_elems) * sizeof(float);
+      if (st.device_memory_budget_bytes > 0 &&
+          fp64_bytes + total_f32_bytes > st.device_memory_budget_bytes) {
+        return false;
+      }
+      if (have_meminfo) {
+        const std::size_t need_extra =
+            new_fp64_arena_bytes +
+            (total_f32_bytes > already_f32_bytes ? (total_f32_bytes - already_f32_bytes) : 0);
+        if (need_extra > (free_bytes * 3) / 4) return false;
+      }
+      return true;
+    };
+
+    std::size_t base_f32_arena =
+        std::max(core_f32::df_uccsd_core_amp_vjp_fp32_arena_elements(oa, ob, va, vb, 0),
+                 hoist_f32::df_uccsd_hoist_core_combine_vjp_fp32_arena_elements(oa, ob, va, vb, 1));
+    if (!fits_f32(base_f32_arena)) {
+      st.release_lambda_fp32_cache();
+      return false;
+    }
+
+    // Select q_aux, (q_ss, p_ss), (q_ab, p_ab) for FP32 tiles within budget.
+    std::size_t q_aux = 0;
+    std::size_t cur_arena = base_f32_arena;
+    for (std::size_t qa = std::min<std::size_t>(n_aux, 64); qa >= 1; qa = (qa > 1) ? qa / 2 : 0) {
+      const std::size_t a =
+          hoist_f32::df_uccsd_hoist_aux_amp_vjp_fp32_arena_elements(oa, ob, va, vb, qa);
+      const std::size_t cand = std::max(cur_arena, a);
+      if ((qa == 1 || a * sizeof(float) <= kMaxF32TileBytes) && fits_f32(cand)) {
+        q_aux = qa;
+        cur_arena = cand;
+        break;
+      }
+    }
+    if (q_aux == 0) {
+      st.release_lambda_fp32_cache();
+      return false;
+    }
+
+    std::size_t q_ss = 1, p_ss = 1;
+    if (max_ss_p > 0) {
+      q_ss = 0;
+      for (std::size_t cp :
+           {max_ss_p, std::size_t{128}, std::size_t{64}, std::size_t{32}, std::size_t{16},
+            std::size_t{8}, std::size_t{4}, std::size_t{2}, std::size_t{1}}) {
+        const std::size_t pd = std::min(max_ss_p, cp);
+        if (pd == 0) continue;
+        bool picked = false;
+        for (std::size_t cq : {std::size_t{128}, std::size_t{64}, std::size_t{32}, std::size_t{16},
+                               std::size_t{8}, std::size_t{4}, std::size_t{2}, std::size_t{1}}) {
+          const std::size_t qd = std::min(n_aux, cq);
+          if (qd == 0) continue;
+          std::size_t t32 = 0;
+          auto add_ss = [&](std::size_t o_s, std::size_t v_s, std::size_t p_s) {
+            if (p_s == 0 || v_s == 0) return;
+            const std::size_t pds = std::min(p_s, pd);
+            const std::size_t vv_s = v_s * v_s, ov_s = o_s * v_s;
+            t32 = std::max(
+                t32, ss_f32::df_uccsd_ladder_ss_finalize_vjp_fp32_arena_elements(pds, o_s, v_s, 1));
+            t32 = std::max(t32, qd * (2 * vv_s + 3 * ov_s) + vv_s);
+          };
+          add_ss(oa, va, paa);
+          add_ss(ob, vb, pbb);
+          const std::size_t cand = std::max(cur_arena, t32);
+          if (((pd == 1 && qd == 1) || t32 * sizeof(float) <= kMaxF32TileBytes) && fits_f32(cand)) {
+            q_ss = qd;
+            p_ss = pd;
+            cur_arena = cand;
+            picked = true;
+            break;
+          }
+        }
+        if (picked) break;
+      }
+      if (q_ss == 0) {
+        st.release_lambda_fp32_cache();
+        return false;
+      }
+    }
+
+    std::size_t q_ab = 1, p_ab = 1;
+    if (pab > 0 && va > 0 && vb > 0) {
+      q_ab = 0;
+      const std::size_t oavb = oa * vb, vaob = va * ob;
+      for (std::size_t cp :
+           {pab, std::size_t{128}, std::size_t{64}, std::size_t{32}, std::size_t{16},
+            std::size_t{8}, std::size_t{4}, std::size_t{2}, std::size_t{1}}) {
+        const std::size_t pd = std::min(pab, cp);
+        if (pd == 0) continue;
+        bool picked = false;
+        for (std::size_t cq : {std::size_t{128}, std::size_t{64}, std::size_t{32}, std::size_t{16},
+                               std::size_t{8}, std::size_t{4}, std::size_t{2}, std::size_t{1}}) {
+          const std::size_t qd = std::min(n_aux, cq);
+          if (qd == 0) continue;
+          std::size_t t32 =
+              ab_f32::df_uccsd_ladder_ab_finalize_vjp_fp32_arena_elements(pd, oa, ob, va, vb, 1);
+          t32 = std::max(t32, qd * (vaa + vbb + vab + oavb + 2 * vaob + s1a + s1b) + vab);
+          const std::size_t cand = std::max(cur_arena, t32);
+          if (((pd == 1 && qd == 1) || t32 * sizeof(float) <= kMaxF32TileBytes) && fits_f32(cand)) {
+            q_ab = qd;
+            p_ab = pd;
+            cur_arena = cand;
+            picked = true;
+            break;
+          }
+        }
+        if (picked) break;
+      }
+      if (q_ab == 0) {
+        st.release_lambda_fp32_cache();
+        return false;
+      }
+    }
+
+    constexpr unsigned int kThreads = 256;
+    if (!state_ok) {
+      upload_into(st.d_t1a, t1a, st.ctx.stream);
+      upload_into(st.d_t1b, t1b, st.ctx.stream);
+      upload_into(st.d_t2aa, t2aa, st.ctx.stream);
+      upload_into(st.d_t2ab, t2ab, st.ctx.stream);
+      upload_into(st.d_t2bb, t2bb, st.ctx.stream);
+      st.d_arena.ensure_capacity(hplan64.fp64_arena);
+      st.ensure_hoist_buffers_and_zero_cuts();
+      st.d_h_tau_aa_p.ensure_capacity(paa * vaa);
+      st.d_h_tau_bb_p.ensure_capacity(pbb * vbb);
+      st.d_h_tau_ab.ensure_capacity(pab * vab);
+      if (paa * vaa > 0) {
+        k_uhf_pack_tau_ss_strict<double>
+            <<<static_cast<unsigned>((paa * vaa + kThreads - 1) / kThreads), kThreads, 0,
+               st.ctx.stream>>>(st.d_t1a.data(), st.d_t2aa.data(), st.d_h_tau_aa_p.data(), paa, oa,
+                                va);
+      }
+      if (pbb * vbb > 0) {
+        k_uhf_pack_tau_ss_strict<double>
+            <<<static_cast<unsigned>((pbb * vbb + kThreads - 1) / kThreads), kThreads, 0,
+               st.ctx.stream>>>(st.d_t1b.data(), st.d_t2bb.data(), st.d_h_tau_bb_p.data(), pbb, ob,
+                                vb);
+      }
+      if (pab * vab > 0) {
+        k_uhf_pack_tau_ab<double>
+            <<<static_cast<unsigned>((pab * vab + kThreads - 1) / kThreads), kThreads, 0,
+               st.ctx.stream>>>(st.d_t1a.data(), st.d_t1b.data(), st.d_t2ab.data(),
+                                st.d_h_tau_ab.data(), oa, ob, va, vb);
+      }
+      for (std::size_t q0 = 0; q0 < n_aux; q0 += hplan64.q_aux) {
+        const std::size_t qblk = std::min(hplan64.q_aux, n_aux - q0);
+        hoist_aot::df_uccsd_hoist_aux_tiled_Inputs ain{};
+        ain.ba_ov = st.d_ba_ov.data() + q0 * s1a;
+        ain.ba_vv = st.d_ba_vv.data() + q0 * vaa;
+        ain.bb_ov = st.d_bb_ov.data() + q0 * s1b;
+        ain.bb_vv = st.d_bb_vv.data() + q0 * vbb;
+        ain.t1a = st.d_t1a.data();
+        ain.t1b = st.d_t1b.data();
+        ain.t2aa = st.d_t2aa.data();
+        ain.t2ab = st.d_t2ab.data();
+        ain.t2bb = st.d_t2bb.data();
+        const auto aout = hoist_aot::run_df_uccsd_hoist_aux_tiled_cuda(
+            oa, ob, va, vb, qblk, ain, st.d_arena.data(), st.d_arena.size(),
+            st.ctx.blas_ctx.handle(), st.ctx.stream, st.ctx.d_nonfinite.data());
+        launch_axpy(st.d_h_fvv_a.data(), aout.fvv_a, vaa, st.ctx.stream);
+        launch_axpy(st.d_h_fvv_b.data(), aout.fvv_b, vbb, st.ctx.stream);
+        launch_axpy(st.d_h_wex_aa.data(), aout.wex_aa, s2aa, st.ctx.stream);
+        launch_axpy(st.d_h_wex_bb.data(), aout.wex_bb, s2bb, st.ctx.stream);
+        launch_axpy(st.d_h_wex_ba_b.data(), aout.wex_ba_b, ob * ob * vaa, st.ctx.stream);
+        launch_axpy(st.d_h_wex_ab_a.data(), aout.wex_ab_a, oa * oa * vbb, st.ctx.stream);
+      }
+      cublasHandle_t bh_hp = st.ctx.blas_ctx.handle();
+      auto build_hp_ss = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const double* bov,
+                             const double* tau_p, double* hp) {
+        if (p_tot == 0 || v_s == 0) return;
+        const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+        double* const g_buf = st.d_arena.data();
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += hplan64.q_ss) {
+          const std::size_t qblk = std::min(hplan64.q_ss, n_aux - q0);
+          for (std::size_t p0 = 0; p0 < p_tot; p0 += hplan64.p_ss) {
+            const std::size_t pblk = std::min(hplan64.p_ss, p_tot - p0);
+            const double* const tp = tau_p + p0 * vv_s;
+            double* const hp_sl = hp + p0 * oo_s;
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const double* const bov_q = bov + (q0 + qi) * ov_s;
+              uhf_rm_gemm_batched_f64(bh_hp, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
+                                      static_cast<long long>(vv_s), 0.0, g_buf,
+                                      static_cast<long long>(ov_s), pblk, "uhf_hp_ss G");
+              uhf_rm_gemm_f64(bh_hp, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0,
+                              hp_sl, "uhf_hp_ss H");
+            }
+          }
+        }
+      };
+      build_hp_ss(oa, va, paa, st.d_ba_ov.data(), st.d_h_tau_aa_p.data(), st.d_h_h_aa_p.data());
+      build_hp_ss(ob, vb, pbb, st.d_bb_ov.data(), st.d_h_tau_bb_p.data(), st.d_h_h_bb_p.data());
+      if (pab > 0 && va > 0 && vb > 0) {
+        const std::size_t oaob = oa * ob, oavb = oa * vb;
+        double* const g_buf = st.d_arena.data();
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += hplan64.q_ab) {
+          const std::size_t qblk = std::min(hplan64.q_ab, n_aux - q0);
+          for (std::size_t p0 = 0; p0 < pab; p0 += hplan64.p_ab) {
+            const std::size_t pblk = std::min(hplan64.p_ab, pab - p0);
+            const double* const tp = st.d_h_tau_ab.data() + p0 * vab;
+            double* const hp_sl = st.d_h_h_ab.data() + p0 * oaob;
+            for (std::size_t qi = 0; qi < qblk; ++qi) {
+              const double* const ba_q = st.d_ba_ov.data() + (q0 + qi) * s1a;
+              const double* const bb_q = st.d_bb_ov.data() + (q0 + qi) * s1b;
+              uhf_rm_gemm_batched_f64(bh_hp, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
+                                      static_cast<long long>(vab), 0.0, g_buf,
+                                      static_cast<long long>(oavb), pblk, "uhf_hp_ab G");
+              uhf_rm_gemm_f64(bh_hp, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
+                              "uhf_hp_ab H");
+            }
+          }
+        }
+      }
+      st.record_cached_state(t1a, t1b, t2aa, t2ab, t2bb);
+      st.lam_f32_state_ready = false;
+    }
+
+    auto cast_buf = [&](const CcDeviceBuffer<double>& src, CcDeviceBuffer<float>& dst) {
+      dst.ensure_capacity(src.size());
+      launch_uhf_cast_f64_to_f32(src.data(), dst.data(), src.size(), st.ctx.stream);
+    };
+
+    if (!st.lam_f32_integrals_ready) {
+      cast_buf(st.d_foo_a, st.d_lam_f32_foo_a);
+      cast_buf(st.d_fov_a, st.d_lam_f32_fov_a);
+      cast_buf(st.d_fvv_a, st.d_lam_f32_fvv_a);
+      cast_buf(st.d_foo_b, st.d_lam_f32_foo_b);
+      cast_buf(st.d_fov_b, st.d_lam_f32_fov_b);
+      cast_buf(st.d_fvv_b, st.d_lam_f32_fvv_b);
+      cast_buf(st.d_goooo_aa, st.d_lam_f32_goooo_aa);
+      cast_buf(st.d_goooo_bb, st.d_lam_f32_goooo_bb);
+      cast_buf(st.d_goooo_ab, st.d_lam_f32_goooo_ab);
+      cast_buf(st.d_gooov_aa, st.d_lam_f32_gooov_aa);
+      cast_buf(st.d_gooov_bb, st.d_lam_f32_gooov_bb);
+      cast_buf(st.d_gooov_ab, st.d_lam_f32_gooov_ab);
+      cast_buf(st.d_gooov_ba, st.d_lam_f32_gooov_ba);
+      cast_buf(st.d_goovv_aa, st.d_lam_f32_goovv_aa);
+      cast_buf(st.d_goovv_bb, st.d_lam_f32_goovv_bb);
+      cast_buf(st.d_goovv_ab, st.d_lam_f32_goovv_ab);
+      cast_buf(st.d_govov_aa, st.d_lam_f32_govov_aa);
+      cast_buf(st.d_govov_bb, st.d_lam_f32_govov_bb);
+      cast_buf(st.d_govov_ab, st.d_lam_f32_govov_ab);
+      cast_buf(st.d_govov_ba, st.d_lam_f32_govov_ba);
+      cast_buf(st.d_ba_ov, st.d_lam_f32_ba_ov);
+      cast_buf(st.d_ba_vv, st.d_lam_f32_ba_vv);
+      cast_buf(st.d_bb_ov, st.d_lam_f32_bb_ov);
+      cast_buf(st.d_bb_vv, st.d_lam_f32_bb_vv);
+      st.d_lam_f32_bar_e.ensure_capacity(1);
+      check_cuda(cudaMemsetAsync(st.d_lam_f32_bar_e.data(), 0, sizeof(float), st.ctx.stream),
+                 "zero d_lam_f32_bar_e");
+      st.lam_f32_integrals_ready = true;
+    }
+
+    if (!st.lam_f32_state_ready) {
+      upload_into(st.d_t1a, t1a, st.ctx.stream);
+      upload_into(st.d_t1b, t1b, st.ctx.stream);
+      upload_into(st.d_t2aa, t2aa, st.ctx.stream);
+      upload_into(st.d_t2ab, t2ab, st.ctx.stream);
+      upload_into(st.d_t2bb, t2bb, st.ctx.stream);
+      cast_buf(st.d_t1a, st.d_lam_f32_t1a);
+      cast_buf(st.d_t1b, st.d_lam_f32_t1b);
+      cast_buf(st.d_t2aa, st.d_lam_f32_t2aa);
+      cast_buf(st.d_t2ab, st.d_lam_f32_t2ab);
+      cast_buf(st.d_t2bb, st.d_lam_f32_t2bb);
+      cast_buf(st.d_h_fvv_a, st.d_lam_f32_h_fvv_a);
+      cast_buf(st.d_h_fvv_b, st.d_lam_f32_h_fvv_b);
+      cast_buf(st.d_h_wex_aa, st.d_lam_f32_h_wex_aa);
+      cast_buf(st.d_h_wex_bb, st.d_lam_f32_h_wex_bb);
+      cast_buf(st.d_h_wex_ba_b, st.d_lam_f32_h_wex_ba_b);
+      cast_buf(st.d_h_wex_ab_a, st.d_lam_f32_h_wex_ab_a);
+      cast_buf(st.d_h_tau_aa_p, st.d_lam_f32_h_tau_aa_p);
+      cast_buf(st.d_h_tau_bb_p, st.d_lam_f32_h_tau_bb_p);
+      cast_buf(st.d_h_tau_ab, st.d_lam_f32_h_tau_ab);
+      cast_buf(st.d_h_h_aa_p, st.d_lam_f32_h_h_aa_p);
+      cast_buf(st.d_h_h_bb_p, st.d_lam_f32_h_h_bb_p);
+      cast_buf(st.d_h_h_ab, st.d_lam_f32_h_h_ab);
+      st.lam_f32_state_ready = true;
+    }
+
+    upload_into(st.d_br1a, bar_r1a, st.ctx.stream);
+    upload_into(st.d_br1b, bar_r1b, st.ctx.stream);
+    upload_into(st.d_br2aa, bar_r2aa, st.ctx.stream);
+    upload_into(st.d_br2ab, bar_r2ab, st.ctx.stream);
+    upload_into(st.d_br2bb, bar_r2bb, st.ctx.stream);
+    cast_buf(st.d_br1a, st.d_lam_f32_br1a);
+    cast_buf(st.d_br1b, st.d_lam_f32_br1b);
+    cast_buf(st.d_br2aa, st.d_lam_f32_br2aa);
+    cast_buf(st.d_br2ab, st.d_lam_f32_br2ab);
+    cast_buf(st.d_br2bb, st.d_lam_f32_br2bb);
+
+    st.d_lam_f32_arena.ensure_capacity(cur_arena);
+    auto zero_out64 = [&](CcDeviceBuffer<double>& buf, std::size_t n) {
+      buf.ensure_capacity(n);
+      if (n > 0) {
+        check_cuda(cudaMemsetAsync(buf.data(), 0, n * sizeof(double), st.ctx.stream),
+                   "zero d_lam_bt");
+      }
+    };
+    zero_out64(st.d_lam_bt1a, s1a);
+    zero_out64(st.d_lam_bt1b, s1b);
+    zero_out64(st.d_lam_bt2aa, s2aa);
+    zero_out64(st.d_lam_bt2ab, s2ab);
+    zero_out64(st.d_lam_bt2bb, s2bb);
+
+    cublasHandle_t bh = st.ctx.blas_ctx.handle();
+
+    // 1. Core amplitude VJP in IEEE FP32 -> FP64 accumulators.
+    {
+      core_f32::df_uccsd_core_amp_vjp_fp32_Inputs ain{};
+      ain.bar_correlation_energy = st.d_lam_f32_bar_e.data();
+      ain.bar_r1a = st.d_lam_f32_br1a.data();
+      ain.bar_r1b = st.d_lam_f32_br1b.data();
+      ain.bar_r2aa = st.d_lam_f32_br2aa.data();
+      ain.bar_r2ab = st.d_lam_f32_br2ab.data();
+      ain.bar_r2bb = st.d_lam_f32_br2bb.data();
+      ain.foo_a = st.d_lam_f32_foo_a.data();
+      ain.foo_b = st.d_lam_f32_foo_b.data();
+      ain.fov_a = st.d_lam_f32_fov_a.data();
+      ain.fov_b = st.d_lam_f32_fov_b.data();
+      ain.fvv_a = st.d_lam_f32_fvv_a.data();
+      ain.fvv_b = st.d_lam_f32_fvv_b.data();
+      ain.goooo_aa = st.d_lam_f32_goooo_aa.data();
+      ain.goooo_ab = st.d_lam_f32_goooo_ab.data();
+      ain.goooo_bb = st.d_lam_f32_goooo_bb.data();
+      ain.gooov_aa = st.d_lam_f32_gooov_aa.data();
+      ain.gooov_ab = st.d_lam_f32_gooov_ab.data();
+      ain.gooov_ba = st.d_lam_f32_gooov_ba.data();
+      ain.gooov_bb = st.d_lam_f32_gooov_bb.data();
+      ain.goovv_aa = st.d_lam_f32_goovv_aa.data();
+      ain.goovv_ab = st.d_lam_f32_goovv_ab.data();
+      ain.goovv_bb = st.d_lam_f32_goovv_bb.data();
+      ain.govov_aa = st.d_lam_f32_govov_aa.data();
+      ain.govov_ab = st.d_lam_f32_govov_ab.data();
+      ain.govov_ba = st.d_lam_f32_govov_ba.data();
+      ain.govov_bb = st.d_lam_f32_govov_bb.data();
+      ain.t1a = st.d_lam_f32_t1a.data();
+      ain.t1b = st.d_lam_f32_t1b.data();
+      ain.t2aa = st.d_lam_f32_t2aa.data();
+      ain.t2ab = st.d_lam_f32_t2ab.data();
+      ain.t2bb = st.d_lam_f32_t2bb.data();
+      const auto aout = core_f32::run_df_uccsd_core_amp_vjp_fp32_cuda(
+          oa, ob, va, vb, 0, ain, st.d_lam_f32_arena.data(), st.d_lam_f32_arena.size(), bh,
+          st.ctx.stream, st.ctx.d_nonfinite.data());
+      work_acc += core_f32::df_uccsd_core_amp_vjp_fp32_contraction_work(oa, ob, va, vb, 0);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt1a.data(), aout.bar_t1a, s1a, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt1b.data(), aout.bar_t1b, s1b, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2aa.data(), aout.bar_t2aa, s2aa, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2ab.data(), aout.bar_t2ab, s2ab, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2bb.data(), aout.bar_t2bb, s2bb, st.ctx.stream);
+    }
+
+    // 2. Hoisted core combine VJP in IEEE FP32.
+    st.d_lam_f32_bfvv_a.ensure_capacity(vaa);
+    st.d_lam_f32_bfvv_b.ensure_capacity(vbb);
+    st.d_lam_f32_bwex_aa.ensure_capacity(s2aa);
+    st.d_lam_f32_bwex_bb.ensure_capacity(s2bb);
+    st.d_lam_f32_bwex_ba_b.ensure_capacity(ob * ob * vaa);
+    st.d_lam_f32_bwex_ab_a.ensure_capacity(oa * oa * vbb);
+    {
+      hoist_f32::df_uccsd_hoist_core_combine_vjp_fp32_Inputs hvin{};
+      hvin.bar_r1a = st.d_lam_f32_br1a.data();
+      hvin.bar_r1b = st.d_lam_f32_br1b.data();
+      hvin.bar_r2aa = st.d_lam_f32_br2aa.data();
+      hvin.bar_r2ab = st.d_lam_f32_br2ab.data();
+      hvin.bar_r2bb = st.d_lam_f32_br2bb.data();
+      hvin.fvv_a = st.d_lam_f32_h_fvv_a.data();
+      hvin.fvv_b = st.d_lam_f32_h_fvv_b.data();
+      hvin.t1a = st.d_lam_f32_t1a.data();
+      hvin.t1b = st.d_lam_f32_t1b.data();
+      hvin.t2aa = st.d_lam_f32_t2aa.data();
+      hvin.t2ab = st.d_lam_f32_t2ab.data();
+      hvin.t2bb = st.d_lam_f32_t2bb.data();
+      hvin.wex_aa = st.d_lam_f32_h_wex_aa.data();
+      hvin.wex_ab_a = st.d_lam_f32_h_wex_ab_a.data();
+      hvin.wex_ba_b = st.d_lam_f32_h_wex_ba_b.data();
+      hvin.wex_bb = st.d_lam_f32_h_wex_bb.data();
+      const auto hvout = hoist_f32::run_df_uccsd_hoist_core_combine_vjp_fp32_cuda(
+          oa, ob, va, vb, 1, hvin, st.d_lam_f32_arena.data(), st.d_lam_f32_arena.size(), bh,
+          st.ctx.stream, st.ctx.d_nonfinite.data());
+      work_acc +=
+          hoist_f32::df_uccsd_hoist_core_combine_vjp_fp32_contraction_work(oa, ob, va, vb, 1);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt1a.data(), hvout.bar_t1a, s1a, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt1b.data(), hvout.bar_t1b, s1b, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2aa.data(), hvout.bar_t2aa, s2aa, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2ab.data(), hvout.bar_t2ab, s2ab, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2bb.data(), hvout.bar_t2bb, s2bb, st.ctx.stream);
+      auto copy_f32 = [&](float* dst, const float* src, std::size_t n) {
+        if (n > 0) {
+          check_cuda(
+              cudaMemcpyAsync(dst, src, n * sizeof(float), cudaMemcpyDeviceToDevice, st.ctx.stream),
+              "copy f32 bar cut");
+        }
+      };
+      copy_f32(st.d_lam_f32_bfvv_a.data(), hvout.bar_fvv_a, vaa);
+      copy_f32(st.d_lam_f32_bfvv_b.data(), hvout.bar_fvv_b, vbb);
+      copy_f32(st.d_lam_f32_bwex_aa.data(), hvout.bar_wex_aa, s2aa);
+      copy_f32(st.d_lam_f32_bwex_bb.data(), hvout.bar_wex_bb, s2bb);
+      copy_f32(st.d_lam_f32_bwex_ba_b.data(), hvout.bar_wex_ba_b, ob * ob * vaa);
+      copy_f32(st.d_lam_f32_bwex_ab_a.data(), hvout.bar_wex_ab_a, oa * oa * vbb);
+    }
+
+    // 3. Hoisted Q-tiled auxiliary VJP in IEEE FP32.
+    for (std::size_t q0 = 0; q0 < n_aux; q0 += q_aux) {
+      const std::size_t qblk = std::min(q_aux, n_aux - q0);
+      hoist_f32::df_uccsd_hoist_aux_amp_vjp_fp32_Inputs avin{};
+      avin.ba_ov = st.d_lam_f32_ba_ov.data() + q0 * s1a;
+      avin.ba_vv = st.d_lam_f32_ba_vv.data() + q0 * vaa;
+      avin.bar_fvv_a = st.d_lam_f32_bfvv_a.data();
+      avin.bar_fvv_b = st.d_lam_f32_bfvv_b.data();
+      avin.bar_r1a_ovvv = st.d_lam_f32_br1a.data();
+      avin.bar_r1b_ovvv = st.d_lam_f32_br1b.data();
+      avin.bar_r2aa_lin_wc = st.d_lam_f32_br2aa.data();
+      avin.bar_r2ab_lin_wc = st.d_lam_f32_br2ab.data();
+      avin.bar_r2bb_lin_wc = st.d_lam_f32_br2bb.data();
+      avin.bar_wex_aa = st.d_lam_f32_bwex_aa.data();
+      avin.bar_wex_ab_a = st.d_lam_f32_bwex_ab_a.data();
+      avin.bar_wex_ba_b = st.d_lam_f32_bwex_ba_b.data();
+      avin.bar_wex_bb = st.d_lam_f32_bwex_bb.data();
+      avin.bb_ov = st.d_lam_f32_bb_ov.data() + q0 * s1b;
+      avin.bb_vv = st.d_lam_f32_bb_vv.data() + q0 * vbb;
+      avin.t1a = st.d_lam_f32_t1a.data();
+      avin.t1b = st.d_lam_f32_t1b.data();
+      avin.t2aa = st.d_lam_f32_t2aa.data();
+      avin.t2ab = st.d_lam_f32_t2ab.data();
+      avin.t2bb = st.d_lam_f32_t2bb.data();
+      const auto avout = hoist_f32::run_df_uccsd_hoist_aux_amp_vjp_fp32_cuda(
+          oa, ob, va, vb, qblk, avin, st.d_lam_f32_arena.data(), st.d_lam_f32_arena.size(), bh,
+          st.ctx.stream, st.ctx.d_nonfinite.data());
+      work_acc += hoist_f32::df_uccsd_hoist_aux_amp_vjp_fp32_contraction_work(oa, ob, va, vb, qblk);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt1a.data(), avout.bar_t1a, s1a, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt1b.data(), avout.bar_t1b, s1b, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2aa.data(), avout.bar_t2aa, s2aa, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2ab.data(), avout.bar_t2ab, s2ab, st.ctx.stream);
+      launch_uhf_accum_f32_to_f64(st.d_lam_bt2bb.data(), avout.bar_t2bb, s2bb, st.ctx.stream);
+    }
+
+    // 4. Strict i<j same-spin (aa & bb) ladder + Xooov VJP in IEEE FP32 -> FP64 accumulators.
+    auto run_ss_vjp_f32 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot, const float* bov,
+                              const float* bvv, const float* t1_f32, const double* t1_f64,
+                              const float* tau_p, const float* hp, const float* bar_r2,
+                              double* d_bt1_dst, double* d_bt2_dst) {
+      if (p_tot == 0 || v_s == 0 || (packed_lambda && v_s == 1)) return;
+      const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
+      CcDeviceBuffer<float> d_br2_p(p_tot * vv_s);
+      CcDeviceBuffer<float> d_scratch(p_tot * vv_s);
+      const float* const bar_y = packed_lambda ? d_br2_p.data() : d_scratch.data();
+      CcDeviceBuffer<float> d_bhp(p_tot * oo_s);
+      auto d_btau_p = make_zero_buf(p_tot * vv_s, st.ctx.stream);
+      StreamSyncOnUnwind ss_f32_guard(st.ctx.stream);
+
+      k_uhf_pack_bar_r2_ss_strict<float>
+          <<<static_cast<unsigned>((p_tot * vv_s + kThreads - 1) / kThreads), kThreads, 0,
+             st.ctx.stream>>>(bar_r2, d_br2_p.data(), p_tot, o_s, vv_s);
+      for (std::size_t p0 = 0; p0 < p_tot; p0 += p_ss) {
+        const std::size_t pblk = std::min(p_ss, p_tot - p0);
+        ss_f32::df_uccsd_ladder_ss_finalize_vjp_fp32_Inputs fvin{};
+        fvin.bar_r2_p = d_br2_p.data() + p0 * vv_s;
+        fvin.h_p = hp + p0 * oo_s;
+        fvin.t1 = t1_f32;
+        const auto fvout = ss_f32::run_df_uccsd_ladder_ss_finalize_vjp_fp32_cuda(
+            pblk, o_s, v_s, 1, fvin, st.d_lam_f32_arena.data(), st.d_lam_f32_arena.size(), bh,
+            st.ctx.stream, st.ctx.d_nonfinite.data());
+        work_acc +=
+            ss_f32::df_uccsd_ladder_ss_finalize_vjp_fp32_contraction_work(pblk, o_s, v_s, 1);
+        if (!packed_lambda) {
+          check_cuda(
+              cudaMemcpyAsync(d_scratch.data() + p0 * vv_s, fvout.bar_y_p,
+                              pblk * vv_s * sizeof(float), cudaMemcpyDeviceToDevice, st.ctx.stream),
+              "copy ss f32 bar_y_p");
+        }
+        check_cuda(
+            cudaMemcpyAsync(d_bhp.data() + p0 * oo_s, fvout.bar_h_p, pblk * oo_s * sizeof(float),
+                            cudaMemcpyDeviceToDevice, st.ctx.stream),
+            "copy ss f32 bar_h_p");
+        launch_uhf_accum_f32_to_f64(d_bt1_dst, fvout.bar_t1, ov_s, st.ctx.stream);
+      }
+
+      const float* tau_for_t1 = tau_p;
+      if (packed_lambda) {
+        k_uhf_tau_minus_transpose<float>
+            <<<static_cast<unsigned>((p_tot * vv_s + kThreads - 1) / kThreads), kThreads, 0,
+               st.ctx.stream>>>(tau_p, d_scratch.data(), p_tot, v_s);
+        tau_for_t1 = d_scratch.data();
+      }
+
+      float* const m_eff = st.d_lam_f32_arena.data();
+      float* const t_y = m_eff + q_ss * vv_s;
+      float* const buf_ov_1 = t_y + q_ss * vv_s;
+      float* const bt1_q = buf_ov_1 + q_ss * ov_s;
+      float* const buf_ov_2 = bt1_q + q_ss * ov_s;
+      float* const btau_tile = buf_ov_2 + q_ss * ov_s;
+      for (std::size_t q0 = 0; q0 < n_aux; q0 += q_ss) {
+        const std::size_t qblk = std::min(q_ss, n_aux - q0);
+        const float* const bov_q0 = bov + q0 * ov_s;
+        check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(float),
+                                   cudaMemcpyDeviceToDevice, st.ctx.stream),
+                   "copy ss_vjp_f32 m_eff");
+        uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, 0, bov_q0,
+                                static_cast<long long>(ov_s), 1.0f, m_eff,
+                                static_cast<long long>(vv_s), qblk, "uhf_ss_vjp_f32 m_eff");
+        check_cuda(cudaMemsetAsync(bt1_q, 0, qblk * ov_s * sizeof(float), st.ctx.stream),
+                   "zero ss_vjp_f32 bt1_q");
+        for (std::size_t p = 0; p < p_tot; ++p) {
+          const float* const byp_p = bar_y + p * vv_s;
+          const float* const bhp_p = d_bhp.data() + p * oo_s;
+          const float* const tau_sl = tau_for_t1 + p * vv_s;
+          uhf_rm_gemm_batched_f32(bh, false, false, v_s, v_s, v_s, 1.0f, byp_p, 0, m_eff,
+                                  static_cast<long long>(vv_s), 0.0f, t_y,
+                                  static_cast<long long>(vv_s), qblk, "uhf_ss_vjp_f32 T_y");
+          uhf_rm_gemm_f32(bh, true, false, v_s, v_s, qblk * v_s, 1.0f, m_eff, t_y, 0.0f, btau_tile,
+                          "uhf_ss_vjp_f32 btau_y");
+          uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, o_s, 1.0f, bhp_p, 0, bov_q0,
+                                  static_cast<long long>(ov_s), 0.0f, buf_ov_1,
+                                  static_cast<long long>(ov_s), qblk, "uhf_ss_vjp_f32 T_h");
+          uhf_rm_gemm_f32(bh, true, false, v_s, v_s, qblk * o_s, 1.0f, bov_q0, buf_ov_1, 1.0f,
+                          btau_tile, "uhf_ss_vjp_f32 btau_h");
+          launch_uhf_accum_f32_to_f64(d_btau_p.data() + p * vv_s, btau_tile, vv_s, st.ctx.stream);
+          uhf_rm_gemm_f32(bh, false, false, qblk * o_s, v_s, v_s, 1.0f, bov_q0, tau_sl, 0.0f,
+                          buf_ov_1, "uhf_ss_vjp_f32 GL");
+          uhf_rm_gemm_batched_f32(bh, false, true, o_s, v_s, v_s, -1.0f, buf_ov_1,
+                                  static_cast<long long>(ov_s), t_y, static_cast<long long>(vv_s),
+                                  1.0f, bt1_q, static_cast<long long>(ov_s), qblk,
+                                  "uhf_ss_vjp_f32 bt1_1");
+          if (!packed_lambda) {
+            uhf_rm_gemm_batched_f32(bh, false, true, v_s, o_s, v_s, 1.0f, tau_sl, 0, bov_q0,
+                                    static_cast<long long>(ov_s), 0.0f, buf_ov_1,
+                                    static_cast<long long>(ov_s), qblk, "uhf_ss_vjp_f32 GR");
+            uhf_rm_gemm_batched_f32(bh, false, false, v_s, o_s, v_s, 1.0f, m_eff,
+                                    static_cast<long long>(vv_s), buf_ov_1,
+                                    static_cast<long long>(ov_s), 0.0f, buf_ov_2,
+                                    static_cast<long long>(ov_s), qblk, "uhf_ss_vjp_f32 S2");
+            uhf_rm_gemm_batched_f32(bh, true, false, o_s, v_s, v_s, -1.0f, buf_ov_2,
+                                    static_cast<long long>(ov_s), byp_p, 0, 1.0f, bt1_q,
+                                    static_cast<long long>(ov_s), qblk, "uhf_ss_vjp_f32 bt1_2");
+          }
+        }
+        launch_uhf_reduce_sum_p_f32_to_f64(bt1_q, d_bt1_dst, qblk, ov_s, st.ctx.stream);
+        const std::size_t ovv = o_s * vv_s;
+        work_acc +=
+            qblk * (ovv + p_tot * (2 * v_s * vv_s + oo_s * v_s + (packed_lambda ? 3 : 6) * ovv));
+      }
+
+      k_uhf_pullback_bar_tau_ss_t2<<<static_cast<unsigned>((p_tot * vv_s + kThreads - 1) /
+                                                           kThreads),
+                                     kThreads, 0, st.ctx.stream>>>(d_btau_p.data(), d_bt2_dst,
+                                                                   p_tot, o_s, v_s);
+      k_uhf_pullback_bar_tau_ss_t1<<<static_cast<unsigned>((ov_s + kThreads - 1) / kThreads),
+                                     kThreads, 0, st.ctx.stream>>>(d_btau_p.data(), t1_f64,
+                                                                   d_bt1_dst, o_s, v_s);
+      check_cuda(cudaStreamSynchronize(st.ctx.stream), "eval_residual_vjp_fp32 ss sync");
+      ss_f32_guard.dismiss();
+    };
+
+    run_ss_vjp_f32(oa, va, paa, st.d_lam_f32_ba_ov.data(), st.d_lam_f32_ba_vv.data(),
+                   st.d_lam_f32_t1a.data(), st.d_t1a.data(), st.d_lam_f32_h_tau_aa_p.data(),
+                   st.d_lam_f32_h_h_aa_p.data(), st.d_lam_f32_br2aa.data(), st.d_lam_bt1a.data(),
+                   st.d_lam_bt2aa.data());
+    run_ss_vjp_f32(ob, vb, pbb, st.d_lam_f32_bb_ov.data(), st.d_lam_f32_bb_vv.data(),
+                   st.d_lam_f32_t1b.data(), st.d_t1b.data(), st.d_lam_f32_h_tau_bb_p.data(),
+                   st.d_lam_f32_h_h_bb_p.data(), st.d_lam_f32_br2bb.data(), st.d_lam_bt1b.data(),
+                   st.d_lam_bt2bb.data());
+
+    // 5. Opposite-spin (ab) ladder + Xooov VJP in IEEE FP32 -> FP64 accumulators.
+    if (pab > 0 && va > 0 && vb > 0) {
+      CcDeviceBuffer<float> d_byp(packed_lambda ? 0 : pab * vab);
+      const float* const bar_y = packed_lambda ? st.d_lam_f32_br2ab.data() : d_byp.data();
+      CcDeviceBuffer<float> d_bhp(pab * oa * ob);
+      auto d_btau_ab = make_zero_buf(pab * vab, st.ctx.stream);
+      StreamSyncOnUnwind ab_f32_guard(st.ctx.stream);
+      for (std::size_t p0 = 0; p0 < pab; p0 += p_ab) {
+        const std::size_t pblk = std::min(p_ab, pab - p0);
+        ab_f32::df_uccsd_ladder_ab_finalize_vjp_fp32_Inputs fvin{};
+        fvin.bar_r2_p = st.d_lam_f32_br2ab.data() + p0 * vab;
+        fvin.h_p = st.d_lam_f32_h_h_ab.data() + p0 * oa * ob;
+        fvin.t1a = st.d_lam_f32_t1a.data();
+        fvin.t1b = st.d_lam_f32_t1b.data();
+        const auto fvout = ab_f32::run_df_uccsd_ladder_ab_finalize_vjp_fp32_cuda(
+            pblk, oa, ob, va, vb, 1, fvin, st.d_lam_f32_arena.data(), st.d_lam_f32_arena.size(), bh,
+            st.ctx.stream, st.ctx.d_nonfinite.data());
+        work_acc +=
+            ab_f32::df_uccsd_ladder_ab_finalize_vjp_fp32_contraction_work(pblk, oa, ob, va, vb, 1);
+        if (!packed_lambda) {
+          check_cuda(
+              cudaMemcpyAsync(d_byp.data() + p0 * vab, fvout.bar_y_p, pblk * vab * sizeof(float),
+                              cudaMemcpyDeviceToDevice, st.ctx.stream),
+              "copy ab f32 bar_y_p");
+        }
+        check_cuda(cudaMemcpyAsync(d_bhp.data() + p0 * oa * ob, fvout.bar_h_p,
+                                   pblk * oa * ob * sizeof(float), cudaMemcpyDeviceToDevice,
+                                   st.ctx.stream),
+                   "copy ab f32 bar_h_p");
+        launch_uhf_accum_f32_to_f64(st.d_lam_bt1a.data(), fvout.bar_t1a, s1a, st.ctx.stream);
+        launch_uhf_accum_f32_to_f64(st.d_lam_bt1b.data(), fvout.bar_t1b, s1b, st.ctx.stream);
+      }
+
+      const std::size_t oaob = oa * ob, oavb = oa * vb, vaob = va * ob;
+      float* const ma = st.d_lam_f32_arena.data();
+      float* const mb = ma + q_ab * vaa;
+      float* const t_y = mb + q_ab * vbb;
+      float* const buf_oavb = t_y + q_ab * vab;
+      float* const buf_vaob_1 = buf_oavb + q_ab * oavb;
+      float* const buf_vaob_2 = buf_vaob_1 + q_ab * vaob;
+      float* const bt1a_q = buf_vaob_2 + q_ab * vaob;
+      float* const bt1b_q = bt1a_q + q_ab * s1a;
+      float* const btau_tile = bt1b_q + q_ab * s1b;
+      for (std::size_t q0 = 0; q0 < n_aux; q0 += q_ab) {
+        const std::size_t qblk = std::min(q_ab, n_aux - q0);
+        const float* const ba_q0 = st.d_lam_f32_ba_ov.data() + q0 * s1a;
+        const float* const bb_q0 = st.d_lam_f32_bb_ov.data() + q0 * s1b;
+        check_cuda(
+            cudaMemcpyAsync(ma, st.d_lam_f32_ba_vv.data() + q0 * vaa, qblk * vaa * sizeof(float),
+                            cudaMemcpyDeviceToDevice, st.ctx.stream),
+            "copy ab_vjp_f32 ma");
+        check_cuda(
+            cudaMemcpyAsync(mb, st.d_lam_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
+                            cudaMemcpyDeviceToDevice, st.ctx.stream),
+            "copy ab_vjp_f32 mb");
+        uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, st.d_lam_f32_t1a.data(), 0,
+                                ba_q0, static_cast<long long>(s1a), 1.0f, ma,
+                                static_cast<long long>(vaa), qblk, "uhf_ab_vjp_f32 ma");
+        uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, st.d_lam_f32_t1b.data(), 0,
+                                bb_q0, static_cast<long long>(s1b), 1.0f, mb,
+                                static_cast<long long>(vbb), qblk, "uhf_ab_vjp_f32 mb");
+        check_cuda(cudaMemsetAsync(bt1a_q, 0, qblk * s1a * sizeof(float), st.ctx.stream),
+                   "zero ab_vjp_f32 bt1a_q");
+        check_cuda(cudaMemsetAsync(bt1b_q, 0, qblk * s1b * sizeof(float), st.ctx.stream),
+                   "zero ab_vjp_f32 bt1b_q");
+        for (std::size_t p = 0; p < pab; ++p) {
+          const float* const byp_p = bar_y + p * vab;
+          const float* const bhp_p = d_bhp.data() + p * oaob;
+          const float* const tau_sl = st.d_lam_f32_h_tau_ab.data() + p * vab;
+          uhf_rm_gemm_batched_f32(bh, false, false, va, vb, vb, 1.0f, byp_p, 0, mb,
+                                  static_cast<long long>(vbb), 0.0f, t_y,
+                                  static_cast<long long>(vab), qblk, "uhf_ab_vjp_f32 T_y");
+          uhf_rm_gemm_f32(bh, true, false, va, vb, qblk * va, 1.0f, ma, t_y, 0.0f, btau_tile,
+                          "uhf_ab_vjp_f32 btau_y");
+          uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, ob, 1.0f, bhp_p, 0, bb_q0,
+                                  static_cast<long long>(s1b), 0.0f, buf_oavb,
+                                  static_cast<long long>(oavb), qblk, "uhf_ab_vjp_f32 T_h");
+          uhf_rm_gemm_f32(bh, true, false, va, vb, qblk * oa, 1.0f, ba_q0, buf_oavb, 1.0f,
+                          btau_tile, "uhf_ab_vjp_f32 btau_h");
+          launch_uhf_accum_f32_to_f64(d_btau_ab.data() + p * vab, btau_tile, vab, st.ctx.stream);
+          uhf_rm_gemm_f32(bh, false, false, qblk * oa, vb, va, 1.0f, ba_q0, tau_sl, 0.0f, buf_oavb,
+                          "uhf_ab_vjp_f32 GL");
+          uhf_rm_gemm_batched_f32(bh, false, true, oa, va, vb, -1.0f, buf_oavb,
+                                  static_cast<long long>(oavb), t_y, static_cast<long long>(vab),
+                                  1.0f, bt1a_q, static_cast<long long>(s1a), qblk,
+                                  "uhf_ab_vjp_f32 bt1a");
+          uhf_rm_gemm_batched_f32(bh, false, true, va, ob, vb, 1.0f, tau_sl, 0, bb_q0,
+                                  static_cast<long long>(s1b), 0.0f, buf_vaob_1,
+                                  static_cast<long long>(vaob), qblk, "uhf_ab_vjp_f32 GR");
+          uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, ma,
+                                  static_cast<long long>(vaa), buf_vaob_1,
+                                  static_cast<long long>(vaob), 0.0f, buf_vaob_2,
+                                  static_cast<long long>(vaob), qblk, "uhf_ab_vjp_f32 Sb");
+          uhf_rm_gemm_batched_f32(bh, true, false, ob, vb, va, -1.0f, buf_vaob_2,
+                                  static_cast<long long>(vaob), byp_p, 0, 1.0f, bt1b_q,
+                                  static_cast<long long>(s1b), qblk, "uhf_ab_vjp_f32 bt1b");
+        }
+        launch_uhf_reduce_sum_p_f32_to_f64(bt1a_q, st.d_lam_bt1a.data(), qblk, s1a, st.ctx.stream);
+        launch_uhf_reduce_sum_p_f32_to_f64(bt1b_q, st.d_lam_bt1b.data(), qblk, s1b, st.ctx.stream);
+        work_acc +=
+            ab_aot::df_uccsd_ladder_ab_tile_amp_vjp_contraction_work(pab, oa, ob, va, vb, qblk);
+      }
+
+      launch_axpy(st.d_lam_bt2ab.data(), d_btau_ab.data(), s2ab, st.ctx.stream);
+      k_uhf_pullback_bar_tau_ab_t1a<<<static_cast<unsigned>((s1a + kThreads - 1) / kThreads),
+                                      kThreads, 0, st.ctx.stream>>>(
+          d_btau_ab.data(), st.d_t1b.data(), st.d_lam_bt1a.data(), oa, ob, va, vb);
+      k_uhf_pullback_bar_tau_ab_t1b<<<static_cast<unsigned>((s1b + kThreads - 1) / kThreads),
+                                      kThreads, 0, st.ctx.stream>>>(
+          d_btau_ab.data(), st.d_t1a.data(), st.d_lam_bt1b.data(), oa, ob, va, vb);
+      check_cuda(cudaStreamSynchronize(st.ctx.stream), "eval_residual_vjp_fp32 ab sync");
+      ab_f32_guard.dismiss();
+    }
+
+    bar_t1a.assign(s1a, 0.0);
+    bar_t1b.assign(s1b, 0.0);
+    bar_t2aa.assign(s2aa, 0.0);
+    bar_t2ab.assign(s2ab, 0.0);
+    bar_t2bb.assign(s2bb, 0.0);
+    download_into(bar_t1a, st.d_lam_bt1a.data(), st.ctx.stream);
+    download_into(bar_t1b, st.d_lam_bt1b.data(), st.ctx.stream);
+    download_into(bar_t2aa, st.d_lam_bt2aa.data(), st.ctx.stream);
+    download_into(bar_t2ab, st.d_lam_bt2ab.data(), st.ctx.stream);
+    download_into(bar_t2bb, st.d_lam_bt2bb.data(), st.ctx.stream);
+    st.ctx.sync_and_check_finite("UhfCcsdCudaEngine::eval_residual_vjp_fp32");
+
+    auto all_finite = [](const std::vector<double>& v) {
+      return std::all_of(v.begin(), v.end(), [](double x) { return std::isfinite(x); });
+    };
+    if (!all_finite(bar_t1a) || !all_finite(bar_t1b) || !all_finite(bar_t2aa) ||
+        !all_finite(bar_t2ab) || !all_finite(bar_t2bb)) {
+      st.release_lambda_fp32_cache();
+      return false;
+    }
+    return true;
+  } catch (...) {
+    (void)cudaGetLastError();
+    if (st.ctx.stream != nullptr && st.ctx.d_nonfinite.data() != nullptr) {
+      (void)cudaMemsetAsync(st.ctx.d_nonfinite.data(), 0, sizeof(int), st.ctx.stream);
+      (void)cudaStreamSynchronize(st.ctx.stream);
+    }
+    st.release_lambda_fp32_cache();
+    return false;
+  }
 }
 
 void UhfCcsdCudaEngine::eval_triples(
     std::span<const double> eps_oa, std::span<const double> eps_va, std::span<const double> eps_ob,
     std::span<const double> eps_vb, std::span<const double> t1a, std::span<const double> t1b,
     std::span<const double> t2aa, std::span<const double> t2ab, std::span<const double> t2bb,
-    std::span<const double> fov_a, std::span<const double> fov_b, bool do_rev,
+    std::span<const double> fov_a, std::span<const double> fov_b, UhfTriplesPass pass,
     std::span<const double> w_occ_a, std::span<const double> w_occ_b, double& e_total_out,
     std::array<double, 4>& sector_energies_out, std::array<double, 4>& sector_triples_out,
     std::vector<double>& e_occ_a_out, std::vector<double>& e_occ_b_out,
     std::vector<double>* bar_t1a, std::vector<double>* bar_t1b, std::vector<double>* bar_t2aa,
     std::vector<double>* bar_t2ab, std::vector<double>* bar_t2bb, UccsdIntegralCotangentsView* bg,
     std::size_t& work_acc) {
+  const bool do_rev = pass != UhfTriplesPass::Energy;
+  const bool do_energy = pass != UhfTriplesPass::WeightedAdjoint;
   (void)fov_a;
   (void)fov_b;
   namespace ss_aot = generativeqc::cc::uhf_triples_ss_cuda_aot;
   namespace aab_aot = generativeqc::cc::uhf_triples_aab_cuda_aot;
   auto& st = *impl_;
+  st.release_hoist_scratch();
+  st.release_fp32_cache();
+  st.release_lambda_fp32_cache();
   const std::size_t oa = st.oa, ob = st.ob, va = st.va, vb = st.vb, n_aux = st.n_aux;
 
   e_total_out = 0.0;
@@ -890,6 +4630,31 @@ void UhfCcsdCudaEngine::eval_triples(
   d_c_tmp = CcDeviceBuffer<double>(vmax * vmax * vmax);
   d_bar_c_tmp = CcDeviceBuffer<double>(do_rev ? vmax * vmax * vmax : 0);
 
+  const std::size_t rev_accum_bytes =
+      do_rev ? (oa * va + ob * vb + oa * oa * va * va + oa * ob * va * vb + ob * ob * vb * vb + oa +
+                ob + va + vb + oa * va + ob * vb + oa * oa * va * va + oa * ob * va * vb +
+                ob * ob * vb * vb + oa * oa * oa * va + oa * ob * oa * vb + ob * oa * ob * va +
+                ob * ob * ob * vb + n_aux * (oa * va + va * va + ob * vb + vb * vb)) *
+                   sizeof(double)
+             : 0;
+  auto compute_triples_cache_cap = [&](std::size_t channel_extra_bytes) -> std::size_t {
+    constexpr std::size_t kMaxTriplesSlabCacheBytes = 9216ULL
+                                                      << 20;  // 9 GiB cap (strictly budget-bounded)
+    std::size_t free_bytes = 0, total_bytes = 0;
+    if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) return 0;
+    std::size_t cap = std::min<std::size_t>(free_bytes / 2, kMaxTriplesSlabCacheBytes);
+    if (st.device_memory_budget_bytes > 0) {
+      const std::size_t base_bytes = st.resident_integral_bytes() + rev_accum_bytes +
+                                     (do_rev ? 2ULL : 1ULL) * vmax * vmax * vmax * sizeof(double) +
+                                     channel_extra_bytes;
+      const std::size_t rem = (st.device_memory_budget_bytes > base_bytes)
+                                  ? (st.device_memory_budget_bytes - base_bytes)
+                                  : 0;
+      cap = std::min(cap, rem);
+    }
+    return cap;
+  };
+
   const double one = 1.0, zero = 0.0;
   auto build_govvv_slab_gpu = [&](std::size_t o_s, std::size_t v_s, std::size_t v_t, std::size_t m,
                                   bool same_spin, const double* d_b_ov_s, const double* d_b_vv_t,
@@ -953,6 +4718,7 @@ void UhfCcsdCudaEngine::eval_triples(
         }
     sector_triples_out[sec_idx] = static_cast<double>(eo_sum_h.size());
     CcDeviceBuffer<double> d_eo_sum, d_w;
+    CcDeviceBuffer<double> d_g_cache, d_bg_cache;
     CcDeviceBuffer<double> d_gi, d_gj, d_gk, d_bgi, d_bgj;
     StreamSyncOnUnwind channel_guard(st.ctx.stream);
     d_eo_sum = upload_span(eo_sum_h, st.ctx.stream);
@@ -964,27 +4730,75 @@ void UhfCcsdCudaEngine::eval_triples(
     const std::size_t p_work = ss_aot::uhf_triple_ss_primal_contraction_work(o, v);
     const std::size_t v_work = do_rev ? ss_aot::uhf_triple_ss_vjp_contraction_work(o, v) : 0;
 
-    d_gi = CcDeviceBuffer<double>(vvv);
-    d_gj = CcDeviceBuffer<double>(vvv);
-    d_gk = CcDeviceBuffer<double>(vvv);
-    if (do_rev) {
-      d_bgi = CcDeviceBuffer<double>(vvv);
-      d_bgj = CcDeviceBuffer<double>(vvv);
+    // Dynamic memory-budgeted (V, bar_V) slab cache supporting partial-slot fallback.
+    // Caches highest-index occupied orbitals [ss_cache_start, o) first because inner k/j
+    // loops access larger indices O(o^2) times. RAII buffers free immediately on channel exit.
+    const std::size_t ss_slot_bytes = vvv * sizeof(double) * (do_rev ? 2ULL : 1ULL);
+    const std::size_t ss_fallback_bytes = vvv * sizeof(double) * (do_rev ? 5ULL : 3ULL);
+    const std::size_t ss_cap_bytes = compute_triples_cache_cap(arena_sz * sizeof(double));
+    std::size_t ss_cache_slots = 0;
+    if (ss_slot_bytes > 0 && ss_cap_bytes >= o * ss_slot_bytes) {
+      ss_cache_slots = o;
+    } else if (ss_slot_bytes > 0 && ss_cap_bytes > ss_fallback_bytes) {
+      ss_cache_slots = std::min<std::size_t>(o, (ss_cap_bytes - ss_fallback_bytes) / ss_slot_bytes);
+    }
+    const bool need_ss_fallback = (ss_cache_slots < o);
+    const std::size_t ss_cache_start = o - ss_cache_slots;
+
+    d_g_cache = CcDeviceBuffer<double>(ss_cache_slots * vvv);
+    d_bg_cache = CcDeviceBuffer<double>((ss_cache_slots > 0 && do_rev) ? ss_cache_slots * vvv : 0);
+    d_gi = CcDeviceBuffer<double>(need_ss_fallback ? vvv : 0);
+    d_gj = CcDeviceBuffer<double>(need_ss_fallback ? vvv : 0);
+    d_gk = CcDeviceBuffer<double>(need_ss_fallback ? vvv : 0);
+    d_bgi = CcDeviceBuffer<double>((need_ss_fallback && do_rev) ? vvv : 0);
+    d_bgj = CcDeviceBuffer<double>((need_ss_fallback && do_rev) ? vvv : 0);
+
+    if (ss_cache_slots > 0) {
+      for (std::size_t m = ss_cache_start; m < o; ++m) {
+        build_govvv_slab_gpu(o, v, v, m, true, d_b_ov, d_b_vv,
+                             d_g_cache.data() + (m - ss_cache_start) * vvv);
+      }
+      if (do_rev) {
+        check_cuda(cudaMemsetAsync(d_bg_cache.data(), 0, ss_cache_slots * vvv * sizeof(double),
+                                   st.ctx.stream),
+                   "zero d_bg_cache");
+      }
     }
 
     std::size_t idx = 0;
     for (std::size_t i = 0; i < o; ++i) {
-      build_govvv_slab_gpu(o, v, v, i, true, d_b_ov, d_b_vv, d_gi.data());
-      if (do_rev)
-        check_cuda(cudaMemsetAsync(d_bgi.data(), 0, vvv * sizeof(double), st.ctx.stream),
-                   "zero d_bgi");
-      for (std::size_t j = i + 1; j < o; ++j) {
-        build_govvv_slab_gpu(o, v, v, j, true, d_b_ov, d_b_vv, d_gj.data());
+      const bool i_cached = (i >= ss_cache_start);
+      const double* gi_ptr =
+          i_cached ? (d_g_cache.data() + (i - ss_cache_start) * vvv) : d_gi.data();
+      double* bgi_ptr =
+          do_rev ? (i_cached ? (d_bg_cache.data() + (i - ss_cache_start) * vvv) : d_bgi.data())
+                 : nullptr;
+      if (!i_cached) {
+        build_govvv_slab_gpu(o, v, v, i, true, d_b_ov, d_b_vv, d_gi.data());
         if (do_rev)
-          check_cuda(cudaMemsetAsync(d_bgj.data(), 0, vvv * sizeof(double), st.ctx.stream),
-                     "zero d_bgj");
+          check_cuda(cudaMemsetAsync(d_bgi.data(), 0, vvv * sizeof(double), st.ctx.stream),
+                     "zero d_bgi");
+      }
+      for (std::size_t j = i + 1; j < o; ++j) {
+        const bool j_cached = (j >= ss_cache_start);
+        const double* gj_ptr =
+            j_cached ? (d_g_cache.data() + (j - ss_cache_start) * vvv) : d_gj.data();
+        double* bgj_ptr =
+            do_rev ? (j_cached ? (d_bg_cache.data() + (j - ss_cache_start) * vvv) : d_bgj.data())
+                   : nullptr;
+        if (!j_cached) {
+          build_govvv_slab_gpu(o, v, v, j, true, d_b_ov, d_b_vv, d_gj.data());
+          if (do_rev)
+            check_cuda(cudaMemsetAsync(d_bgj.data(), 0, vvv * sizeof(double), st.ctx.stream),
+                       "zero d_bgj");
+        }
         for (std::size_t k = j + 1; k < o; ++k) {
-          build_govvv_slab_gpu(o, v, v, k, true, d_b_ov, d_b_vv, d_gk.data());
+          const bool k_cached = (k >= ss_cache_start);
+          const double* gk_ptr =
+              k_cached ? (d_g_cache.data() + (k - ss_cache_start) * vvv) : d_gk.data();
+          if (!k_cached) {
+            build_govvv_slab_gpu(o, v, v, k, true, d_b_ov, d_b_vv, d_gk.data());
+          }
           ss_aot::uhf_triple_ss_primal_Inputs pin{};
           pin.e_o_sum = d_eo_sum.data() + idx;
           pin.eps_v = d_eps_v;
@@ -997,9 +4811,9 @@ void UhfCcsdCudaEngine::eval_triples(
           pin.goovv_ij = d_goovv + (i * o + j) * vv;
           pin.goovv_jk = d_goovv + (j * o + k) * vv;
           pin.goovv_ki = d_goovv + (k * o + i) * vv;
-          pin.govvv_i = d_gi.data();
-          pin.govvv_j = d_gj.data();
-          pin.govvv_k = d_gk.data();
+          pin.govvv_i = gi_ptr;
+          pin.govvv_j = gj_ptr;
+          pin.govvv_k = gk_ptr;
           pin.t1_i = d_t1 + i * v;
           pin.t1_j = d_t1 + j * v;
           pin.t1_k = d_t1 + k * v;
@@ -1009,12 +4823,14 @@ void UhfCcsdCudaEngine::eval_triples(
           pin.t2_ij = d_t2 + (i * o + j) * vv;
           pin.t2_jk = d_t2 + (j * o + k) * vv;
           pin.t2_ki = d_t2 + (k * o + i) * vv;
-          const auto pout = ss_aot::run_uhf_triple_ss_primal_cuda(
-              o, v, pin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
-              st.ctx.stream, st.ctx.d_nonfinite.data());
-          k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
-              pout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_s, d_e_occ_s);
-          work_acc += p_work;
+          if (do_energy && !do_rev) {
+            const auto pout = ss_aot::run_uhf_triple_ss_primal_cuda(
+                o, v, pin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                st.ctx.stream, st.ctx.d_nonfinite.data());
+            k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
+                pout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_s, d_e_occ_s);
+            work_acc += p_work;
+          }
 
           if (do_rev) {
             ss_aot::uhf_triple_ss_vjp_Inputs vin{};
@@ -1046,6 +4862,10 @@ void UhfCcsdCudaEngine::eval_triples(
                 o, v, vin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
                 st.ctx.stream, st.ctx.d_nonfinite.data());
             work_acc += v_work;
+            if (do_energy) {
+              k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
+                  vout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_s, d_e_occ_s);
+            }
             k_cc_accum_diag_o_triple<<<1, 1, 0, st.ctx.stream>>>(vout.bar_e_o_sum, i, j, k, d_beo,
                                                                  d_beo);
             launch_axpy(d_bev, vout.bar_eps_v, v, st.ctx.stream);
@@ -1058,10 +4878,15 @@ void UhfCcsdCudaEngine::eval_triples(
             launch_axpy(d_bgoovv + (i * o + j) * vv, vout.bar_goovv_ij, vv, st.ctx.stream);
             launch_axpy(d_bgoovv + (j * o + k) * vv, vout.bar_goovv_jk, vv, st.ctx.stream);
             launch_axpy(d_bgoovv + (k * o + i) * vv, vout.bar_goovv_ki, vv, st.ctx.stream);
-            launch_axpy(d_bgi.data(), vout.bar_govvv_i, vvv, st.ctx.stream);
-            launch_axpy(d_bgj.data(), vout.bar_govvv_j, vvv, st.ctx.stream);
-            pullback_govvv_slab_gpu(o, v, v, k, true, vout.bar_govvv_k, d_b_ov, d_b_vv, d_bar_b_ov,
-                                    d_bar_b_vv);
+            launch_axpy(bgi_ptr, vout.bar_govvv_i, vvv, st.ctx.stream);
+            launch_axpy(bgj_ptr, vout.bar_govvv_j, vvv, st.ctx.stream);
+            if (k_cached) {
+              launch_axpy(d_bg_cache.data() + (k - ss_cache_start) * vvv, vout.bar_govvv_k, vvv,
+                          st.ctx.stream);
+            } else {
+              pullback_govvv_slab_gpu(o, v, v, k, true, vout.bar_govvv_k, d_b_ov, d_b_vv,
+                                      d_bar_b_ov, d_bar_b_vv);
+            }
             launch_axpy(d_bt1 + i * v, vout.bar_t1_i, v, st.ctx.stream);
             launch_axpy(d_bt1 + j * v, vout.bar_t1_j, v, st.ctx.stream);
             launch_axpy(d_bt1 + k * v, vout.bar_t1_k, v, st.ctx.stream);
@@ -1074,18 +4899,24 @@ void UhfCcsdCudaEngine::eval_triples(
           }
           ++idx;
         }
-        if (do_rev) {
+        if (do_rev && !j_cached) {
           pullback_govvv_slab_gpu(o, v, v, j, true, d_bgj.data(), d_b_ov, d_b_vv, d_bar_b_ov,
                                   d_bar_b_vv);
         }
       }
-      if (do_rev) {
+      if (do_rev && !i_cached) {
         pullback_govvv_slab_gpu(o, v, v, i, true, d_bgi.data(), d_b_ov, d_b_vv, d_bar_b_ov,
                                 d_bar_b_vv);
       }
     }
+    if (do_rev && ss_cache_slots > 0) {
+      for (std::size_t m = ss_cache_start; m < o; ++m) {
+        pullback_govvv_slab_gpu(o, v, v, m, true, d_bg_cache.data() + (m - ss_cache_start) * vvv,
+                                d_b_ov, d_b_vv, d_bar_b_ov, d_bar_b_vv);
+      }
+    }
     // Drain queued kernels and H2D DMAs before channel-local device and host
-    // buffers (d_eo_sum, d_w, d_gi/gj/gk/bgi/bgj, eo_sum_h, w_h) are freed.
+    // buffers (d_eo_sum, d_w, d_g_cache/d_bg_cache, d_gi/gj/gk/bgi/bgj, eo_sum_h, w_h) are freed.
     check_cuda(cudaStreamSynchronize(st.ctx.stream), "UhfCcsdCudaEngine::eval_triples(same-spin)");
     channel_guard.dismiss();
   };
@@ -1154,6 +4985,8 @@ void UhfCcsdCudaEngine::eval_triples(
                     t2_mn_by_k.data() + (k * omaj + i) * vmn);
 
     CcDeviceBuffer<double> d_eo_sum, d_w, d_t2_mn_by_k, d_bt2_mn_by_k;
+    CcDeviceBuffer<double> d_gaa_cache, d_gab_cache, d_gba_cache;
+    CcDeviceBuffer<double> d_bgaa_cache, d_bgab_cache, d_bgba_cache;
     CcDeviceBuffer<double> d_gaa_i, d_gab_i, d_gaa_j, d_gab_j, d_gba_k;
     CcDeviceBuffer<double> d_bgaa_i, d_bgab_i, d_bgaa_j, d_bgab_j;
     StreamSyncOnUnwind channel_guard(st.ctx.stream);
@@ -1173,39 +5006,134 @@ void UhfCcsdCudaEngine::eval_triples(
     const std::size_t v_work =
         do_rev ? aab_aot::uhf_triple_aab_vjp_contraction_work(omaj, omin, vmaj, vmin) : 0;
 
-    d_gaa_i = CcDeviceBuffer<double>(vmmm);
-    d_gab_i = CcDeviceBuffer<double>(vmn_n);
-    d_gaa_j = CcDeviceBuffer<double>(vmmm);
-    d_gab_j = CcDeviceBuffer<double>(vmn_n);
-    d_gba_k = CcDeviceBuffer<double>(vnm_m);
-    if (do_rev) {
-      d_bgaa_i = CcDeviceBuffer<double>(vmmm);
-      d_bgab_i = CcDeviceBuffer<double>(vmn_n);
-      d_bgaa_j = CcDeviceBuffer<double>(vmmm);
-      d_bgab_j = CcDeviceBuffer<double>(vmn_n);
+    // Dynamic memory-budgeted (V, bar_V) slab cache for mixed-spin triples (aab/abb).
+    // Prioritize innermost k-loop slabs (gba_k) first, then highest-index majority orbitals
+    // [maj_cache_start, omaj) for j-loop reuse. RAII frees all cache buffers on channel exit.
+    const std::size_t k_slot_bytes = vnm_m * sizeof(double) * (do_rev ? 2ULL : 1ULL);
+    const std::size_t maj_slot_bytes = (vmmm + vmn_n) * sizeof(double) * (do_rev ? 2ULL : 1ULL);
+    const std::size_t full_mix_bytes = omaj * maj_slot_bytes + omin * k_slot_bytes;
+    const std::size_t k_fb_bytes = vnm_m * sizeof(double);
+    const std::size_t maj_fb_bytes =
+        2ULL * (vmmm + vmn_n) * sizeof(double) * (do_rev ? 2ULL : 1ULL);
+    const std::size_t mix_extra_bytes =
+        (arena_sz + (do_rev ? 2ULL : 1ULL) * omin * omaj * vmn) * sizeof(double);
+    const std::size_t mix_cap_bytes = compute_triples_cache_cap(mix_extra_bytes);
+
+    std::size_t k_cache_slots = 0;
+    std::size_t maj_cache_slots = 0;
+    if (full_mix_bytes <= mix_cap_bytes) {
+      k_cache_slots = omin;
+      maj_cache_slots = omaj;
+    } else if (k_slot_bytes > 0 && omin * k_slot_bytes + maj_fb_bytes <= mix_cap_bytes) {
+      k_cache_slots = omin;
+      const std::size_t rem_bytes = mix_cap_bytes - omin * k_slot_bytes - maj_fb_bytes;
+      if (maj_slot_bytes > 0) {
+        maj_cache_slots = std::min<std::size_t>(omaj, rem_bytes / maj_slot_bytes);
+      }
+    } else if (k_slot_bytes > 0 && mix_cap_bytes > k_fb_bytes + maj_fb_bytes) {
+      const std::size_t rem_bytes = mix_cap_bytes - k_fb_bytes - maj_fb_bytes;
+      k_cache_slots = std::min<std::size_t>(omin, rem_bytes / k_slot_bytes);
+    }
+    const bool need_k_fb = (k_cache_slots < omin);
+    const bool need_maj_fb = (maj_cache_slots < omaj);
+    const std::size_t maj_cache_start = omaj - maj_cache_slots;
+
+    d_gaa_cache = CcDeviceBuffer<double>(maj_cache_slots * vmmm);
+    d_gab_cache = CcDeviceBuffer<double>(maj_cache_slots * vmn_n);
+    d_gba_cache = CcDeviceBuffer<double>(k_cache_slots * vnm_m);
+    d_bgaa_cache =
+        CcDeviceBuffer<double>((maj_cache_slots > 0 && do_rev) ? maj_cache_slots * vmmm : 0);
+    d_bgab_cache =
+        CcDeviceBuffer<double>((maj_cache_slots > 0 && do_rev) ? maj_cache_slots * vmn_n : 0);
+    d_bgba_cache =
+        CcDeviceBuffer<double>((k_cache_slots > 0 && do_rev) ? k_cache_slots * vnm_m : 0);
+
+    d_gaa_i = CcDeviceBuffer<double>(need_maj_fb ? vmmm : 0);
+    d_gab_i = CcDeviceBuffer<double>(need_maj_fb ? vmn_n : 0);
+    d_gaa_j = CcDeviceBuffer<double>(need_maj_fb ? vmmm : 0);
+    d_gab_j = CcDeviceBuffer<double>(need_maj_fb ? vmn_n : 0);
+    d_gba_k = CcDeviceBuffer<double>(need_k_fb ? vnm_m : 0);
+    d_bgaa_i = CcDeviceBuffer<double>((need_maj_fb && do_rev) ? vmmm : 0);
+    d_bgab_i = CcDeviceBuffer<double>((need_maj_fb && do_rev) ? vmn_n : 0);
+    d_bgaa_j = CcDeviceBuffer<double>((need_maj_fb && do_rev) ? vmmm : 0);
+    d_bgab_j = CcDeviceBuffer<double>((need_maj_fb && do_rev) ? vmn_n : 0);
+
+    if (maj_cache_slots > 0) {
+      for (std::size_t m = maj_cache_start; m < omaj; ++m) {
+        const std::size_t slot = m - maj_cache_start;
+        build_govvv_slab_gpu(omaj, vmaj, vmaj, m, true, d_b_ov_maj, d_b_vv_maj,
+                             d_gaa_cache.data() + slot * vmmm);
+        build_govvv_slab_gpu(omaj, vmaj, vmin, m, false, d_b_ov_maj, d_b_vv_min,
+                             d_gab_cache.data() + slot * vmn_n);
+      }
+      if (do_rev) {
+        check_cuda(cudaMemsetAsync(d_bgaa_cache.data(), 0, maj_cache_slots * vmmm * sizeof(double),
+                                   st.ctx.stream),
+                   "zero d_bgaa_cache");
+        check_cuda(cudaMemsetAsync(d_bgab_cache.data(), 0, maj_cache_slots * vmn_n * sizeof(double),
+                                   st.ctx.stream),
+                   "zero d_bgab_cache");
+      }
+    }
+    if (k_cache_slots > 0) {
+      for (std::size_t k = 0; k < k_cache_slots; ++k) {
+        build_govvv_slab_gpu(omin, vmin, vmaj, k, false, d_b_ov_min, d_b_vv_maj,
+                             d_gba_cache.data() + k * vnm_m);
+      }
+      if (do_rev) {
+        check_cuda(cudaMemsetAsync(d_bgba_cache.data(), 0, k_cache_slots * vnm_m * sizeof(double),
+                                   st.ctx.stream),
+                   "zero d_bgba_cache");
+      }
     }
 
     std::size_t idx = 0;
     for (std::size_t i = 0; i < omaj; ++i) {
-      build_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_b_ov_maj, d_b_vv_maj, d_gaa_i.data());
-      build_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_b_ov_maj, d_b_vv_min, d_gab_i.data());
-      if (do_rev) {
-        check_cuda(cudaMemsetAsync(d_bgaa_i.data(), 0, vmmm * sizeof(double), st.ctx.stream),
-                   "zero d_bgaa_i");
-        check_cuda(cudaMemsetAsync(d_bgab_i.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
-                   "zero d_bgab_i");
+      const bool i_cached = (i >= maj_cache_start);
+      const std::size_t i_slot = i_cached ? (i - maj_cache_start) : 0;
+      const double* gaa_i_p = i_cached ? (d_gaa_cache.data() + i_slot * vmmm) : d_gaa_i.data();
+      const double* gab_i_p = i_cached ? (d_gab_cache.data() + i_slot * vmn_n) : d_gab_i.data();
+      double* bgaa_i_p =
+          do_rev ? (i_cached ? (d_bgaa_cache.data() + i_slot * vmmm) : d_bgaa_i.data()) : nullptr;
+      double* bgab_i_p =
+          do_rev ? (i_cached ? (d_bgab_cache.data() + i_slot * vmn_n) : d_bgab_i.data()) : nullptr;
+      if (!i_cached) {
+        build_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_b_ov_maj, d_b_vv_maj, d_gaa_i.data());
+        build_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_b_ov_maj, d_b_vv_min, d_gab_i.data());
+        if (do_rev) {
+          check_cuda(cudaMemsetAsync(d_bgaa_i.data(), 0, vmmm * sizeof(double), st.ctx.stream),
+                     "zero d_bgaa_i");
+          check_cuda(cudaMemsetAsync(d_bgab_i.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
+                     "zero d_bgab_i");
+        }
       }
       for (std::size_t j = i + 1; j < omaj; ++j) {
-        build_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_b_ov_maj, d_b_vv_maj, d_gaa_j.data());
-        build_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_b_ov_maj, d_b_vv_min, d_gab_j.data());
-        if (do_rev) {
-          check_cuda(cudaMemsetAsync(d_bgaa_j.data(), 0, vmmm * sizeof(double), st.ctx.stream),
-                     "zero d_bgaa_j");
-          check_cuda(cudaMemsetAsync(d_bgab_j.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
-                     "zero d_bgab_j");
+        const bool j_cached = (j >= maj_cache_start);
+        const std::size_t j_slot = j_cached ? (j - maj_cache_start) : 0;
+        const double* gaa_j_p = j_cached ? (d_gaa_cache.data() + j_slot * vmmm) : d_gaa_j.data();
+        const double* gab_j_p = j_cached ? (d_gab_cache.data() + j_slot * vmn_n) : d_gab_j.data();
+        double* bgaa_j_p =
+            do_rev ? (j_cached ? (d_bgaa_cache.data() + j_slot * vmmm) : d_bgaa_j.data()) : nullptr;
+        double* bgab_j_p =
+            do_rev ? (j_cached ? (d_bgab_cache.data() + j_slot * vmn_n) : d_bgab_j.data())
+                   : nullptr;
+        if (!j_cached) {
+          build_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_b_ov_maj, d_b_vv_maj, d_gaa_j.data());
+          build_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_b_ov_maj, d_b_vv_min, d_gab_j.data());
+          if (do_rev) {
+            check_cuda(cudaMemsetAsync(d_bgaa_j.data(), 0, vmmm * sizeof(double), st.ctx.stream),
+                       "zero d_bgaa_j");
+            check_cuda(cudaMemsetAsync(d_bgab_j.data(), 0, vmn_n * sizeof(double), st.ctx.stream),
+                       "zero d_bgab_j");
+          }
         }
         for (std::size_t k = 0; k < omin; ++k) {
-          build_govvv_slab_gpu(omin, vmin, vmaj, k, false, d_b_ov_min, d_b_vv_maj, d_gba_k.data());
+          const bool k_cached = (k < k_cache_slots);
+          const double* gba_k_p = k_cached ? (d_gba_cache.data() + k * vnm_m) : d_gba_k.data();
+          if (!k_cached) {
+            build_govvv_slab_gpu(omin, vmin, vmaj, k, false, d_b_ov_min, d_b_vv_maj,
+                                 d_gba_k.data());
+          }
           aab_aot::uhf_triple_aab_primal_Inputs pin{};
           pin.e_o_sum = d_eo_sum.data() + idx;
           pin.eps_va = d_eps_vmaj;
@@ -1221,11 +5149,11 @@ void UhfCcsdCudaEngine::eval_triples(
           pin.goovv_aa_ij = d_goovv_mm + (i * omaj + j) * vmm;
           pin.goovv_ab_ik = d_goovv_mn + (i * omin + k) * vmn;
           pin.goovv_ab_jk = d_goovv_mn + (j * omin + k) * vmn;
-          pin.govvv_aa_i = d_gaa_i.data();
-          pin.govvv_aa_j = d_gaa_j.data();
-          pin.govvv_ab_i = d_gab_i.data();
-          pin.govvv_ab_j = d_gab_j.data();
-          pin.govvv_ba_k = d_gba_k.data();
+          pin.govvv_aa_i = gaa_i_p;
+          pin.govvv_aa_j = gaa_j_p;
+          pin.govvv_ab_i = gab_i_p;
+          pin.govvv_ab_j = gab_j_p;
+          pin.govvv_ba_k = gba_k_p;
           pin.t1a_i = d_t1_maj + i * vmaj;
           pin.t1a_j = d_t1_maj + j * vmaj;
           pin.t1b_k = d_t1_min + k * vmin;
@@ -1238,12 +5166,14 @@ void UhfCcsdCudaEngine::eval_triples(
           pin.t2ab_jk = d_t2_mn + (j * omin + k) * vmn;
           pin.t2ab_k = d_t2_mn_by_k.data() + k * omaj * vmn;
 
-          const auto pout = aab_aot::run_uhf_triple_aab_primal_cuda(
-              omaj, omin, vmaj, vmin, pin, st.d_arena.data(), st.d_arena.size(),
-              st.ctx.blas_ctx.handle(), st.ctx.stream, st.ctx.d_nonfinite.data());
-          k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
-              pout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_maj, d_e_occ_min);
-          work_acc += p_work;
+          if (do_energy && !do_rev) {
+            const auto pout = aab_aot::run_uhf_triple_aab_primal_cuda(
+                omaj, omin, vmaj, vmin, pin, st.d_arena.data(), st.d_arena.size(),
+                st.ctx.blas_ctx.handle(), st.ctx.stream, st.ctx.d_nonfinite.data());
+            k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
+                pout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_maj, d_e_occ_min);
+            work_acc += p_work;
+          }
 
           if (do_rev) {
             aab_aot::uhf_triple_aab_vjp_Inputs vin{};
@@ -1282,7 +5212,10 @@ void UhfCcsdCudaEngine::eval_triples(
                 omaj, omin, vmaj, vmin, vin, st.d_arena.data(), st.d_arena.size(),
                 st.ctx.blas_ctx.handle(), st.ctx.stream, st.ctx.d_nonfinite.data());
             work_acc += v_work;
-
+            if (do_energy) {
+              k_cc_accum_uhf_triple_energy<<<1, 1, 0, st.ctx.stream>>>(
+                  vout.e_triple, i, j, k, d_sec_e.data() + sec_idx, d_e_occ_maj, d_e_occ_min);
+            }
             k_cc_accum_diag_o_triple<<<1, 1, 0, st.ctx.stream>>>(vout.bar_e_o_sum, i, j, k,
                                                                  d_beo_maj, d_beo_min);
             launch_axpy(d_bev_maj, vout.bar_eps_va, vmaj, st.ctx.stream);
@@ -1306,12 +5239,17 @@ void UhfCcsdCudaEngine::eval_triples(
                         st.ctx.stream);
             launch_axpy(d_bgoovv_mn + (j * omin + k) * vmn, vout.bar_goovv_ab_jk, vmn,
                         st.ctx.stream);
-            launch_axpy(d_bgaa_i.data(), vout.bar_govvv_aa_i, vmmm, st.ctx.stream);
-            launch_axpy(d_bgaa_j.data(), vout.bar_govvv_aa_j, vmmm, st.ctx.stream);
-            launch_axpy(d_bgab_i.data(), vout.bar_govvv_ab_i, vmn_n, st.ctx.stream);
-            launch_axpy(d_bgab_j.data(), vout.bar_govvv_ab_j, vmn_n, st.ctx.stream);
-            pullback_govvv_slab_gpu(omin, vmin, vmaj, k, false, vout.bar_govvv_ba_k, d_b_ov_min,
-                                    d_b_vv_maj, d_bar_b_ov_min, d_bar_b_vv_maj);
+            launch_axpy(bgaa_i_p, vout.bar_govvv_aa_i, vmmm, st.ctx.stream);
+            launch_axpy(bgaa_j_p, vout.bar_govvv_aa_j, vmmm, st.ctx.stream);
+            launch_axpy(bgab_i_p, vout.bar_govvv_ab_i, vmn_n, st.ctx.stream);
+            launch_axpy(bgab_j_p, vout.bar_govvv_ab_j, vmn_n, st.ctx.stream);
+            if (k_cached) {
+              launch_axpy(d_bgba_cache.data() + k * vnm_m, vout.bar_govvv_ba_k, vnm_m,
+                          st.ctx.stream);
+            } else {
+              pullback_govvv_slab_gpu(omin, vmin, vmaj, k, false, vout.bar_govvv_ba_k, d_b_ov_min,
+                                      d_b_vv_maj, d_bar_b_ov_min, d_bar_b_vv_maj);
+            }
             launch_axpy(d_bt1_maj + i * vmaj, vout.bar_t1a_i, vmaj, st.ctx.stream);
             launch_axpy(d_bt1_maj + j * vmaj, vout.bar_t1a_j, vmaj, st.ctx.stream);
             launch_axpy(d_bt1_min + k * vmin, vout.bar_t1b_k, vmin, st.ctx.stream);
@@ -1327,18 +5265,33 @@ void UhfCcsdCudaEngine::eval_triples(
           }
           ++idx;
         }
-        if (do_rev) {
+        if (do_rev && !j_cached) {
           pullback_govvv_slab_gpu(omaj, vmaj, vmaj, j, true, d_bgaa_j.data(), d_b_ov_maj,
                                   d_b_vv_maj, d_bar_b_ov_maj, d_bar_b_vv_maj);
           pullback_govvv_slab_gpu(omaj, vmaj, vmin, j, false, d_bgab_j.data(), d_b_ov_maj,
                                   d_b_vv_min, d_bar_b_ov_maj, d_bar_b_vv_min);
         }
       }
-      if (do_rev) {
+      if (do_rev && !i_cached) {
         pullback_govvv_slab_gpu(omaj, vmaj, vmaj, i, true, d_bgaa_i.data(), d_b_ov_maj, d_b_vv_maj,
                                 d_bar_b_ov_maj, d_bar_b_vv_maj);
         pullback_govvv_slab_gpu(omaj, vmaj, vmin, i, false, d_bgab_i.data(), d_b_ov_maj, d_b_vv_min,
                                 d_bar_b_ov_maj, d_bar_b_vv_min);
+      }
+    }
+    if (do_rev && maj_cache_slots > 0) {
+      for (std::size_t m = maj_cache_start; m < omaj; ++m) {
+        const std::size_t slot = m - maj_cache_start;
+        pullback_govvv_slab_gpu(omaj, vmaj, vmaj, m, true, d_bgaa_cache.data() + slot * vmmm,
+                                d_b_ov_maj, d_b_vv_maj, d_bar_b_ov_maj, d_bar_b_vv_maj);
+        pullback_govvv_slab_gpu(omaj, vmaj, vmin, m, false, d_bgab_cache.data() + slot * vmn_n,
+                                d_b_ov_maj, d_b_vv_min, d_bar_b_ov_maj, d_bar_b_vv_min);
+      }
+    }
+    if (do_rev && k_cache_slots > 0) {
+      for (std::size_t k = 0; k < k_cache_slots; ++k) {
+        pullback_govvv_slab_gpu(omin, vmin, vmaj, k, false, d_bgba_cache.data() + k * vnm_m,
+                                d_b_ov_min, d_b_vv_maj, d_bar_b_ov_min, d_bar_b_vv_maj);
       }
     }
     if (do_rev) {
@@ -1405,9 +5358,11 @@ void UhfCcsdCudaEngine::eval_triples(
         d_bgooov_ab.data(), d_bbb_ov.data(), d_bbb_vv.data(), d_bba_ov.data(), d_bba_vv.data());
   }
 
-  download_into(sec_e_h, d_sec_e.data(), st.ctx.stream);
-  download_into(e_occ_a_out, d_e_occ_a.data(), st.ctx.stream);
-  download_into(e_occ_b_out, d_e_occ_b.data(), st.ctx.stream);
+  if (do_energy) {
+    download_into(sec_e_h, d_sec_e.data(), st.ctx.stream);
+    download_into(e_occ_a_out, d_e_occ_a.data(), st.ctx.stream);
+    download_into(e_occ_b_out, d_e_occ_b.data(), st.ctx.stream);
+  }
   if (do_rev) {
     auto dl = [&](std::vector<double>& h, const CcDeviceBuffer<double>& d) {
       h.assign(d.size(), 0.0);
@@ -1487,6 +5442,939 @@ void UhfCcsdCudaEngine::eval_triples(
             }
     }
   }
+}
+
+namespace {
+
+__global__ void k_uhf_accum_occ_slice(double* dst_aux_occ_ri, const double* src_aux_ri,
+                                      std::size_t n_aux, std::size_t n_occ_full, std::size_t n_ri,
+                                      std::size_t occ_idx) {
+  const std::size_t total = n_aux * n_ri;
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  if (idx < total) {
+    const std::size_t p = idx / n_ri;
+    const std::size_t r = idx % n_ri;
+    dst_aux_occ_ri[(p * n_occ_full + occ_idx) * n_ri + r] += src_aux_ri[idx];
+  }
+}
+
+__global__ void k_uhf_accum_pair_occ(const double* pair_e, double* tot_e, double* occ_i,
+                                     double* occ_j) {
+  if (threadIdx.x == 0 && blockIdx.x == 0) {
+    const double v = pair_e[0];
+    *tot_e += v;
+    if (occ_i != nullptr) *occ_i += 0.5 * v;
+    if (occ_j != nullptr) *occ_j += 0.5 * v;
+  }
+}
+
+inline void launch_uhf_accum_occ_slice(double* dst, const double* src, std::size_t n_aux,
+                                       std::size_t n_occ_full, std::size_t n_ri,
+                                       std::size_t occ_idx, cudaStream_t stream) {
+  const std::size_t total = n_aux * n_ri;
+  if (total == 0) return;
+  constexpr unsigned int kThreads = 256;
+  const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
+  k_uhf_accum_occ_slice<<<blocks, kThreads, 0, stream>>>(dst, src, n_aux, n_occ_full, n_ri,
+                                                         occ_idx);
+  check_cuda(cudaGetLastError(), "k_uhf_accum_occ_slice");
+}
+
+struct DevUhfRiCot {
+  CcDeviceBuffer<double> bar_cross_overlap;
+  CcDeviceBuffer<double> bar_fock_alpha, bar_fock_beta;
+  CcDeviceBuffer<double> bar_exchange_alpha, bar_exchange_beta;
+  CcDeviceBuffer<double> bar_fit_corr_alpha, bar_fit_corr_beta;
+  CcDeviceBuffer<double> bar_raw_coul_corr_alpha, bar_raw_coul_corr_beta;
+  CcDeviceBuffer<double> bar_raw_f12_alpha, bar_raw_f12_beta;
+  CcDeviceBuffer<double> bar_raw_f12_sq_alpha, bar_raw_f12_sq_beta;
+  CcDeviceBuffer<double> bar_raw_f12_over_r_alpha, bar_raw_f12_over_r_beta;
+  CcDeviceBuffer<double> bar_raw_comm_alpha, bar_raw_comm_beta;
+  CcDeviceBuffer<double> bar_metric_f12, bar_metric_f12_sq, bar_metric_f12_over_r, bar_metric_comm;
+
+  DevUhfRiCot(std::size_t oa_full, std::size_t ob_full, std::size_t n_ri, std::size_t n_aux,
+              cudaStream_t stream)
+      : bar_cross_overlap(make_zero_buf(n_ri * n_ri, stream)),
+        bar_fock_alpha(make_zero_buf(n_ri * n_ri, stream)),
+        bar_fock_beta(make_zero_buf(n_ri * n_ri, stream)),
+        bar_exchange_alpha(make_zero_buf(n_ri * n_ri, stream)),
+        bar_exchange_beta(make_zero_buf(n_ri * n_ri, stream)),
+        bar_fit_corr_alpha(make_zero_buf(n_aux * oa_full * n_ri, stream)),
+        bar_fit_corr_beta(make_zero_buf(n_aux * ob_full * n_ri, stream)),
+        bar_raw_coul_corr_alpha(make_zero_buf(n_aux * oa_full * n_ri, stream)),
+        bar_raw_coul_corr_beta(make_zero_buf(n_aux * ob_full * n_ri, stream)),
+        bar_raw_f12_alpha(make_zero_buf(n_aux * oa_full * n_ri, stream)),
+        bar_raw_f12_beta(make_zero_buf(n_aux * ob_full * n_ri, stream)),
+        bar_raw_f12_sq_alpha(make_zero_buf(n_aux * oa_full * n_ri, stream)),
+        bar_raw_f12_sq_beta(make_zero_buf(n_aux * ob_full * n_ri, stream)),
+        bar_raw_f12_over_r_alpha(make_zero_buf(n_aux * oa_full * n_ri, stream)),
+        bar_raw_f12_over_r_beta(make_zero_buf(n_aux * ob_full * n_ri, stream)),
+        bar_raw_comm_alpha(make_zero_buf(n_aux * oa_full * n_ri, stream)),
+        bar_raw_comm_beta(make_zero_buf(n_aux * ob_full * n_ri, stream)),
+        bar_metric_f12(make_zero_buf(n_aux * n_aux, stream)),
+        bar_metric_f12_sq(make_zero_buf(n_aux * n_aux, stream)),
+        bar_metric_f12_over_r(make_zero_buf(n_aux * n_aux, stream)),
+        bar_metric_comm(make_zero_buf(n_aux * n_aux, stream)) {}
+
+  void download_and_add_into(MolecularF12UhfRiCotangents& dst, CudaStreamContext& ctx) {
+    auto dl_add = [&](std::vector<double>& h_dst, const CcDeviceBuffer<double>& d_src) {
+      if (h_dst.empty() || d_src.size() == 0) return;
+      std::vector<double> tmp(d_src.size(), 0.0);
+      StreamSyncOnUnwind dl_guard(ctx.stream);
+      download_into(tmp, d_src.data(), ctx.stream);
+      ctx.sync_and_check_finite("eval_uhf_mp2_f12_pairs_cuda(cot)");
+      dl_guard.dismiss();
+      for (std::size_t k = 0; k < h_dst.size(); ++k) h_dst[k] += tmp[k];
+    };
+    dl_add(dst.bar_cross_overlap, bar_cross_overlap);
+    dl_add(dst.bar_fock_alpha, bar_fock_alpha);
+    dl_add(dst.bar_fock_beta, bar_fock_beta);
+    dl_add(dst.bar_exchange_alpha, bar_exchange_alpha);
+    dl_add(dst.bar_exchange_beta, bar_exchange_beta);
+    dl_add(dst.bar_fit_corr_alpha, bar_fit_corr_alpha);
+    dl_add(dst.bar_fit_corr_beta, bar_fit_corr_beta);
+    dl_add(dst.bar_raw_coul_corr_alpha, bar_raw_coul_corr_alpha);
+    dl_add(dst.bar_raw_coul_corr_beta, bar_raw_coul_corr_beta);
+    dl_add(dst.bar_raw_f12_alpha, bar_raw_f12_alpha);
+    dl_add(dst.bar_raw_f12_beta, bar_raw_f12_beta);
+    dl_add(dst.bar_raw_f12_sq_alpha, bar_raw_f12_sq_alpha);
+    dl_add(dst.bar_raw_f12_sq_beta, bar_raw_f12_sq_beta);
+    dl_add(dst.bar_raw_f12_over_r_alpha, bar_raw_f12_over_r_alpha);
+    dl_add(dst.bar_raw_f12_over_r_beta, bar_raw_f12_over_r_beta);
+    dl_add(dst.bar_raw_comm_alpha, bar_raw_comm_alpha);
+    dl_add(dst.bar_raw_comm_beta, bar_raw_comm_beta);
+    dl_add(dst.bar_metric_f12, bar_metric_f12);
+    dl_add(dst.bar_metric_f12_sq, bar_metric_f12_sq);
+    dl_add(dst.bar_metric_f12_over_r, bar_metric_f12_over_r);
+    dl_add(dst.bar_metric_comm, bar_metric_comm);
+  }
+};
+
+}  // namespace
+
+UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
+    int device_id, const PreparedMolecularUhfF12State& state,
+    const std::vector<std::size_t>& active_occ_a, const std::vector<std::size_t>& active_occ_b,
+    bool run_primal, std::span<const double> w_ord_a, std::span<const double> w_ord_b,
+    std::span<const double> w_f12_a, std::span<const double> w_f12_b,
+    MolecularF12UhfRiCotangents* mp2_ord_cot_out, MolecularF12UhfRiCotangents* mp2_f12_cot_out,
+    MolecularF12UhfRiCotangents* weighted_cot_out, std::size_t& work_acc) {
+  namespace ss_aot = generativeqc::f12::same_spin_cuda_generated;
+  namespace os_aot = generativeqc::f12::opp_spin_cuda_generated;
+
+  const std::size_t oa_full = state.n_occ_alpha;
+  const std::size_t ob_full = state.n_occ_beta;
+  const std::size_t va = state.n_vir_alpha;
+  const std::size_t vb = state.n_vir_beta;
+  const std::size_t n_mo = state.n_mo_obs;
+  const std::size_t n_cabs = state.n_cabs;
+  const std::size_t n_ri = state.n_ri;
+  const std::size_t n_aux = state.n_aux;
+  const std::size_t n_ri_sq = n_ri * n_ri;
+  const std::size_t aux_sq = n_aux * n_aux;
+  const std::size_t oa = active_occ_a.size();
+  const std::size_t ob = active_occ_b.size();
+
+  UhfMp2F12PairsCudaOutput out{};
+  out.e_f12_occ_alpha.assign(oa, 0.0);
+  out.e_f12_occ_beta.assign(ob, 0.0);
+  if (n_cabs == 0 || n_aux == 0 || (oa < 2 && ob < 2 && (oa == 0 || ob == 0))) {
+    return out;
+  }
+
+  CudaStreamContext ctx(device_id);
+  StreamSyncOnUnwind init_sync_guard(ctx.stream);
+  const auto d_fock_a = upload_span(state.fock_ri_alpha, ctx.stream);
+  const auto d_fock_b = upload_span(state.fock_ri_beta, ctx.stream);
+  const auto d_ex_a = upload_span(state.exchange_ri_alpha, ctx.stream);
+  const auto d_ex_b = upload_span(state.exchange_ri_beta, ctx.stream);
+  const auto d_cross = upload_span(state.cross_overlap_ri, ctx.stream);
+  const auto d_metric_f12 = upload_span(state.metric_f12, ctx.stream);
+  const auto d_metric_f12_sq = upload_span(state.metric_f12_squared, ctx.stream);
+  const auto d_metric_f12_over_r = upload_span(state.metric_f12_over_coulomb, ctx.stream);
+  const auto d_metric_comm = upload_span(state.metric_double_commutator, ctx.stream);
+
+  struct DevSpinOcc {
+    std::vector<CcDeviceBuffer<double>> fit, rc, rf, rfs, rfg, rcm, sel_occ, sel_ri;
+  };
+  auto upload_spin =
+      [&](std::size_t o_full, const std::vector<std::vector<double>>& fit,
+          const std::vector<std::vector<double>>& rc, const std::vector<std::vector<double>>& rf,
+          const std::vector<std::vector<double>>& rfs, const std::vector<std::vector<double>>& rfg,
+          const std::vector<std::vector<double>>& rcm) {
+        DevSpinOcc d;
+        d.fit.reserve(o_full);
+        d.rc.reserve(o_full);
+        d.rf.reserve(o_full);
+        d.rfs.reserve(o_full);
+        d.rfg.reserve(o_full);
+        d.rcm.reserve(o_full);
+        d.sel_occ.reserve(o_full);
+        d.sel_ri.reserve(o_full);
+        // Allocate disjoint host selector rows and drain ctx.stream before returning so async H2D
+        // never observes overwritten or destroyed host memory.
+        std::vector<double> h_sel_o(o_full * o_full, 0.0);
+        std::vector<double> h_sel_r(o_full * n_ri, 0.0);
+        for (std::size_t i = 0; i < o_full; ++i) {
+          h_sel_o[i * o_full + i] = 1.0;
+          h_sel_r[i * n_ri + i] = 1.0;
+        }
+        StreamSyncOnUnwind sel_guard(ctx.stream);
+        for (std::size_t i = 0; i < o_full; ++i) {
+          d.fit.push_back(upload_span(fit[i], ctx.stream));
+          d.rc.push_back(upload_span(rc[i], ctx.stream));
+          d.rf.push_back(upload_span(rf[i], ctx.stream));
+          d.rfs.push_back(upload_span(rfs[i], ctx.stream));
+          d.rfg.push_back(upload_span(rfg[i], ctx.stream));
+          d.rcm.push_back(upload_span(rcm[i], ctx.stream));
+          d.sel_occ.push_back(upload_span(
+              std::span<const double>(h_sel_o.data() + i * o_full, o_full), ctx.stream));
+          d.sel_ri.push_back(
+              upload_span(std::span<const double>(h_sel_r.data() + i * n_ri, n_ri), ctx.stream));
+        }
+        check_cuda(cudaStreamSynchronize(ctx.stream), "sync upload_spin selectors");
+        sel_guard.dismiss();
+        return d;
+      };
+  const auto dev_a = upload_spin(oa_full, state.fit_by_occ_alpha, state.raw_coulomb_by_occ_alpha,
+                                 state.raw_f12_by_occ_alpha, state.raw_f12_squared_by_occ_alpha,
+                                 state.raw_f12_over_coulomb_by_occ_alpha,
+                                 state.raw_double_commutator_by_occ_alpha);
+  const auto dev_b =
+      upload_spin(ob_full, state.fit_by_occ_beta, state.raw_coulomb_by_occ_beta,
+                  state.raw_f12_by_occ_beta, state.raw_f12_squared_by_occ_beta,
+                  state.raw_f12_over_coulomb_by_occ_beta, state.raw_double_commutator_by_occ_beta);
+
+  auto d_f12_tot = make_zero_buf(1, ctx.stream);
+  auto d_e_occ_a = make_zero_buf(std::max<std::size_t>(1, oa), ctx.stream);
+  auto d_e_occ_b = make_zero_buf(std::max<std::size_t>(1, ob), ctx.stream);
+
+  const bool need_vjp =
+      (mp2_ord_cot_out != nullptr) || (mp2_f12_cot_out != nullptr) || (weighted_cot_out != nullptr);
+  std::optional<DevUhfRiCot> d_ord_cot;
+  std::optional<DevUhfRiCot> d_f12_cot;
+  std::optional<DevUhfRiCot> d_w_cot;
+  if (mp2_ord_cot_out != nullptr) d_ord_cot.emplace(oa_full, ob_full, n_ri, n_aux, ctx.stream);
+  if (mp2_f12_cot_out != nullptr) d_f12_cot.emplace(oa_full, ob_full, n_ri, n_aux, ctx.stream);
+  if (weighted_cot_out != nullptr) d_w_cot.emplace(oa_full, ob_full, n_ri, n_aux, ctx.stream);
+
+  const double h_one = 1.0, h_zero = 0.0;
+  CcDeviceBuffer<double> d_one(1);
+  CcDeviceBuffer<double> d_zero(1);
+  check_cuda(cudaMemcpy(d_one.data(), &h_one, sizeof(double), cudaMemcpyHostToDevice), "H2D one");
+  check_cuda(cudaMemcpy(d_zero.data(), &h_zero, sizeof(double), cudaMemcpyHostToDevice),
+             "H2D zero");
+  StreamSyncOnUnwind dev_sync_guard(ctx.stream);
+
+  auto run_same_spin = [&](bool is_alpha, std::size_t o_full, std::size_t v,
+                           const std::vector<std::size_t>& act_occ, const DevSpinOcc& dev_s,
+                           const CcDeviceBuffer<double>& d_fock, const CcDeviceBuffer<double>& d_ex,
+                           std::span<const double> w_o, std::span<const double> w_f,
+                           double* d_e_occ_spin) {
+    const std::size_t o = act_occ.size();
+    if (o < 2 || v == 0) return;
+    std::size_t arena_sz = ss_aot::mp2_f12_same_spin_arena_elements(o_full, v, n_cabs, n_aux);
+    if (need_vjp) {
+      arena_sz = std::max(arena_sz,
+                          ss_aot::mp2_f12_same_spin_vjp_arena_elements(o_full, v, n_cabs, n_aux));
+    }
+    CcDeviceBuffer<double> d_arena(arena_sz);
+
+    // Pre-upload all pair weights before the loop to avoid async H2D from loop stack variables.
+    std::vector<double> h_w_ord_ss, h_w_f12_ss;
+    CcDeviceBuffer<double> d_w_ord_ss, d_w_f12_ss;
+    StreamSyncOnUnwind ss_guard(ctx.stream);
+    if (d_w_cot.has_value()) {
+      const std::size_t npairs = (o * (o - 1)) / 2;
+      h_w_ord_ss.reserve(npairs);
+      h_w_f12_ss.reserve(npairs);
+      for (std::size_t i = 0; i < o; ++i) {
+        for (std::size_t j = i + 1; j < o; ++j) {
+          h_w_ord_ss.push_back(0.5 * (w_o[i] + w_o[j]));
+          h_w_f12_ss.push_back(0.5 * (w_f[i] + w_f[j]));
+        }
+      }
+      d_w_ord_ss = upload_span(h_w_ord_ss, ctx.stream);
+      d_w_f12_ss = upload_span(h_w_f12_ss, ctx.stream);
+    }
+
+    std::size_t pair_idx = 0;
+    for (std::size_t i = 0; i < o; ++i) {
+      const std::size_t ifull = act_occ[i];
+      for (std::size_t j = i + 1; j < o; ++j, ++pair_idx) {
+        const std::size_t jfull = act_occ[j];
+        ss_aot::mp2_f12_same_spin_Inputs in{};
+        in.exchange = d_ex.data();
+        in.fit_i = dev_s.fit[ifull].data();
+        in.fit_j = dev_s.fit[jfull].data();
+        in.fock = d_fock.data();
+        in.metric_double_commutator = d_metric_comm.data();
+        in.metric_f12 = d_metric_f12.data();
+        in.metric_f12_over_coulomb = d_metric_f12_over_r.data();
+        in.metric_f12_squared = d_metric_f12_sq.data();
+        in.raw_coulomb_j = dev_s.rc[jfull].data();
+        in.raw_double_commutator_i = dev_s.rcm[ifull].data();
+        in.raw_double_commutator_j = dev_s.rcm[jfull].data();
+        in.raw_f12_i = dev_s.rf[ifull].data();
+        in.raw_f12_j = dev_s.rf[jfull].data();
+        in.raw_f12_over_coulomb_i = dev_s.rfg[ifull].data();
+        in.raw_f12_over_coulomb_j = dev_s.rfg[jfull].data();
+        in.raw_f12_squared_i = dev_s.rfs[ifull].data();
+        in.raw_f12_squared_j = dev_s.rfs[jfull].data();
+        in.select_i = dev_s.sel_occ[ifull].data();
+        in.select_j = dev_s.sel_occ[jfull].data();
+
+        if (run_primal) {
+          const auto po = ss_aot::run_mp2_f12_same_spin_cuda(
+              o_full, v, n_cabs, n_aux, in, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+              ctx.stream, ctx.d_nonfinite.data());
+          k_uhf_accum_pair_occ<<<1, 1, 0, ctx.stream>>>(po.pair_energy, d_f12_tot.data(),
+                                                        d_e_occ_spin + i, d_e_occ_spin + j);
+          check_cuda(cudaGetLastError(), "k_uhf_accum_pair_occ(ss)");
+          work_acc += ss_aot::mp2_f12_same_spin_contraction_work(o_full, v, n_cabs, n_aux);
+        }
+
+        auto exec_ss_vjp = [&](const double* d_bo, const double* d_bf, DevUhfRiCot& cot) {
+          ss_aot::mp2_f12_same_spin_vjp_Inputs vin{};
+          vin.bar_ordinary_pair_energy = d_bo;
+          vin.bar_pair_energy = d_bf;
+          vin.exchange = in.exchange;
+          vin.fit_i = in.fit_i;
+          vin.fit_j = in.fit_j;
+          vin.fock = in.fock;
+          vin.metric_double_commutator = in.metric_double_commutator;
+          vin.metric_f12 = in.metric_f12;
+          vin.metric_f12_over_coulomb = in.metric_f12_over_coulomb;
+          vin.metric_f12_squared = in.metric_f12_squared;
+          vin.raw_coulomb_j = in.raw_coulomb_j;
+          vin.raw_double_commutator_i = in.raw_double_commutator_i;
+          vin.raw_double_commutator_j = in.raw_double_commutator_j;
+          vin.raw_f12_i = in.raw_f12_i;
+          vin.raw_f12_j = in.raw_f12_j;
+          vin.raw_f12_over_coulomb_i = in.raw_f12_over_coulomb_i;
+          vin.raw_f12_over_coulomb_j = in.raw_f12_over_coulomb_j;
+          vin.raw_f12_squared_i = in.raw_f12_squared_i;
+          vin.raw_f12_squared_j = in.raw_f12_squared_j;
+          vin.select_i = in.select_i;
+          vin.select_j = in.select_j;
+          const auto vo = ss_aot::run_mp2_f12_same_spin_vjp_cuda(
+              o_full, v, n_cabs, n_aux, vin, d_arena.data(), d_arena.size(), ctx.blas_ctx.handle(),
+              ctx.stream, ctx.d_nonfinite.data());
+          work_acc += ss_aot::mp2_f12_same_spin_vjp_contraction_work(o_full, v, n_cabs, n_aux);
+          auto& bfock = is_alpha ? cot.bar_fock_alpha : cot.bar_fock_beta;
+          auto& bex = is_alpha ? cot.bar_exchange_alpha : cot.bar_exchange_beta;
+          auto& bfit = is_alpha ? cot.bar_fit_corr_alpha : cot.bar_fit_corr_beta;
+          auto& bcoul = is_alpha ? cot.bar_raw_coul_corr_alpha : cot.bar_raw_coul_corr_beta;
+          auto& bf12 = is_alpha ? cot.bar_raw_f12_alpha : cot.bar_raw_f12_beta;
+          auto& bf12sq = is_alpha ? cot.bar_raw_f12_sq_alpha : cot.bar_raw_f12_sq_beta;
+          auto& bfg = is_alpha ? cot.bar_raw_f12_over_r_alpha : cot.bar_raw_f12_over_r_beta;
+          auto& bcm = is_alpha ? cot.bar_raw_comm_alpha : cot.bar_raw_comm_beta;
+          launch_axpy(bfock.data(), vo.bar_fock, n_ri_sq, ctx.stream);
+          launch_axpy(bex.data(), vo.bar_exchange, n_ri_sq, ctx.stream);
+          launch_uhf_accum_occ_slice(bfit.data(), vo.bar_fit_i, n_aux, o_full, n_ri, ifull,
+                                     ctx.stream);
+          launch_uhf_accum_occ_slice(bfit.data(), vo.bar_fit_j, n_aux, o_full, n_ri, jfull,
+                                     ctx.stream);
+          launch_uhf_accum_occ_slice(bcoul.data(), vo.bar_raw_coulomb_j, n_aux, o_full, n_ri, jfull,
+                                     ctx.stream);
+          launch_uhf_accum_occ_slice(bf12.data(), vo.bar_raw_f12_i, n_aux, o_full, n_ri, ifull,
+                                     ctx.stream);
+          launch_uhf_accum_occ_slice(bf12.data(), vo.bar_raw_f12_j, n_aux, o_full, n_ri, jfull,
+                                     ctx.stream);
+          launch_uhf_accum_occ_slice(bf12sq.data(), vo.bar_raw_f12_squared_i, n_aux, o_full, n_ri,
+                                     ifull, ctx.stream);
+          launch_uhf_accum_occ_slice(bf12sq.data(), vo.bar_raw_f12_squared_j, n_aux, o_full, n_ri,
+                                     jfull, ctx.stream);
+          launch_uhf_accum_occ_slice(bfg.data(), vo.bar_raw_f12_over_coulomb_i, n_aux, o_full, n_ri,
+                                     ifull, ctx.stream);
+          launch_uhf_accum_occ_slice(bfg.data(), vo.bar_raw_f12_over_coulomb_j, n_aux, o_full, n_ri,
+                                     jfull, ctx.stream);
+          launch_uhf_accum_occ_slice(bcm.data(), vo.bar_raw_double_commutator_i, n_aux, o_full,
+                                     n_ri, ifull, ctx.stream);
+          launch_uhf_accum_occ_slice(bcm.data(), vo.bar_raw_double_commutator_j, n_aux, o_full,
+                                     n_ri, jfull, ctx.stream);
+          launch_axpy(cot.bar_metric_f12.data(), vo.bar_metric_f12, aux_sq, ctx.stream);
+          launch_axpy(cot.bar_metric_f12_sq.data(), vo.bar_metric_f12_squared, aux_sq, ctx.stream);
+          launch_axpy(cot.bar_metric_f12_over_r.data(), vo.bar_metric_f12_over_coulomb, aux_sq,
+                      ctx.stream);
+          launch_axpy(cot.bar_metric_comm.data(), vo.bar_metric_double_commutator, aux_sq,
+                      ctx.stream);
+        };
+
+        if (d_ord_cot.has_value()) exec_ss_vjp(d_one.data(), d_zero.data(), *d_ord_cot);
+        if (d_f12_cot.has_value()) exec_ss_vjp(d_zero.data(), d_one.data(), *d_f12_cot);
+        if (d_w_cot.has_value()) {
+          exec_ss_vjp(d_w_ord_ss.data() + pair_idx, d_w_f12_ss.data() + pair_idx, *d_w_cot);
+        }
+      }
+    }
+    // Always drain ctx.stream before destroying block-local d_arena and pair weight buffers.
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync ss pair loop");
+    ss_guard.dismiss();
+  };
+
+  run_same_spin(true, oa_full, va, active_occ_a, dev_a, d_fock_a, d_ex_a, w_ord_a, w_f12_a,
+                d_e_occ_a.data());
+  run_same_spin(false, ob_full, vb, active_occ_b, dev_b, d_fock_b, d_ex_b, w_ord_b, w_f12_b,
+                d_e_occ_b.data());
+
+  // Opposite-spin alpha-beta pairs on GPU.
+  if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+    std::size_t arena_sz =
+        os_aot::mp2_f12_opp_spin_arena_elements(oa_full, ob_full, n_mo, n_ri, n_aux);
+    if (need_vjp) {
+      arena_sz = std::max(arena_sz, os_aot::mp2_f12_opp_spin_vjp_arena_elements(oa_full, ob_full,
+                                                                                n_mo, n_ri, n_aux));
+    }
+    CcDeviceBuffer<double> d_arena(arena_sz);
+
+    std::vector<double> h_w_ord_os, h_w_f12_os;
+    CcDeviceBuffer<double> d_w_ord_os, d_w_f12_os;
+    StreamSyncOnUnwind os_guard(ctx.stream);
+    if (d_w_cot.has_value()) {
+      h_w_ord_os.reserve(oa * ob);
+      h_w_f12_os.reserve(oa * ob);
+      for (std::size_t i = 0; i < oa; ++i) {
+        for (std::size_t j = 0; j < ob; ++j) {
+          h_w_ord_os.push_back(0.5 * (w_ord_a[i] + w_ord_b[j]));
+          h_w_f12_os.push_back(0.5 * (w_f12_a[i] + w_f12_b[j]));
+        }
+      }
+      d_w_ord_os = upload_span(h_w_ord_os, ctx.stream);
+      d_w_f12_os = upload_span(h_w_f12_os, ctx.stream);
+    }
+
+    std::size_t pair_idx = 0;
+    for (std::size_t i = 0; i < oa; ++i) {
+      const std::size_t ifull = active_occ_a[i];
+      for (std::size_t j = 0; j < ob; ++j, ++pair_idx) {
+        const std::size_t jfull = active_occ_b[j];
+        os_aot::mp2_f12_opp_spin_Inputs in{};
+        in.cross_overlap = d_cross.data();
+        in.exchange_alpha = d_ex_a.data();
+        in.exchange_beta = d_ex_b.data();
+        in.fit_i_alpha = dev_a.fit[ifull].data();
+        in.fit_j_beta = dev_b.fit[jfull].data();
+        in.fock_alpha = d_fock_a.data();
+        in.fock_beta = d_fock_b.data();
+        in.metric_double_commutator = d_metric_comm.data();
+        in.metric_geminal = d_metric_f12.data();
+        in.metric_geminal_coulomb = d_metric_f12_over_r.data();
+        in.metric_squared_geminal = d_metric_f12_sq.data();
+        in.raw_coulomb_j_beta = dev_b.rc[jfull].data();
+        in.raw_double_commutator_i_alpha = dev_a.rcm[ifull].data();
+        in.raw_double_commutator_j_beta = dev_b.rcm[jfull].data();
+        in.raw_geminal_coulomb_i_alpha = dev_a.rfg[ifull].data();
+        in.raw_geminal_coulomb_j_beta = dev_b.rfg[jfull].data();
+        in.raw_geminal_i_alpha = dev_a.rf[ifull].data();
+        in.raw_geminal_j_beta = dev_b.rf[jfull].data();
+        in.raw_squared_geminal_i_alpha = dev_a.rfs[ifull].data();
+        in.raw_squared_geminal_j_beta = dev_b.rfs[jfull].data();
+        in.select_i = dev_a.sel_ri[ifull].data();
+        in.select_j = dev_b.sel_ri[jfull].data();
+
+        if (run_primal) {
+          const auto po = os_aot::run_mp2_f12_opp_spin_cuda(
+              oa_full, ob_full, n_mo, n_ri, n_aux, in, d_arena.data(), d_arena.size(),
+              ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
+          k_uhf_accum_pair_occ<<<1, 1, 0, ctx.stream>>>(po.pair_energy, d_f12_tot.data(),
+                                                        d_e_occ_a.data() + i, d_e_occ_b.data() + j);
+          check_cuda(cudaGetLastError(), "k_uhf_accum_pair_occ(os)");
+          work_acc +=
+              os_aot::mp2_f12_opp_spin_contraction_work(oa_full, ob_full, n_mo, n_ri, n_aux);
+        }
+
+        auto exec_os_vjp = [&](const double* d_bo, const double* d_bf, DevUhfRiCot& cot) {
+          os_aot::mp2_f12_opp_spin_vjp_Inputs vin{};
+          vin.bar_ordinary_pair_energy = d_bo;
+          vin.bar_pair_energy = d_bf;
+          vin.cross_overlap = in.cross_overlap;
+          vin.exchange_alpha = in.exchange_alpha;
+          vin.exchange_beta = in.exchange_beta;
+          vin.fit_i_alpha = in.fit_i_alpha;
+          vin.fit_j_beta = in.fit_j_beta;
+          vin.fock_alpha = in.fock_alpha;
+          vin.fock_beta = in.fock_beta;
+          vin.metric_double_commutator = in.metric_double_commutator;
+          vin.metric_geminal = in.metric_geminal;
+          vin.metric_geminal_coulomb = in.metric_geminal_coulomb;
+          vin.metric_squared_geminal = in.metric_squared_geminal;
+          vin.raw_coulomb_j_beta = in.raw_coulomb_j_beta;
+          vin.raw_double_commutator_i_alpha = in.raw_double_commutator_i_alpha;
+          vin.raw_double_commutator_j_beta = in.raw_double_commutator_j_beta;
+          vin.raw_geminal_coulomb_i_alpha = in.raw_geminal_coulomb_i_alpha;
+          vin.raw_geminal_coulomb_j_beta = in.raw_geminal_coulomb_j_beta;
+          vin.raw_geminal_i_alpha = in.raw_geminal_i_alpha;
+          vin.raw_geminal_j_beta = in.raw_geminal_j_beta;
+          vin.raw_squared_geminal_i_alpha = in.raw_squared_geminal_i_alpha;
+          vin.raw_squared_geminal_j_beta = in.raw_squared_geminal_j_beta;
+          vin.select_i = in.select_i;
+          vin.select_j = in.select_j;
+          const auto vo = os_aot::run_mp2_f12_opp_spin_vjp_cuda(
+              oa_full, ob_full, n_mo, n_ri, n_aux, vin, d_arena.data(), d_arena.size(),
+              ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
+          work_acc +=
+              os_aot::mp2_f12_opp_spin_vjp_contraction_work(oa_full, ob_full, n_mo, n_ri, n_aux);
+          launch_axpy(cot.bar_cross_overlap.data(), vo.bar_cross_overlap, n_ri_sq, ctx.stream);
+          launch_axpy(cot.bar_fock_alpha.data(), vo.bar_fock_alpha, n_ri_sq, ctx.stream);
+          launch_axpy(cot.bar_fock_beta.data(), vo.bar_fock_beta, n_ri_sq, ctx.stream);
+          launch_axpy(cot.bar_exchange_alpha.data(), vo.bar_exchange_alpha, n_ri_sq, ctx.stream);
+          launch_axpy(cot.bar_exchange_beta.data(), vo.bar_exchange_beta, n_ri_sq, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_fit_corr_alpha.data(), vo.bar_fit_i_alpha, n_aux,
+                                     oa_full, n_ri, ifull, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_fit_corr_beta.data(), vo.bar_fit_j_beta, n_aux,
+                                     ob_full, n_ri, jfull, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_coul_corr_beta.data(), vo.bar_raw_coulomb_j_beta,
+                                     n_aux, ob_full, n_ri, jfull, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_f12_alpha.data(), vo.bar_raw_geminal_i_alpha,
+                                     n_aux, oa_full, n_ri, ifull, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_f12_beta.data(), vo.bar_raw_geminal_j_beta, n_aux,
+                                     ob_full, n_ri, jfull, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_f12_sq_alpha.data(),
+                                     vo.bar_raw_squared_geminal_i_alpha, n_aux, oa_full, n_ri,
+                                     ifull, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_f12_sq_beta.data(),
+                                     vo.bar_raw_squared_geminal_j_beta, n_aux, ob_full, n_ri, jfull,
+                                     ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_f12_over_r_alpha.data(),
+                                     vo.bar_raw_geminal_coulomb_i_alpha, n_aux, oa_full, n_ri,
+                                     ifull, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_f12_over_r_beta.data(),
+                                     vo.bar_raw_geminal_coulomb_j_beta, n_aux, ob_full, n_ri, jfull,
+                                     ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_comm_alpha.data(),
+                                     vo.bar_raw_double_commutator_i_alpha, n_aux, oa_full, n_ri,
+                                     ifull, ctx.stream);
+          launch_uhf_accum_occ_slice(cot.bar_raw_comm_beta.data(),
+                                     vo.bar_raw_double_commutator_j_beta, n_aux, ob_full, n_ri,
+                                     jfull, ctx.stream);
+          launch_axpy(cot.bar_metric_f12.data(), vo.bar_metric_geminal, aux_sq, ctx.stream);
+          launch_axpy(cot.bar_metric_f12_sq.data(), vo.bar_metric_squared_geminal, aux_sq,
+                      ctx.stream);
+          launch_axpy(cot.bar_metric_f12_over_r.data(), vo.bar_metric_geminal_coulomb, aux_sq,
+                      ctx.stream);
+          launch_axpy(cot.bar_metric_comm.data(), vo.bar_metric_double_commutator, aux_sq,
+                      ctx.stream);
+        };
+
+        if (d_ord_cot.has_value()) exec_os_vjp(d_one.data(), d_zero.data(), *d_ord_cot);
+        if (d_f12_cot.has_value()) exec_os_vjp(d_zero.data(), d_one.data(), *d_f12_cot);
+        if (d_w_cot.has_value()) {
+          exec_os_vjp(d_w_ord_os.data() + pair_idx, d_w_f12_os.data() + pair_idx, *d_w_cot);
+        }
+      }
+    }
+    // Always drain ctx.stream before destroying block-local d_arena and pair weight buffers.
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync os pair loop");
+    os_guard.dismiss();
+  }
+
+  if (run_primal) {
+    std::vector<double> h_tot(1, 0.0);
+    StreamSyncOnUnwind primal_dl_guard(ctx.stream);
+    download_into(h_tot, d_f12_tot.data(), ctx.stream);
+    if (oa > 0) download_into(out.e_f12_occ_alpha, d_e_occ_a.data(), ctx.stream);
+    if (ob > 0) download_into(out.e_f12_occ_beta, d_e_occ_b.data(), ctx.stream);
+    ctx.sync_and_check_finite("eval_uhf_mp2_f12_pairs_cuda(primal)");
+    primal_dl_guard.dismiss();
+    out.f12_energy = h_tot[0];
+  }
+  if (d_ord_cot.has_value()) d_ord_cot->download_and_add_into(*mp2_ord_cot_out, ctx);
+  if (d_f12_cot.has_value()) d_f12_cot->download_and_add_into(*mp2_f12_cot_out, ctx);
+  if (d_w_cot.has_value()) d_w_cot->download_and_add_into(*weighted_cot_out, ctx);
+  check_cuda(cudaStreamSynchronize(ctx.stream), "eval_uhf_mp2_f12_pairs_cuda final sync");
+  dev_sync_guard.dismiss();
+  init_sync_guard.dismiss();
+  return out;
+}
+
+struct UhfF12CouplingCudaEvaluator::Impl {
+  CudaStreamContext ctx;
+  std::size_t oa{0}, ob{0}, va{0}, vb{0};
+  CcDeviceBuffer<double> d_c_aa, d_v_aa, d_v_vo_aa;
+  CcDeviceBuffer<double> d_c_bb, d_v_bb, d_v_vo_bb;
+  CcDeviceBuffer<double> d_c_ab, d_v_ab, d_v_vo_ab, d_v_ov_ab;
+  CcDeviceBuffer<double> d_t1a, d_t1b, d_t2aa, d_t2ab, d_t2bb;
+  CcDeviceBuffer<double> d_l1a, d_l1b, d_l2aa, d_l2ab, d_l2bb;
+  CcDeviceBuffer<double> d_one;
+  CcDeviceBuffer<double> d_arena;
+
+  Impl(int device_id, std::size_t oa_in, std::size_t ob_in, std::size_t va_in, std::size_t vb_in,
+       std::span<const double> c_aa, std::span<const double> v_aa, std::span<const double> v_vo_aa,
+       std::span<const double> c_bb, std::span<const double> v_bb, std::span<const double> v_vo_bb,
+       std::span<const double> c_ab, std::span<const double> v_ab, std::span<const double> v_vo_ab,
+       std::span<const double> v_ov_ab)
+      : ctx(device_id), oa(oa_in), ob(ob_in), va(va_in), vb(vb_in) {
+    const double one = 1.0;
+    StreamSyncOnUnwind ctor_guard(ctx.stream);
+    if (!c_aa.empty()) d_c_aa = upload_span(c_aa, ctx.stream);
+    if (!v_aa.empty()) d_v_aa = upload_span(v_aa, ctx.stream);
+    if (!v_vo_aa.empty()) d_v_vo_aa = upload_span(v_vo_aa, ctx.stream);
+    if (!c_bb.empty()) d_c_bb = upload_span(c_bb, ctx.stream);
+    if (!v_bb.empty()) d_v_bb = upload_span(v_bb, ctx.stream);
+    if (!v_vo_bb.empty()) d_v_vo_bb = upload_span(v_vo_bb, ctx.stream);
+    if (!c_ab.empty()) d_c_ab = upload_span(c_ab, ctx.stream);
+    if (!v_ab.empty()) d_v_ab = upload_span(v_ab, ctx.stream);
+    if (!v_vo_ab.empty()) d_v_vo_ab = upload_span(v_vo_ab, ctx.stream);
+    if (!v_ov_ab.empty()) d_v_ov_ab = upload_span(v_ov_ab, ctx.stream);
+    d_one = upload_span(std::span<const double>(&one, 1), ctx.stream);
+    // Synchronize before returning so stack-local `one` and caller-owned host
+    // spans are fully consumed by async H2D DMA.
+    check_cuda(cudaStreamSynchronize(ctx.stream), "UhfF12CouplingCudaEvaluator::Impl upload");
+    ctor_guard.dismiss();
+  }
+
+  ~Impl() noexcept {
+    if (ctx.stream != nullptr) (void)cudaStreamSynchronize(ctx.stream);
+  }
+};
+
+UhfF12CouplingCudaEvaluator::UhfF12CouplingCudaEvaluator(
+    int device_id, std::size_t oa, std::size_t ob, std::size_t va, std::size_t vb,
+    std::span<const double> c_aa, std::span<const double> v_aa, std::span<const double> v_vo_aa,
+    std::span<const double> c_bb, std::span<const double> v_bb, std::span<const double> v_vo_bb,
+    std::span<const double> c_ab, std::span<const double> v_ab, std::span<const double> v_vo_ab,
+    std::span<const double> v_ov_ab)
+    : impl_(std::make_unique<Impl>(device_id, oa, ob, va, vb, c_aa, v_aa, v_vo_aa, c_bb, v_bb,
+                                   v_vo_bb, c_ab, v_ab, v_vo_ab, v_ov_ab)) {}
+
+UhfF12CouplingCudaEvaluator::~UhfF12CouplingCudaEvaluator() noexcept = default;
+
+void UhfF12CouplingCudaEvaluator::eval_res(std::span<const double> t1a, std::span<const double> t1b,
+                                           std::vector<double>& r1a, std::vector<double>& r1b,
+                                           std::vector<double>& r2aa, std::vector<double>& r2ab,
+                                           std::vector<double>& r2bb, std::size_t& work_acc) {
+  namespace ss = generativeqc::f12::ucc_f12_ss_cuda_aot;
+  namespace ab = generativeqc::f12::ucc_f12_ab_cuda_aot;
+  auto& st = *impl_;
+  const std::size_t oa = st.oa, ob = st.ob, va = st.va, vb = st.vb;
+  std::size_t need = 0;
+  if (oa > 0 && va > 0) need = std::max(need, ss::ucc_f12_ss_res_arena_elements(oa, va));
+  if (ob > 0 && vb > 0) need = std::max(need, ss::ucc_f12_ss_res_arena_elements(ob, vb));
+  if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+    need = std::max(need, ab::ucc_f12_ab_res_arena_elements(oa, ob, va, vb));
+  }
+  st.d_arena.ensure_capacity(need);
+  StreamSyncOnUnwind entry_guard(st.ctx.stream);
+  if (!t1a.empty()) upload_into(st.d_t1a, t1a, st.ctx.stream);
+  if (!t1b.empty()) upload_into(st.d_t1b, t1b, st.ctx.stream);
+
+  auto dl_add = [&](std::vector<double>& dst, const double* d_src) {
+    if (dst.empty()) return;
+    std::vector<double> tmp(dst.size(), 0.0);
+    StreamSyncOnUnwind dl_guard(st.ctx.stream);
+    download_into(tmp, d_src, st.ctx.stream);
+    st.ctx.sync_and_check_finite("UhfF12CouplingCudaEvaluator::eval_res");
+    dl_guard.dismiss();
+    for (std::size_t k = 0; k < dst.size(); ++k) dst[k] += tmp[k];
+  };
+
+  if (oa > 0 && va > 0) {
+    ss::ucc_f12_ss_res_Inputs in{};
+    in.c_ss = st.d_c_aa.data();
+    in.t1 = st.d_t1a.data();
+    in.v_ss = st.d_v_aa.data();
+    in.v_vo_ss = st.d_v_vo_aa.data();
+    const auto out = ss::run_ucc_f12_ss_res_cuda(oa, va, in, st.d_arena.data(), st.d_arena.size(),
+                                                 st.ctx.blas_ctx.handle(), st.ctx.stream,
+                                                 st.ctx.d_nonfinite.data());
+    work_acc += ss::ucc_f12_ss_res_contraction_work(oa, va);
+    dl_add(r1a, out.r1_f12);
+    dl_add(r2aa, out.r2_f12);
+  }
+  if (ob > 0 && vb > 0) {
+    ss::ucc_f12_ss_res_Inputs in{};
+    in.c_ss = st.d_c_bb.data();
+    in.t1 = st.d_t1b.data();
+    in.v_ss = st.d_v_bb.data();
+    in.v_vo_ss = st.d_v_vo_bb.data();
+    const auto out = ss::run_ucc_f12_ss_res_cuda(ob, vb, in, st.d_arena.data(), st.d_arena.size(),
+                                                 st.ctx.blas_ctx.handle(), st.ctx.stream,
+                                                 st.ctx.d_nonfinite.data());
+    work_acc += ss::ucc_f12_ss_res_contraction_work(ob, vb);
+    dl_add(r1b, out.r1_f12);
+    dl_add(r2bb, out.r2_f12);
+  }
+  if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+    ab::ucc_f12_ab_res_Inputs in{};
+    in.c_ab = st.d_c_ab.data();
+    in.t1a = st.d_t1a.data();
+    in.t1b = st.d_t1b.data();
+    in.v_ab = st.d_v_ab.data();
+    in.v_ov_ab = st.d_v_ov_ab.data();
+    in.v_vo_ab = st.d_v_vo_ab.data();
+    const auto out = ab::run_ucc_f12_ab_res_cuda(oa, ob, va, vb, in, st.d_arena.data(),
+                                                 st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                                                 st.ctx.stream, st.ctx.d_nonfinite.data());
+    work_acc += ab::ucc_f12_ab_res_contraction_work(oa, ob, va, vb);
+    dl_add(r1a, out.r1a_f12);
+    dl_add(r1b, out.r1b_f12);
+    dl_add(r2ab, out.r2ab_f12);
+  }
+  check_cuda(cudaStreamSynchronize(st.ctx.stream), "UhfF12CouplingCudaEvaluator::eval_res sync");
+  entry_guard.dismiss();
+}
+
+void UhfF12CouplingCudaEvaluator::eval_ene(
+    std::span<const double> t1a, std::span<const double> t1b, std::span<const double> t2aa,
+    std::span<const double> t2ab, std::span<const double> t2bb, bool do_vjp, double& e_c_out,
+    double& e_v_out, double& e_s_out, std::vector<double>* grad_t1a, std::vector<double>* grad_t1b,
+    std::vector<double>* grad_t2aa, std::vector<double>* grad_t2ab, std::vector<double>* grad_t2bb,
+    std::vector<double>* bar_c_aa, std::vector<double>* bar_c_bb, std::vector<double>* bar_c_ab,
+    std::vector<double>* bar_v_aa, std::vector<double>* bar_v_bb, std::vector<double>* bar_v_ab,
+    std::vector<double>* bar_v_vo_aa, std::vector<double>* bar_v_vo_bb,
+    std::vector<double>* bar_v_vo_ab, std::vector<double>* bar_v_ov_ab, std::size_t& work_acc) {
+  namespace ss = generativeqc::f12::ucc_f12_ss_cuda_aot;
+  namespace ab = generativeqc::f12::ucc_f12_ab_cuda_aot;
+  auto& st = *impl_;
+  const std::size_t oa = st.oa, ob = st.ob, va = st.va, vb = st.vb;
+  std::size_t need = 0;
+  if (oa > 0 && va > 0) {
+    need = std::max(need, ss::ucc_f12_ss_ene_arena_elements(oa, va));
+    if (do_vjp) need = std::max(need, ss::ucc_f12_ss_ene_vjp_arena_elements(oa, va));
+  }
+  if (ob > 0 && vb > 0) {
+    need = std::max(need, ss::ucc_f12_ss_ene_arena_elements(ob, vb));
+    if (do_vjp) need = std::max(need, ss::ucc_f12_ss_ene_vjp_arena_elements(ob, vb));
+  }
+  if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+    need = std::max(need, ab::ucc_f12_ab_ene_arena_elements(oa, ob, va, vb));
+    if (do_vjp) need = std::max(need, ab::ucc_f12_ab_ene_vjp_arena_elements(oa, ob, va, vb));
+  }
+  st.d_arena.ensure_capacity(need);
+  StreamSyncOnUnwind entry_guard(st.ctx.stream);
+  if (!t1a.empty()) upload_into(st.d_t1a, t1a, st.ctx.stream);
+  if (!t1b.empty()) upload_into(st.d_t1b, t1b, st.ctx.stream);
+  if (!t2aa.empty()) upload_into(st.d_t2aa, t2aa, st.ctx.stream);
+  if (!t2ab.empty()) upload_into(st.d_t2ab, t2ab, st.ctx.stream);
+  if (!t2bb.empty()) upload_into(st.d_t2bb, t2bb, st.ctx.stream);
+
+  auto dl_add_opt = [&](std::vector<double>* dst, const double* d_src) {
+    if (dst == nullptr || dst->empty()) return;
+    std::vector<double> tmp(dst->size(), 0.0);
+    StreamSyncOnUnwind dl_guard(st.ctx.stream);
+    download_into(tmp, d_src, st.ctx.stream);
+    st.ctx.sync_and_check_finite("UhfF12CouplingCudaEvaluator::eval_ene(vjp)");
+    dl_guard.dismiss();
+    for (std::size_t k = 0; k < dst->size(); ++k) (*dst)[k] += tmp[k];
+  };
+  auto dl_scalar_add = [&](double& dst, const double* d_src) {
+    double v = 0.0;
+    StreamSyncOnUnwind dl_guard(st.ctx.stream);
+    check_cuda(cudaMemcpyAsync(&v, d_src, sizeof(double), cudaMemcpyDeviceToHost, st.ctx.stream),
+               "D2H scalar");
+    st.ctx.sync_and_check_finite("UhfF12CouplingCudaEvaluator::eval_ene");
+    dl_guard.dismiss();
+    dst += v;
+  };
+
+  if (oa > 0 && va > 0) {
+    ss::ucc_f12_ss_ene_Inputs ein{};
+    ein.c_ss = st.d_c_aa.data();
+    ein.t1 = st.d_t1a.data();
+    ein.t2 = st.d_t2aa.data();
+    ein.v_ss = st.d_v_aa.data();
+    ein.v_vo_ss = st.d_v_vo_aa.data();
+    const auto eout = ss::run_ucc_f12_ss_ene_cuda(oa, va, ein, st.d_arena.data(), st.d_arena.size(),
+                                                  st.ctx.blas_ctx.handle(), st.ctx.stream,
+                                                  st.ctx.d_nonfinite.data());
+    work_acc += ss::ucc_f12_ss_ene_contraction_work(oa, va);
+    dl_scalar_add(e_c_out, eout.e_c);
+    dl_scalar_add(e_v_out, eout.e_v);
+    dl_scalar_add(e_s_out, eout.e_s);
+    if (do_vjp) {
+      ss::ucc_f12_ss_ene_vjp_Inputs vin{};
+      vin.bar_e_c = st.d_one.data();
+      vin.bar_e_s = st.d_one.data();
+      vin.bar_e_v = st.d_one.data();
+      vin.c_ss = st.d_c_aa.data();
+      vin.t1 = st.d_t1a.data();
+      vin.t2 = st.d_t2aa.data();
+      vin.v_ss = st.d_v_aa.data();
+      vin.v_vo_ss = st.d_v_vo_aa.data();
+      const auto vout = ss::run_ucc_f12_ss_ene_vjp_cuda(oa, va, vin, st.d_arena.data(),
+                                                        st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                                                        st.ctx.stream, st.ctx.d_nonfinite.data());
+      work_acc += ss::ucc_f12_ss_ene_vjp_contraction_work(oa, va);
+      dl_add_opt(grad_t1a, vout.bar_t1);
+      dl_add_opt(grad_t2aa, vout.bar_t2);
+      dl_add_opt(bar_c_aa, vout.bar_c_ss);
+      dl_add_opt(bar_v_aa, vout.bar_v_ss);
+      dl_add_opt(bar_v_vo_aa, vout.bar_v_vo_ss);
+    }
+  }
+  if (ob > 0 && vb > 0) {
+    ss::ucc_f12_ss_ene_Inputs ein{};
+    ein.c_ss = st.d_c_bb.data();
+    ein.t1 = st.d_t1b.data();
+    ein.t2 = st.d_t2bb.data();
+    ein.v_ss = st.d_v_bb.data();
+    ein.v_vo_ss = st.d_v_vo_bb.data();
+    const auto eout = ss::run_ucc_f12_ss_ene_cuda(ob, vb, ein, st.d_arena.data(), st.d_arena.size(),
+                                                  st.ctx.blas_ctx.handle(), st.ctx.stream,
+                                                  st.ctx.d_nonfinite.data());
+    work_acc += ss::ucc_f12_ss_ene_contraction_work(ob, vb);
+    dl_scalar_add(e_c_out, eout.e_c);
+    dl_scalar_add(e_v_out, eout.e_v);
+    dl_scalar_add(e_s_out, eout.e_s);
+    if (do_vjp) {
+      ss::ucc_f12_ss_ene_vjp_Inputs vin{};
+      vin.bar_e_c = st.d_one.data();
+      vin.bar_e_s = st.d_one.data();
+      vin.bar_e_v = st.d_one.data();
+      vin.c_ss = st.d_c_bb.data();
+      vin.t1 = st.d_t1b.data();
+      vin.t2 = st.d_t2bb.data();
+      vin.v_ss = st.d_v_bb.data();
+      vin.v_vo_ss = st.d_v_vo_bb.data();
+      const auto vout = ss::run_ucc_f12_ss_ene_vjp_cuda(ob, vb, vin, st.d_arena.data(),
+                                                        st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                                                        st.ctx.stream, st.ctx.d_nonfinite.data());
+      work_acc += ss::ucc_f12_ss_ene_vjp_contraction_work(ob, vb);
+      dl_add_opt(grad_t1b, vout.bar_t1);
+      dl_add_opt(grad_t2bb, vout.bar_t2);
+      dl_add_opt(bar_c_bb, vout.bar_c_ss);
+      dl_add_opt(bar_v_bb, vout.bar_v_ss);
+      dl_add_opt(bar_v_vo_bb, vout.bar_v_vo_ss);
+    }
+  }
+  if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+    ab::ucc_f12_ab_ene_Inputs ein{};
+    ein.c_ab = st.d_c_ab.data();
+    ein.t1a = st.d_t1a.data();
+    ein.t1b = st.d_t1b.data();
+    ein.t2ab = st.d_t2ab.data();
+    ein.v_ab = st.d_v_ab.data();
+    ein.v_ov_ab = st.d_v_ov_ab.data();
+    ein.v_vo_ab = st.d_v_vo_ab.data();
+    const auto eout = ab::run_ucc_f12_ab_ene_cuda(oa, ob, va, vb, ein, st.d_arena.data(),
+                                                  st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                                                  st.ctx.stream, st.ctx.d_nonfinite.data());
+    work_acc += ab::ucc_f12_ab_ene_contraction_work(oa, ob, va, vb);
+    dl_scalar_add(e_c_out, eout.e_c);
+    dl_scalar_add(e_v_out, eout.e_v);
+    dl_scalar_add(e_s_out, eout.e_s);
+    if (do_vjp) {
+      ab::ucc_f12_ab_ene_vjp_Inputs vin{};
+      vin.bar_e_c = st.d_one.data();
+      vin.bar_e_s = st.d_one.data();
+      vin.bar_e_v = st.d_one.data();
+      vin.c_ab = st.d_c_ab.data();
+      vin.t1a = st.d_t1a.data();
+      vin.t1b = st.d_t1b.data();
+      vin.t2ab = st.d_t2ab.data();
+      vin.v_ab = st.d_v_ab.data();
+      vin.v_ov_ab = st.d_v_ov_ab.data();
+      vin.v_vo_ab = st.d_v_vo_ab.data();
+      const auto vout = ab::run_ucc_f12_ab_ene_vjp_cuda(oa, ob, va, vb, vin, st.d_arena.data(),
+                                                        st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                                                        st.ctx.stream, st.ctx.d_nonfinite.data());
+      work_acc += ab::ucc_f12_ab_ene_vjp_contraction_work(oa, ob, va, vb);
+      dl_add_opt(grad_t1a, vout.bar_t1a);
+      dl_add_opt(grad_t1b, vout.bar_t1b);
+      dl_add_opt(grad_t2ab, vout.bar_t2ab);
+      dl_add_opt(bar_c_ab, vout.bar_c_ab);
+      dl_add_opt(bar_v_ab, vout.bar_v_ab);
+      dl_add_opt(bar_v_vo_ab, vout.bar_v_vo_ab);
+      dl_add_opt(bar_v_ov_ab, vout.bar_v_ov_ab);
+    }
+  }
+  check_cuda(cudaStreamSynchronize(st.ctx.stream), "UhfF12CouplingCudaEvaluator::eval_ene sync");
+  entry_guard.dismiss();
+}
+
+void UhfF12CouplingCudaEvaluator::eval_res_vjp(
+    std::span<const double> t1a, std::span<const double> t1b, std::span<const double> l1a,
+    std::span<const double> l1b, std::span<const double> l2aa, std::span<const double> l2ab,
+    std::span<const double> l2bb, std::vector<double>* bt1a, std::vector<double>* bt1b,
+    std::vector<double>* bc_aa, std::vector<double>* bc_bb, std::vector<double>* bc_ab,
+    std::vector<double>* bv_aa, std::vector<double>* bv_bb, std::vector<double>* bv_ab,
+    std::vector<double>* bv_vo_aa, std::vector<double>* bv_vo_bb, std::vector<double>* bv_vo_ab,
+    std::vector<double>* bv_ov_ab, std::size_t& work_acc) {
+  namespace ss = generativeqc::f12::ucc_f12_ss_cuda_aot;
+  namespace ab = generativeqc::f12::ucc_f12_ab_cuda_aot;
+  auto& st = *impl_;
+  const std::size_t oa = st.oa, ob = st.ob, va = st.va, vb = st.vb;
+  std::size_t need = 0;
+  if (oa > 0 && va > 0) need = std::max(need, ss::ucc_f12_ss_res_vjp_arena_elements(oa, va));
+  if (ob > 0 && vb > 0) need = std::max(need, ss::ucc_f12_ss_res_vjp_arena_elements(ob, vb));
+  if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+    need = std::max(need, ab::ucc_f12_ab_res_vjp_arena_elements(oa, ob, va, vb));
+  }
+  st.d_arena.ensure_capacity(need);
+  StreamSyncOnUnwind entry_guard(st.ctx.stream);
+  if (!t1a.empty()) upload_into(st.d_t1a, t1a, st.ctx.stream);
+  if (!t1b.empty()) upload_into(st.d_t1b, t1b, st.ctx.stream);
+  if (!l1a.empty()) upload_into(st.d_l1a, l1a, st.ctx.stream);
+  if (!l1b.empty()) upload_into(st.d_l1b, l1b, st.ctx.stream);
+  if (!l2aa.empty()) upload_into(st.d_l2aa, l2aa, st.ctx.stream);
+  if (!l2ab.empty()) upload_into(st.d_l2ab, l2ab, st.ctx.stream);
+  if (!l2bb.empty()) upload_into(st.d_l2bb, l2bb, st.ctx.stream);
+
+  auto dl_add_opt = [&](std::vector<double>* dst, const double* d_src) {
+    if (dst == nullptr || dst->empty()) return;
+    std::vector<double> tmp(dst->size(), 0.0);
+    StreamSyncOnUnwind dl_guard(st.ctx.stream);
+    download_into(tmp, d_src, st.ctx.stream);
+    st.ctx.sync_and_check_finite("UhfF12CouplingCudaEvaluator::eval_res_vjp");
+    dl_guard.dismiss();
+    for (std::size_t k = 0; k < dst->size(); ++k) (*dst)[k] += tmp[k];
+  };
+
+  if (oa > 0 && va > 0) {
+    ss::ucc_f12_ss_res_vjp_Inputs vin{};
+    vin.bar_r1_f12 = st.d_l1a.data();
+    vin.bar_r2_f12 = st.d_l2aa.data();
+    vin.t1 = st.d_t1a.data();
+    vin.v_vo_ss = st.d_v_vo_aa.data();
+    const auto vout = ss::run_ucc_f12_ss_res_vjp_cuda(oa, va, vin, st.d_arena.data(),
+                                                      st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                                                      st.ctx.stream, st.ctx.d_nonfinite.data());
+    work_acc += ss::ucc_f12_ss_res_vjp_contraction_work(oa, va);
+    dl_add_opt(bt1a, vout.bar_t1);
+    dl_add_opt(bc_aa, vout.bar_c_ss);
+    dl_add_opt(bv_aa, vout.bar_v_ss);
+    dl_add_opt(bv_vo_aa, vout.bar_v_vo_ss);
+  }
+  if (ob > 0 && vb > 0) {
+    ss::ucc_f12_ss_res_vjp_Inputs vin{};
+    vin.bar_r1_f12 = st.d_l1b.data();
+    vin.bar_r2_f12 = st.d_l2bb.data();
+    vin.t1 = st.d_t1b.data();
+    vin.v_vo_ss = st.d_v_vo_bb.data();
+    const auto vout = ss::run_ucc_f12_ss_res_vjp_cuda(ob, vb, vin, st.d_arena.data(),
+                                                      st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                                                      st.ctx.stream, st.ctx.d_nonfinite.data());
+    work_acc += ss::ucc_f12_ss_res_vjp_contraction_work(ob, vb);
+    dl_add_opt(bt1b, vout.bar_t1);
+    dl_add_opt(bc_bb, vout.bar_c_ss);
+    dl_add_opt(bv_bb, vout.bar_v_ss);
+    dl_add_opt(bv_vo_bb, vout.bar_v_vo_ss);
+  }
+  if (oa > 0 && ob > 0 && va > 0 && vb > 0) {
+    ab::ucc_f12_ab_res_vjp_Inputs vin{};
+    vin.bar_r1a_f12 = st.d_l1a.data();
+    vin.bar_r1b_f12 = st.d_l1b.data();
+    vin.bar_r2ab_f12 = st.d_l2ab.data();
+    vin.t1a = st.d_t1a.data();
+    vin.t1b = st.d_t1b.data();
+    vin.v_ov_ab = st.d_v_ov_ab.data();
+    vin.v_vo_ab = st.d_v_vo_ab.data();
+    const auto vout = ab::run_ucc_f12_ab_res_vjp_cuda(oa, ob, va, vb, vin, st.d_arena.data(),
+                                                      st.d_arena.size(), st.ctx.blas_ctx.handle(),
+                                                      st.ctx.stream, st.ctx.d_nonfinite.data());
+    work_acc += ab::ucc_f12_ab_res_vjp_contraction_work(oa, ob, va, vb);
+    dl_add_opt(bt1a, vout.bar_t1a);
+    dl_add_opt(bt1b, vout.bar_t1b);
+    dl_add_opt(bc_ab, vout.bar_c_ab);
+    dl_add_opt(bv_ab, vout.bar_v_ab);
+    dl_add_opt(bv_vo_ab, vout.bar_v_vo_ab);
+    dl_add_opt(bv_ov_ab, vout.bar_v_ov_ab);
+  }
+  check_cuda(cudaStreamSynchronize(st.ctx.stream),
+             "UhfF12CouplingCudaEvaluator::eval_res_vjp sync");
+  entry_guard.dismiss();
 }
 
 }  // namespace generativeqc::f12::detail

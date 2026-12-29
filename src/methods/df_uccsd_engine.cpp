@@ -996,7 +996,9 @@ DfUccsdResult run_df_uccsd(const DfUccsdRequest& req) {
       if (req.compute_forces) bg_v.emplace(make_cotangent_view(*bg));
       cuda_engine->eval_triples(
           space.eps_oa, space.eps_va, space.eps_ob, space.eps_vb, amp.t1a, amp.t1b, amp.t2aa,
-          amp.t2ab, amp.t2bb, g.fov_a, g.fov_b, req.compute_forces,
+          amp.t2ab, amp.t2bb, g.fov_a, g.fov_b,
+          req.compute_forces ? f12::detail::UhfTriplesPass::EnergyAndWeightedAdjoint
+                             : f12::detail::UhfTriplesPass::Energy,
           req.compute_forces ? std::span<const double>(w_occ_a) : std::span<const double>{},
           req.compute_forces ? std::span<const double>(w_occ_b) : std::span<const double>{},
           t_res.e_total, t_res.sector_energies, t_res.sector_triples, t_res.e_occ_alpha,

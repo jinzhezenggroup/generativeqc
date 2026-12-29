@@ -2266,10 +2266,10 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
 #if GENERATIVEQC_HAS_CUDA
     if (cuda_engine) {
       cuda_engine->eval_triples(eps_oa_diag, eps_va, eps_ob_diag, eps_vb, t1a, t1b, t2aa, t2ab,
-                                t2bb, g.fov_a, g.fov_b, false, {}, {}, t_fwd.e_total,
-                                t_fwd.sector_energies, t_fwd.sector_triples, t_fwd.e_occ_alpha,
-                                t_fwd.e_occ_beta, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                nullptr, t_fwd.work);
+                                t2bb, g.fov_a, g.fov_b, f12::detail::UhfTriplesPass::Energy, {}, {},
+                                t_fwd.e_total, t_fwd.sector_energies, t_fwd.sector_triples,
+                                t_fwd.e_occ_alpha, t_fwd.e_occ_beta, nullptr, nullptr, nullptr,
+                                nullptr, nullptr, nullptr, t_fwd.work);
       ++cuda_fwd_batches;
       ++cuda_fwd_kernels;
     } else
@@ -4944,10 +4944,11 @@ SmoothPairLocalF12UhfResult compute_smooth_pair_local_f12_uhf_impl(
         double e_dummy = 0.0;
         std::array<double, 4> se{}, st{};
         std::vector<double> eoa, eob;
-        cuda_engine->eval_triples(eps_oa_diag, eps_va, eps_ob_diag, eps_vb, t1a, t1b, t2aa, t2ab,
-                                  t2bb, g.fov_a, g.fov_b, true, w_t_occ_a, w_t_occ_b, e_dummy, se,
-                                  st, eoa, eob, &t_adj.bar_t1a, &t_adj.bar_t1b, &t_adj.bar_t2aa,
-                                  &t_adj.bar_t2ab, &t_adj.bar_t2bb, &bgv, corr_work);
+        cuda_engine->eval_triples(
+            eps_oa_diag, eps_va, eps_ob_diag, eps_vb, t1a, t1b, t2aa, t2ab, t2bb, g.fov_a, g.fov_b,
+            f12::detail::UhfTriplesPass::WeightedAdjoint, w_t_occ_a, w_t_occ_b, e_dummy, se, st,
+            eoa, eob, &t_adj.bar_t1a, &t_adj.bar_t1b, &t_adj.bar_t2aa, &t_adj.bar_t2ab,
+            &t_adj.bar_t2bb, &bgv, corr_work);
         ++cuda_rev_batches;
         ++cuda_rev_kernels;
       } else
