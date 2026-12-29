@@ -1522,7 +1522,7 @@ def _emit_f12_cuda_program_body(
 
 def _f12_input_field_decls(program: Program, scalar_type: str) -> list[str]:
     if scalar_type == "double":
-        return _input_field_decls(program)
+        return list(_input_field_decls(program))
     input_nodes = {n.attrs["name"]: n for n in program.live_nodes if n.op == "input"}
     return [
         f"  {'const std::int64_t*' if input_nodes[name].spec.dtype == 'int64' else f'const {scalar_type}*'} {name}{{}};"

@@ -919,6 +919,7 @@ struct RhfCcsdCudaEngine::Impl {
       CcDeviceBuffer<double> w_asym(n_asym * n_asym);
       CcDeviceBuffer<double> d_bt(vv * n_aux);
       CcDeviceBuffer<double> d_ka(v * vv);
+      StreamSyncOnUnwind build_guard(ctx.stream);
 
       launch_transpose_q_vv_to_vv_q<double>(d_b_vv.data(), d_bt.data(), n_aux, vv, ctx.stream);
       cublasHandle_t bh = ctx.blas_ctx.handle();
@@ -932,6 +933,7 @@ struct RhfCcsdCudaEngine::Impl {
                                           n_asym, ctx.stream);
       }
       check_cuda(cudaStreamSynchronize(ctx.stream), "sync build_vvvv_f64");
+      build_guard.dismiss();
       d_vvvv_sym = std::move(w_sym);
       d_vvvv_asym = std::move(w_asym);
       vvvv_f64_ready = true;
@@ -966,13 +968,18 @@ struct RhfCcsdCudaEngine::Impl {
     try {
       CcDeviceBuffer<float> w_sym(n_sym * n_sym);
       CcDeviceBuffer<float> w_asym(n_asym * n_asym);
+      StreamSyncOnUnwind build_guard(ctx.stream);
       if (vvvv_f64_ready) {
         launch_cast_f64_to_f32(d_vvvv_sym.data(), w_sym.data(), n_sym * n_sym, ctx.stream);
         launch_cast_f64_to_f32(d_vvvv_asym.data(), w_asym.data(), n_asym * n_asym, ctx.stream);
       } else {
-        if (d_bvv_f32_src == nullptr) return false;
+        if (d_bvv_f32_src == nullptr) {
+          build_guard.dismiss();
+          return false;
+        }
         CcDeviceBuffer<float> d_bt(vv * n_aux);
         CcDeviceBuffer<float> d_ka(v * vv);
+        StreamSyncOnUnwind scratch_guard(ctx.stream);
         launch_transpose_q_vv_to_vv_q<float>(d_bvv_f32_src, d_bt.data(), n_aux, vv, ctx.stream);
         cublasHandle_t bh = ctx.blas_ctx.handle();
         for (std::size_t a = 0; a < v; ++a) {
@@ -983,8 +990,11 @@ struct RhfCcsdCudaEngine::Impl {
           launch_scatter_ka_to_vvvv<float>(d_ka.data(), w_sym.data(), w_asym.data(), a, v, n_sym,
                                            n_asym, ctx.stream);
         }
+        check_cuda(cudaStreamSynchronize(ctx.stream), "sync build_vvvv_f32 scratch");
+        scratch_guard.dismiss();
       }
       check_cuda(cudaStreamSynchronize(ctx.stream), "sync build_vvvv_f32");
+      build_guard.dismiss();
       d_f32_vvvv_sym = std::move(w_sym);
       d_f32_vvvv_asym = std::move(w_asym);
       vvvv_f32_ready = true;
@@ -1018,6 +1028,7 @@ struct RhfCcsdCudaEngine::Impl {
     CcDeviceBuffer<double> d_xa(p_chunk * n_asym);
     CcDeviceBuffer<double> d_ys(p_chunk * n_sym);
     CcDeviceBuffer<double> d_ya(p_chunk * n_asym);
+    StreamSyncOnUnwind scratch_guard(ctx.stream);
     cublasHandle_t bh = ctx.blas_ctx.handle();
     for (std::size_t p0 = 0; p0 < n_p; p0 += p_chunk) {
       const std::size_t pb = std::min(p_chunk, n_p - p0);
@@ -1032,6 +1043,8 @@ struct RhfCcsdCudaEngine::Impl {
       launch_unpack_vv_sym_asym<double, double>(d_ys.data(), d_ya.data(), y_p + p0 * vv, pb, v,
                                                 n_sym, n_asym, accum, ctx.stream);
     }
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync contract_vvvv_f64");
+    scratch_guard.dismiss();
   }
 
   void contract_vvvv_f32_to_f64(const float* x_p, double* y_p_f64, std::size_t n_p, bool accum,
@@ -1049,6 +1062,7 @@ struct RhfCcsdCudaEngine::Impl {
     CcDeviceBuffer<float> d_xa(p_chunk * n_asym);
     CcDeviceBuffer<float> d_ys(p_chunk * n_sym);
     CcDeviceBuffer<float> d_ya(p_chunk * n_asym);
+    StreamSyncOnUnwind scratch_guard(ctx.stream);
     cublasHandle_t bh = ctx.blas_ctx.handle();
     for (std::size_t p0 = 0; p0 < n_p; p0 += p_chunk) {
       const std::size_t pb = std::min(p_chunk, n_p - p0);
@@ -1063,6 +1077,8 @@ struct RhfCcsdCudaEngine::Impl {
       launch_unpack_vv_sym_asym<float, double>(d_ys.data(), d_ya.data(), y_p_f64 + p0 * vv, pb, v,
                                                n_sym, n_asym, accum, ctx.stream);
     }
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync contract_vvvv_f32_to_f64");
+    scratch_guard.dismiss();
   }
 
   // O(Q P O V^2) t1 cross-terms + H_p for resident-vvvv forward D05_vv_ladder:
@@ -1079,6 +1095,7 @@ struct RhfCcsdCudaEngine::Impl {
     CcDeviceBuffer<double> d_ul(pblk_max * ov);
     CcDeviceBuffer<double> d_ur(pblk_max * ov);
     CcDeviceBuffer<double> d_dh(pblk_max * oo);
+    StreamSyncOnUnwind scratch_guard(ctx.stream);
     cublasHandle_t bh = ctx.blas_ctx.handle();
     for (std::size_t p0 = 0; p0 < n_pair; p0 += pblk_max) {
       const std::size_t pb = std::min(pblk_max, n_pair - p0);
@@ -1120,6 +1137,8 @@ struct RhfCcsdCudaEngine::Impl {
                              "vvvv_f64 +t1T*dH*t1");
     }
     launch_symmetrize_diag_pairs_vv(y_p_out, o, v, ctx.stream);
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync accum_d05_cross_and_hp_f64");
+    scratch_guard.dismiss();
   }
 
   void accum_d05_cross_and_hp_f32(const float* tau_p, const float* t1, const float* bov_f32,
@@ -1134,6 +1153,7 @@ struct RhfCcsdCudaEngine::Impl {
     CcDeviceBuffer<float> d_ur(pblk_max * ov);
     CcDeviceBuffer<float> d_dh(pblk_max * oo);
     CcDeviceBuffer<float> d_dy(pblk_max * vv);
+    StreamSyncOnUnwind scratch_guard(ctx.stream);
     cublasHandle_t bh = ctx.blas_ctx.handle();
     for (std::size_t p0 = 0; p0 < n_pair; p0 += pblk_max) {
       const std::size_t pb = std::min(pblk_max, n_pair - p0);
@@ -1174,6 +1194,8 @@ struct RhfCcsdCudaEngine::Impl {
       launch_accum_f32_to_f64(y_p_f64 + p0 * vv, d_dy.data(), pb * vv, ctx.stream);
     }
     launch_symmetrize_diag_pairs_vv(y_p_f64, o, v, ctx.stream);
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync accum_d05_cross_and_hp_f32");
+    scratch_guard.dismiss();
   }
 
   void release_hoist_scratch() noexcept {
@@ -1746,7 +1768,8 @@ struct RhfCcsdCudaEngine::Impl {
   // D05_vv_ladder RHF VJP (FP64 or FP32) guarded by both device_memory_budget_bytes and free VRAM.
   // Returns q_aux == 0 if even (1, 1, 1) exceeds budget (caller falls back to legacy VJP).
   HoistVjpPlan select_hoist_vjp_plan(bool fp32, bool need_amp, bool need_fac,
-                                     std::size_t extra_fp64_elems) const {
+                                     std::size_t extra_fp64_elems,
+                                     std::size_t min_fp64_arena = 0) const {
     namespace tiled_aot = generativeqc::cc::df_rccsd_tiled_aot;
     HoistVjpPlan plan{};
     if (o == 0 || v == 0 || n_aux == 0) return plan;
@@ -1761,7 +1784,8 @@ struct RhfCcsdCudaEngine::Impl {
     const std::size_t prep_a64 = tiled_aot::df_rccsd_hoist_prepare_arena_elements(o, v, 1);
     const std::size_t prep_vjp_a64 = tiled_aot::df_rccsd_hoist_prepare_vjp_arena_elements(o, v, 1);
     const std::size_t core_vjp_a64 = tiled_aot::df_rccsd_hoist_core_vjp_arena_elements(o, v, 1);
-    const std::size_t base_a64 = fp32 ? prep_a64 : std::max({prep_a64, prep_vjp_a64, core_vjp_a64});
+    const std::size_t base_a64 = std::max(
+        min_fp64_arena, fp32 ? prep_a64 : std::max({prep_a64, prep_vjp_a64, core_vjp_a64}));
 
     const std::size_t fixed_f32_ints =
         fp32 ? (d_foo.size() + d_fov.size() + d_fvv.size() + d_oooo.size() + d_oovv.size() +
@@ -2348,6 +2372,7 @@ struct RhfCcsdCudaEngine::Impl {
                                             /*extra_fp64_elems=*/ov + oovv);
     if (plan.q_aux == 0) return false;
 
+    StreamSyncOnUnwind sync_guard(ctx.stream);
     cublasHandle_t bh = ctx.blas_ctx.handle();
     if (!lam_f32_integrals_ready) {
       auto cast_buf = [&](const CcDeviceBuffer<double>& src, CcDeviceBuffer<float>& dst) {
@@ -2598,6 +2623,7 @@ struct RhfCcsdCudaEngine::Impl {
     download_into(bar_t1_out, d_lam_bt1.data(), ctx.stream);
     download_into(bar_t2_out, d_lam_bt2.data(), ctx.stream);
     ctx.sync_and_check_finite("RhfCcsdCudaEngine::eval_residual_vjp_fp32(hoisted)");
+    sync_guard.dismiss();
     const bool all_finite = std::all_of(bar_t1_out.begin(), bar_t1_out.end(),
                                         [](double x) { return std::isfinite(x); }) &&
                             std::all_of(bar_t2_out.begin(), bar_t2_out.end(),
@@ -2890,31 +2916,11 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
       extra_vjp = checked_add_elems(extra_vjp, checked_mul_elems(n_aux, ov, vjp_phase), vjp_phase);
     }
   }
-  // Prefer hoisted zero-transpose symmetric D05_vv_ladder VJP (5.7x fewer FLOPs & 0 4D/5D
-  // transposes vs legacy pair_q_amp_vjp) whenever t2 is pair-symmetric and budget/VRAM permit.
-  Impl::HoistVjpPlan hoist_vjp_plan{};
-  if (allow_hoisted && has_bar_r && o > 0 && v > 0 && n_aux > 0 &&
-      rhf_aux::symmetric_doubles(t2, o, v)) {
-    hoist_vjp_plan =
-        st.select_hoist_vjp_plan(/*fp32=*/false, want_amp_grad, cot_out != nullptr, extra_vjp);
-  }
-  const bool use_hoisted_vjp = (hoist_vjp_plan.q_aux >= 1);
-  if (!use_hoisted_vjp) {
-    st.release_vjp_f64_cache();
-  }
-
-  std::size_t need_arena = use_hoisted_vjp ? hoist_vjp_plan.fp64_arena : 0;
-  if (want_amp_grad) {
-    need_arena = std::max(need_arena, core_aot::df_rccsd_core_rhs_arena_elements(o, v));
-    if (!use_hoisted_vjp && has_bar_r) {
-      need_arena = std::max(need_arena, core_aot::df_rccsd_core_transpose_arena_elements(o, v));
-      need_arena =
-          std::max(need_arena, core_aot::df_rccsd_virtual_amplitude_vjp_arena_elements(o, v));
-    }
-  }
+  std::size_t core_arena_floor =
+      want_amp_grad ? core_aot::df_rccsd_core_rhs_arena_elements(o, v) : 0;
   if (cot_out != nullptr) {
-    need_arena = std::max({
-        need_arena,
+    core_arena_floor = std::max({
+        core_arena_floor,
         core_aot::df_rccsd_core_parameter_foo_arena_elements(o, v),
         core_aot::df_rccsd_core_parameter_fov_arena_elements(o, v),
         core_aot::df_rccsd_core_parameter_fvv_arena_elements(o, v),
@@ -2923,16 +2929,37 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
         core_aot::df_rccsd_core_parameter_oovv_arena_elements(o, v),
         core_aot::df_rccsd_core_parameter_ovoo_arena_elements(o, v),
         core_aot::df_rccsd_core_parameter_oooo_arena_elements(o, v),
-        use_hoisted_vjp ? std::size_t{0}
-                        : core_aot::df_rccsd_virtual_factor_vjp_arena_elements(o, v),
     });
+  }
+  // Prefer hoisted zero-transpose symmetric D05_vv_ladder VJP (5.7x fewer FLOPs & 0 4D/5D
+  // transposes vs legacy pair_q_amp_vjp) whenever t2 is pair-symmetric and budget/VRAM permit.
+  Impl::HoistVjpPlan hoist_vjp_plan{};
+  if (allow_hoisted && has_bar_r && o > 0 && v > 0 && n_aux > 0 &&
+      rhf_aux::symmetric_doubles(t2, o, v)) {
+    hoist_vjp_plan = st.select_hoist_vjp_plan(/*fp32=*/false, want_amp_grad, cot_out != nullptr,
+                                              extra_vjp, core_arena_floor);
+  }
+  const bool use_hoisted_vjp = (hoist_vjp_plan.q_aux >= 1);
+  if (!use_hoisted_vjp) {
+    st.release_vjp_f64_cache();
+  }
+
+  std::size_t need_arena =
+      std::max(core_arena_floor, use_hoisted_vjp ? hoist_vjp_plan.fp64_arena : std::size_t{0});
+  if (want_amp_grad && !use_hoisted_vjp && has_bar_r) {
+    need_arena = std::max(need_arena, core_aot::df_rccsd_core_transpose_arena_elements(o, v));
+    need_arena =
+        std::max(need_arena, core_aot::df_rccsd_virtual_amplitude_vjp_arena_elements(o, v));
+  }
+  if (cot_out != nullptr && !use_hoisted_vjp) {
+    need_arena = std::max(need_arena, core_aot::df_rccsd_virtual_factor_vjp_arena_elements(o, v));
   }
   if (st.device_memory_budget_bytes > 0) {
     st.d_df_s = {};
     st.d_df_d = {};
     if (st.d_arena.size() > need_arena) st.d_arena = {};
   }
-  if (!use_hoisted_vjp) {
+  if (!use_hoisted_vjp || need_arena > hoist_vjp_plan.fp64_arena) {
     st.check_budget(extra_vjp, t1.size(), t2.size(), bar_r1.size(), bar_r2.size(), need_arena,
                     vjp_phase);
   }

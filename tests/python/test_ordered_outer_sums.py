@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import pytest
 from generative_compiler.tensor import (
@@ -70,6 +70,14 @@ def test_private_leading_axis_chains_are_eligible() -> None:
     assert _plan()
 
 
+class _PlanOptions(TypedDict, total=False):
+    expose: bool
+    scale: int
+    weight: int
+    permutation: str
+    alias: bool
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -81,7 +89,7 @@ def test_private_leading_axis_chains_are_eligible() -> None:
         {"alias": True},
     ],
 )
-def test_unsafe_outer_chains_keep_materialization(options: dict[str, object]) -> None:
+def test_unsafe_outer_chains_keep_materialization(options: _PlanOptions) -> None:
     assert not _plan(**options)
 
 

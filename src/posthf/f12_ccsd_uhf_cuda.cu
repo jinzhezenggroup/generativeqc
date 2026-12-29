@@ -5521,8 +5521,10 @@ struct DevUhfRiCot {
     auto dl_add = [&](std::vector<double>& h_dst, const CcDeviceBuffer<double>& d_src) {
       if (h_dst.empty() || d_src.size() == 0) return;
       std::vector<double> tmp(d_src.size(), 0.0);
+      StreamSyncOnUnwind dl_guard(ctx.stream);
       download_into(tmp, d_src.data(), ctx.stream);
       ctx.sync_and_check_finite("eval_uhf_mp2_f12_pairs_cuda(cot)");
+      dl_guard.dismiss();
       for (std::size_t k = 0; k < h_dst.size(); ++k) h_dst[k] += tmp[k];
     };
     dl_add(dst.bar_cross_overlap, bar_cross_overlap);
@@ -5582,6 +5584,7 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
   }
 
   CudaStreamContext ctx(device_id);
+  StreamSyncOnUnwind init_sync_guard(ctx.stream);
   const auto d_fock_a = upload_span(state.fock_ri_alpha, ctx.stream);
   const auto d_fock_b = upload_span(state.fock_ri_beta, ctx.stream);
   const auto d_ex_a = upload_span(state.exchange_ri_alpha, ctx.stream);
@@ -5609,8 +5612,15 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
         d.rcm.reserve(o_full);
         d.sel_occ.reserve(o_full);
         d.sel_ri.reserve(o_full);
-        std::vector<double> sel_o(o_full, 0.0);
-        std::vector<double> sel_r(n_ri, 0.0);
+        // Allocate disjoint host selector rows and drain ctx.stream before returning so async H2D
+        // never observes overwritten or destroyed host memory.
+        std::vector<double> h_sel_o(o_full * o_full, 0.0);
+        std::vector<double> h_sel_r(o_full * n_ri, 0.0);
+        for (std::size_t i = 0; i < o_full; ++i) {
+          h_sel_o[i * o_full + i] = 1.0;
+          h_sel_r[i * n_ri + i] = 1.0;
+        }
+        StreamSyncOnUnwind sel_guard(ctx.stream);
         for (std::size_t i = 0; i < o_full; ++i) {
           d.fit.push_back(upload_span(fit[i], ctx.stream));
           d.rc.push_back(upload_span(rc[i], ctx.stream));
@@ -5618,13 +5628,13 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
           d.rfs.push_back(upload_span(rfs[i], ctx.stream));
           d.rfg.push_back(upload_span(rfg[i], ctx.stream));
           d.rcm.push_back(upload_span(rcm[i], ctx.stream));
-          std::fill(sel_o.begin(), sel_o.end(), 0.0);
-          sel_o[i] = 1.0;
-          d.sel_occ.push_back(upload_span(sel_o, ctx.stream));
-          std::fill(sel_r.begin(), sel_r.end(), 0.0);
-          sel_r[i] = 1.0;
-          d.sel_ri.push_back(upload_span(sel_r, ctx.stream));
+          d.sel_occ.push_back(upload_span(
+              std::span<const double>(h_sel_o.data() + i * o_full, o_full), ctx.stream));
+          d.sel_ri.push_back(
+              upload_span(std::span<const double>(h_sel_r.data() + i * n_ri, n_ri), ctx.stream));
         }
+        check_cuda(cudaStreamSynchronize(ctx.stream), "sync upload_spin selectors");
+        sel_guard.dismiss();
         return d;
       };
   const auto dev_a = upload_spin(oa_full, state.fit_by_occ_alpha, state.raw_coulomb_by_occ_alpha,
@@ -5655,6 +5665,7 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
   check_cuda(cudaMemcpy(d_one.data(), &h_one, sizeof(double), cudaMemcpyHostToDevice), "H2D one");
   check_cuda(cudaMemcpy(d_zero.data(), &h_zero, sizeof(double), cudaMemcpyHostToDevice),
              "H2D zero");
+  StreamSyncOnUnwind dev_sync_guard(ctx.stream);
 
   auto run_same_spin = [&](bool is_alpha, std::size_t o_full, std::size_t v,
                            const std::vector<std::size_t>& act_occ, const DevSpinOcc& dev_s,
@@ -5673,6 +5684,7 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
     // Pre-upload all pair weights before the loop to avoid async H2D from loop stack variables.
     std::vector<double> h_w_ord_ss, h_w_f12_ss;
     CcDeviceBuffer<double> d_w_ord_ss, d_w_f12_ss;
+    StreamSyncOnUnwind ss_guard(ctx.stream);
     if (d_w_cot.has_value()) {
       const std::size_t npairs = (o * (o - 1)) / 2;
       h_w_ord_ss.reserve(npairs);
@@ -5797,9 +5809,9 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
         }
       }
     }
-    if (d_w_cot.has_value()) {
-      check_cuda(cudaStreamSynchronize(ctx.stream), "sync ss pair weights");
-    }
+    // Always drain ctx.stream before destroying block-local d_arena and pair weight buffers.
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync ss pair loop");
+    ss_guard.dismiss();
   };
 
   run_same_spin(true, oa_full, va, active_occ_a, dev_a, d_fock_a, d_ex_a, w_ord_a, w_f12_a,
@@ -5819,6 +5831,7 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
 
     std::vector<double> h_w_ord_os, h_w_f12_os;
     CcDeviceBuffer<double> d_w_ord_os, d_w_f12_os;
+    StreamSyncOnUnwind os_guard(ctx.stream);
     if (d_w_cot.has_value()) {
       h_w_ord_os.reserve(oa * ob);
       h_w_f12_os.reserve(oa * ob);
@@ -5952,22 +5965,27 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
         }
       }
     }
-    if (d_w_cot.has_value()) {
-      check_cuda(cudaStreamSynchronize(ctx.stream), "sync os pair weights");
-    }
+    // Always drain ctx.stream before destroying block-local d_arena and pair weight buffers.
+    check_cuda(cudaStreamSynchronize(ctx.stream), "sync os pair loop");
+    os_guard.dismiss();
   }
 
   if (run_primal) {
     std::vector<double> h_tot(1, 0.0);
+    StreamSyncOnUnwind primal_dl_guard(ctx.stream);
     download_into(h_tot, d_f12_tot.data(), ctx.stream);
     if (oa > 0) download_into(out.e_f12_occ_alpha, d_e_occ_a.data(), ctx.stream);
     if (ob > 0) download_into(out.e_f12_occ_beta, d_e_occ_b.data(), ctx.stream);
     ctx.sync_and_check_finite("eval_uhf_mp2_f12_pairs_cuda(primal)");
+    primal_dl_guard.dismiss();
     out.f12_energy = h_tot[0];
   }
   if (d_ord_cot.has_value()) d_ord_cot->download_and_add_into(*mp2_ord_cot_out, ctx);
   if (d_f12_cot.has_value()) d_f12_cot->download_and_add_into(*mp2_f12_cot_out, ctx);
   if (d_w_cot.has_value()) d_w_cot->download_and_add_into(*weighted_cot_out, ctx);
+  check_cuda(cudaStreamSynchronize(ctx.stream), "eval_uhf_mp2_f12_pairs_cuda final sync");
+  dev_sync_guard.dismiss();
+  init_sync_guard.dismiss();
   return out;
 }
 
@@ -6038,6 +6056,7 @@ void UhfF12CouplingCudaEvaluator::eval_res(std::span<const double> t1a, std::spa
     need = std::max(need, ab::ucc_f12_ab_res_arena_elements(oa, ob, va, vb));
   }
   st.d_arena.ensure_capacity(need);
+  StreamSyncOnUnwind entry_guard(st.ctx.stream);
   if (!t1a.empty()) upload_into(st.d_t1a, t1a, st.ctx.stream);
   if (!t1b.empty()) upload_into(st.d_t1b, t1b, st.ctx.stream);
 
@@ -6093,6 +6112,8 @@ void UhfF12CouplingCudaEvaluator::eval_res(std::span<const double> t1a, std::spa
     dl_add(r1b, out.r1b_f12);
     dl_add(r2ab, out.r2ab_f12);
   }
+  check_cuda(cudaStreamSynchronize(st.ctx.stream), "UhfF12CouplingCudaEvaluator::eval_res sync");
+  entry_guard.dismiss();
 }
 
 void UhfF12CouplingCudaEvaluator::eval_ene(
@@ -6122,6 +6143,7 @@ void UhfF12CouplingCudaEvaluator::eval_ene(
     if (do_vjp) need = std::max(need, ab::ucc_f12_ab_ene_vjp_arena_elements(oa, ob, va, vb));
   }
   st.d_arena.ensure_capacity(need);
+  StreamSyncOnUnwind entry_guard(st.ctx.stream);
   if (!t1a.empty()) upload_into(st.d_t1a, t1a, st.ctx.stream);
   if (!t1b.empty()) upload_into(st.d_t1b, t1b, st.ctx.stream);
   if (!t2aa.empty()) upload_into(st.d_t2aa, t2aa, st.ctx.stream);
@@ -6131,15 +6153,19 @@ void UhfF12CouplingCudaEvaluator::eval_ene(
   auto dl_add_opt = [&](std::vector<double>* dst, const double* d_src) {
     if (dst == nullptr || dst->empty()) return;
     std::vector<double> tmp(dst->size(), 0.0);
+    StreamSyncOnUnwind dl_guard(st.ctx.stream);
     download_into(tmp, d_src, st.ctx.stream);
     st.ctx.sync_and_check_finite("UhfF12CouplingCudaEvaluator::eval_ene(vjp)");
+    dl_guard.dismiss();
     for (std::size_t k = 0; k < dst->size(); ++k) (*dst)[k] += tmp[k];
   };
   auto dl_scalar_add = [&](double& dst, const double* d_src) {
     double v = 0.0;
+    StreamSyncOnUnwind dl_guard(st.ctx.stream);
     check_cuda(cudaMemcpyAsync(&v, d_src, sizeof(double), cudaMemcpyDeviceToHost, st.ctx.stream),
                "D2H scalar");
     st.ctx.sync_and_check_finite("UhfF12CouplingCudaEvaluator::eval_ene");
+    dl_guard.dismiss();
     dst += v;
   };
 
@@ -6254,6 +6280,8 @@ void UhfF12CouplingCudaEvaluator::eval_ene(
       dl_add_opt(bar_v_ov_ab, vout.bar_v_ov_ab);
     }
   }
+  check_cuda(cudaStreamSynchronize(st.ctx.stream), "UhfF12CouplingCudaEvaluator::eval_ene sync");
+  entry_guard.dismiss();
 }
 
 void UhfF12CouplingCudaEvaluator::eval_res_vjp(
@@ -6275,6 +6303,7 @@ void UhfF12CouplingCudaEvaluator::eval_res_vjp(
     need = std::max(need, ab::ucc_f12_ab_res_vjp_arena_elements(oa, ob, va, vb));
   }
   st.d_arena.ensure_capacity(need);
+  StreamSyncOnUnwind entry_guard(st.ctx.stream);
   if (!t1a.empty()) upload_into(st.d_t1a, t1a, st.ctx.stream);
   if (!t1b.empty()) upload_into(st.d_t1b, t1b, st.ctx.stream);
   if (!l1a.empty()) upload_into(st.d_l1a, l1a, st.ctx.stream);
@@ -6286,8 +6315,10 @@ void UhfF12CouplingCudaEvaluator::eval_res_vjp(
   auto dl_add_opt = [&](std::vector<double>* dst, const double* d_src) {
     if (dst == nullptr || dst->empty()) return;
     std::vector<double> tmp(dst->size(), 0.0);
+    StreamSyncOnUnwind dl_guard(st.ctx.stream);
     download_into(tmp, d_src, st.ctx.stream);
     st.ctx.sync_and_check_finite("UhfF12CouplingCudaEvaluator::eval_res_vjp");
+    dl_guard.dismiss();
     for (std::size_t k = 0; k < dst->size(); ++k) (*dst)[k] += tmp[k];
   };
 
@@ -6341,6 +6372,9 @@ void UhfF12CouplingCudaEvaluator::eval_res_vjp(
     dl_add_opt(bv_vo_ab, vout.bar_v_vo_ab);
     dl_add_opt(bv_ov_ab, vout.bar_v_ov_ab);
   }
+  check_cuda(cudaStreamSynchronize(st.ctx.stream),
+             "UhfF12CouplingCudaEvaluator::eval_res_vjp sync");
+  entry_guard.dismiss();
 }
 
 }  // namespace generativeqc::f12::detail
