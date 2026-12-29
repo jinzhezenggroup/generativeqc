@@ -3163,7 +3163,7 @@ inline cublasStatus_t mode2_product_strided_batched_rm(
                                      stream) != cudaSuccess) {
       return CUBLAS_STATUS_EXECUTION_FAILED;
     }
-    auto run_local_mode2_fb = [&]() noexcept {
+    auto run_local_mode2_fb = [&]() noexcept -> cublasStatus_t {
       detail::record_local_fallback(workspace.stats());
       const cublasStatus_t fb_st = detail::fallback_mode2_strided_rm(
           handle, workspace, cfg, m1, m2, k1, k2, alpha, a_chunk, lda, bcast_a ? 0LL : stride_a,
@@ -3396,7 +3396,7 @@ inline cublasStatus_t mode3_tucker_strided_batched_rm(
       return CUBLAS_STATUS_EXECUTION_FAILED;
     }
 
-    auto run_local_mode3_fb = [&]() noexcept {
+    auto run_local_mode3_fb = [&]() noexcept -> cublasStatus_t {
       detail::record_local_fallback(workspace.stats());
       const cublasStatus_t fb_st = detail::fallback_mode3_strided_rm(
           handle, workspace, cfg, m1, m2, m3, k1, k2, k3, alpha, x_ptr, stride_x, a_chunk, lda,
