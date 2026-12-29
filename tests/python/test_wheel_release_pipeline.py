@@ -363,6 +363,13 @@ def test_wheels_workflow_builds_and_releases_slim_cuda_hessian_backends() -> Non
     assert "variant: hessian-slim" in build_job
     assert "hessian_profile: slim" in build_job
     assert "tools/package_cuda_backend.py package" in build_job
+    assert "openssl-devel libarchive-devel" in build_job
+    assert "generative-compiler>=0.1.7" in build_job
+    assert "-DCMAKE_MAKE_PROGRAM=/tmp/gqc-backend-venv/bin/ninja" in build_job
+
+    windows_job = _job("build_cpu_wheel_windows_amd64")
+    assert 'SCCACHE_IDLE_TIMEOUT: "0"' in windows_job
+    assert "SCCACHE_IDLE_TIMEOUT=0" in windows_job
 
     release_job = _job("release_cuda_backends")
     assert "tools/package_cuda_backend.py manifest" in release_job

@@ -667,6 +667,7 @@ jobs:
         env:
           SCCACHE_DIR: ${{ runner.temp }}\sccache-cpu-windows-amd64
           SCCACHE_CACHE_SIZE: 2G
+          SCCACHE_IDLE_TIMEOUT: "0"
         run: |
           # Start sccache after cache restore and from RUNNER_TEMP so the daemon
           # sees restored entries and never locks scikit-build-core's build tree.
@@ -681,6 +682,7 @@ jobs:
           GQC_OPENBLAS_PROVIDER_PYTHON: "${{ github.workspace }}/build/wheel-openblas-provider/Scripts/python.exe"
           SCCACHE_DIR: "${{ runner.temp }}\\sccache-cpu-windows-amd64"
           SCCACHE_CACHE_SIZE: "2G"
+          SCCACHE_IDLE_TIMEOUT: "0"
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: "python {package}/python/ci/repair-desktop-wheel.py {dest_dir} {wheel}"
           CIBW_TEST_COMMAND: >-
             python -c "import importlib.metadata as m; dists={d.metadata['Name'].lower() for d in m.distributions()}; assert not any(n.startswith('nvidia-') for n in dists), sorted(dists); import generativeqc; assert '+' not in generativeqc.__version__, generativeqc.__version__; calc=generativeqc.Calculator(method='rhf', basis='sto-3g', device='cpu'); res=calc.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert res.executed_backend in ('cpu','cpu_reference') and res.energy < -1.1; xtb=generativeqc.Calculator(method='gfn2-xtb', device='cpu'); xr=xtb.singlepoint([('H',(0.0,0.0,-0.7)),('H',(0.0,0.0,0.7))], properties=('energy','forces')); assert xr.energy < -0.5; from generativeqc import cuda_cli; assert cuda_cli.main(['status', '--json']) == 0"
@@ -691,6 +693,7 @@ jobs:
             CMAKE_C_COMPILER=clang-cl
             CMAKE_CXX_COMPILER=clang-cl
             CMAKE_BUILD_PARALLEL_LEVEL=4
+            SCCACHE_IDLE_TIMEOUT=0
             SKBUILD_BUILD_DIR=build/skbuild-win
             GENERATIVEQC_ENABLE_CUDA=OFF
             GENERATIVEQC_BUILD_CLI=OFF
@@ -997,12 +1000,14 @@ jobs:
         run: |
           set -euo pipefail
           bash python/ci/install-ccache.sh
+          dnf --disablerepo='cuda*' install -y openssl-devel libarchive-devel
           if ! command -v nvprune >/dev/null 2>&1 && [[ ! -x "${CUDA_HOME:-/usr/local/cuda}/bin/nvprune" ]]; then
             dnf install -y cuda-nvprune-12-9 || \
               echo "::notice::Optional cuda-nvprune-12-9 unavailable; retaining unpruned CUDA archives"
           fi
           /opt/python/cp311-cp311/bin/python -m venv /tmp/gqc-backend-venv
-          /tmp/gqc-backend-venv/bin/python -m pip install --disable-pip-version-check "numpy>=2.1.3" ninja
+          /tmp/gqc-backend-venv/bin/python -m pip install --disable-pip-version-check "numpy>=2.1.3" "generative-compiler>=0.1.7" ninja
+          echo "/tmp/gqc-backend-venv/bin" >> "${GITHUB_PATH}"
           ccache --zero-stats
 
       - name: Configure and build single-arch CUDA backend
@@ -1013,7 +1018,12 @@ jobs:
           GENERATIVEQC_AOT_SOURCE_CACHE: ${{ runner.temp }}/aot-source-cache
         run: |
           set -euo pipefail
+          export PATH="/tmp/gqc-backend-venv/bin:${PATH}"
+          if [[ -d /opt/rh/gcc-toolset-14/root/usr/bin ]]; then
+            export PATH="/opt/rh/gcc-toolset-14/root/usr/bin:${PATH}"
+          fi
           cmake -S . -B /tmp/gqc-cuda-backend-build -G Ninja \
+            -DCMAKE_MAKE_PROGRAM=/tmp/gqc-backend-venv/bin/ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DPython3_EXECUTABLE=/tmp/gqc-backend-venv/bin/python \
             -DGENERATIVEQC_ENABLE_CUDA=ON \
