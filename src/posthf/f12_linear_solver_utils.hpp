@@ -23,6 +23,7 @@
 #include "response/resident_minres.hpp"
 #include "response/solve.hpp"
 #include "solver/dense_linear.hpp"
+#include "tensor/cuda_ozaki_ii.hpp"
 
 namespace generativeqc::f12::detail {
 
@@ -872,11 +873,14 @@ inline LambdaSolveResult solve_lambda_mixed_precision_ir(
       break;
     }
 
-    // Form candidate FP64 iterate and certify with a full exact FP64 residual evaluation.
+    // Form candidate FP64 iterate and certify with a full exact native FP64 residual evaluation.
     host_parallel_for_chunks(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
       for (std::size_t k = b; k < e; ++k) dx[k] = x[k] + s_k * best_dx[k];
     });
-    exact_problem.apply()(dx, dr);
+    {
+      tensor::ozaki_ii::ScopedExactFp64Gemm exact_cert_guard(true);
+      exact_problem.apply()(dx, dr);
+    }
     ++exact_evals;
     const double new_res_sq =
         host_parallel_reduce_sum(dim, kParMinChunk, [&](std::size_t b, std::size_t e) {
@@ -936,6 +940,7 @@ inline LambdaSolveResult solve_lambda_mixed_precision_ir(
   std::vector<double>().swap(delta);
   std::vector<double>().swap(best_dx);
 
+  tensor::ozaki_ii::ScopedExactFp64Gemm exact_fallback_guard(true);
   auto fb = solve_lambda_budgeted_diis_or_gmres(
       exact_problem, rhs, diag_precond, explicit_host_budget_bytes, max_diis_iterations, rel_tol,
       abs_tol, have_improved_best ? std::span<const double>(x_best) : std::span<const double>{});

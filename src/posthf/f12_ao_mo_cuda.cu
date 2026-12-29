@@ -17,6 +17,8 @@
 #include "runtime/f12_profile.hpp"
 #include "tensor/cuda_contraction.cuh"
 #include "tensor/cuda_dense_operations.hpp"
+#include "tensor/cuda_ozaki_ii.hpp"
+#include "tensor/cuda_ozaki_int8.cuh"
 
 namespace generativeqc::f12 {
 namespace {
@@ -138,6 +140,7 @@ struct AoMoSession {
     if (stream != nullptr) {
       static_cast<void>(cudaStreamSynchronize(stream));
     }
+    generativeqc::tensor::release_thread_ozaki_workspace();
     ops.detach_borrowed();
     blas.reset();
     if (stream != nullptr) {
@@ -150,6 +153,8 @@ struct AoMoSession {
 };
 
 // Row-major GEMM: C[M, N] = alpha * opA(A) * opB(B) + beta * C[M, N].
+// Keep AO->MO and CABS projections on native FP64 CudaDenseOperations to avoid rounding drift on
+// ill-conditioned overlaps (cond(S) ~ 1e8); dd_gemm_cuda retains 112-bit Ozaki DD dispatch.
 void rm_gemm(const tensor::CudaDenseOperations& ops, bool trans_a, bool trans_b, int M, int N,
              int K, double alpha, const double* A, int lda, const double* B, int ldb, double beta,
              double* C, int ldc) {
@@ -1120,6 +1125,7 @@ struct DdGemmThreadCache {
 
   int device_id{-1};
   cudaStream_t stream{nullptr};
+  std::optional<tensor::CudaContractionContext> blas;
   DevBuf<double> d_a{};
   DevBuf<double> d_b{};
   DevBuf<double> d_c{};
@@ -1130,8 +1136,8 @@ struct DdGemmThreadCache {
   ~DdGemmThreadCache() { release(); }
 
   void release() noexcept {
-    if (device_id < 0 && stream == nullptr && d_a.ptr == nullptr && d_b.ptr == nullptr &&
-        d_c.ptr == nullptr && h_a.cap == 0 && h_b.cap == 0 && h_c.cap == 0) {
+    if (device_id < 0 && stream == nullptr && !blas.has_value() && d_a.ptr == nullptr &&
+        d_b.ptr == nullptr && d_c.ptr == nullptr && h_a.cap == 0 && h_b.cap == 0 && h_c.cap == 0) {
       return;
     }
     int prev_dev = -1;
@@ -1142,6 +1148,8 @@ struct DdGemmThreadCache {
     if (stream != nullptr) {
       static_cast<void>(cudaStreamSynchronize(stream));
     }
+    generativeqc::tensor::release_thread_ozaki_workspace();
+    blas.reset();
     d_a.reset();
     d_b.reset();
     d_c.reset();
@@ -1164,6 +1172,23 @@ struct DdGemmThreadCache {
     check_cuda(cudaSetDevice(dev), "dd_gemm_cuda cudaSetDevice");
     check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "cudaStreamCreate");
     device_id = dev;
+  }
+
+  cublasHandle_t try_get_blas() noexcept {
+    if (blas && blas->handle() != nullptr) return blas->handle();
+    if (stream == nullptr) return nullptr;
+    try {
+      blas.emplace();
+      if (!blas->prepare(stream, tensor::CudaContractionContext::kOptionalWorkspaceBytes) ||
+          blas->handle() == nullptr) {
+        blas.reset();
+        return nullptr;
+      }
+      return blas->handle();
+    } catch (...) {
+      blas.reset();
+      return nullptr;
+    }
   }
 
   double* acquire(DevBuf<double>& cached, DevBuf<double>& tmp, Size elems) {
@@ -1190,12 +1215,107 @@ DdGemmThreadCache& single_dd_gemm_cache() {
   return cache;
 }
 
+constexpr Size kOzakiDdReleaseThresholdBytes = Size(64) << 20;
+
+// Calibrated admission gate for 112-bit Ozaki DD GEMM (Ozaki-I S=16 or Ozaki-II CRT30)
+// over scalar k_dd_gemm_tiled.
+inline bool can_use_ozaki_s16_dd(Size m, Size n, Size k, Size lda, Size ldb, Size ldc,
+                                 const double* ptr_a, const double* ptr_b,
+                                 const double* ptr_c) noexcept {
+  constexpr Size kMinDim = 128;
+  constexpr Size kMinFlops = Size(2) * 256 * 256 * 256;
+  constexpr Size kIntMax = static_cast<Size>(std::numeric_limits<int>::max());
+  if (m < kMinDim || n < kMinDim || k < kMinDim) return false;
+  if (m > kIntMax || n > kIntMax || k > kIntMax || lda > kIntMax || ldb > kIntMax ||
+      ldc > kIntMax) {
+    return false;
+  }
+  if (ptr_c == ptr_a || ptr_c == ptr_b) return false;
+  if (static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k) <
+      static_cast<double>(kMinFlops / 2)) {
+    return false;
+  }
+  return true;
+}
+
+inline bool use_ozaki_ii_dd_scheme(Size m, Size n, Size k) noexcept {
+  // Calibrated hybrid gate: Ozaki-II CRT30 (30 INT8 MACs) outperforms Ozaki-I S=16 (136 MACs)
+  // on large-K high-MAC contractions (k >= 4096 and M*N*K >= 4e9), while S=16 avoids synchronous
+  // status overhead on smaller dd_gemm_cuda shapes. Explicit env overrides remain supported.
+  static const int mode = []() {
+    const char* v = std::getenv("GQC_OZAKI_DD_SCHEME");
+    if (v != nullptr && (v[0] == '1' || v[0] == 's' || v[0] == 'S')) return 1;  // force S=16
+    if (v != nullptr && (v[0] == '2' || v[0] == 'c' || v[0] == 'C')) return 2;  // force CRT30
+    return 0;  // auto hybrid: CRT30 for large-K high-MAC, S=16 for small/medium
+  }();
+  if (mode == 1) return false;
+  if (mode == 2) return true;
+  if (k < 4096) return false;
+  const double mnk = static_cast<double>(m) * static_cast<double>(n) * static_cast<double>(k);
+  return mnk >= 4.0e9;
+}
+
+inline bool try_ozaki_dd_gemm_device(DdGemmThreadCache& cache, bool trans_a, bool trans_b, Size m,
+                                     Size n, Size k, double alpha, const double* ptr_a, Size lda,
+                                     const double* ptr_b, Size ldb, double beta, double* ptr_c,
+                                     Size ldc) {
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  (void)cache;
+  (void)trans_a;
+  (void)trans_b;
+  (void)m;
+  (void)n;
+  (void)k;
+  (void)alpha;
+  (void)ptr_a;
+  (void)lda;
+  (void)ptr_b;
+  (void)ldb;
+  (void)beta;
+  (void)ptr_c;
+  (void)ldc;
+  return false;
+#else
+  if (!can_use_ozaki_s16_dd(m, n, k, lda, ldb, ldc, ptr_a, ptr_b, ptr_c)) return false;
+  cublasHandle_t h = cache.try_get_blas();
+  if (h == nullptr) return false;
+  if (use_ozaki_ii_dd_scheme(m, n, k)) {
+    const cublasStatus_t st2 = generativeqc::tensor::ozaki_ii::ozaki_ii_dd_gemm_row_major_pooled(
+        h, cache.stream, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+        static_cast<int>(k), alpha, ptr_a, static_cast<int>(lda), ptr_b, static_cast<int>(ldb),
+        beta, ptr_c, static_cast<int>(ldc));
+    return st2 == CUBLAS_STATUS_SUCCESS;
+  }
+  const cublasStatus_t st = generativeqc::tensor::ozaki_dd_gemm_s16_row_major_pooled(
+      h, cache.stream, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+      static_cast<int>(k), alpha, ptr_a, static_cast<int>(lda), ptr_b, static_cast<int>(ldb), beta,
+      ptr_c, static_cast<int>(ldc), nullptr);
+  return st == CUBLAS_STATUS_SUCCESS;
+#endif
+}
+
+inline void launch_scalar_dd_gemm_device(DdGemmThreadCache& cache, bool trans_a, bool trans_b,
+                                         Size m, Size n, Size k, double alpha, const double* ptr_a,
+                                         Size lda, const double* ptr_b, Size ldb, double beta,
+                                         double* ptr_c, Size ldc, const char* context) {
+  dim3 block(16, 16);
+  // Slice rows so gridDim.y never exceeds CUDA's 65535 hardware limit.
+  constexpr Size kMaxGridM = Size(65535) * 32;
+  for (Size m0 = 0; m0 < m; m0 += kMaxGridM) {
+    const Size mc = std::min(kMaxGridM, m - m0);
+    const double* const a_slice = (k > 0) ? (ptr_a + (trans_a ? m0 : m0 * lda)) : ptr_a;
+    dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((mc + 31) / 32));
+    k_dd_gemm_tiled<<<grid, block, 0, cache.stream>>>(trans_a, trans_b, mc, n, k, alpha, a_slice,
+                                                      lda, ptr_b, ldb, beta, ptr_c + m0 * ldc, ldc);
+    check_cuda(cudaGetLastError(), context);
+  }
+}
+
 }  // namespace
 
 void dd_gemm_cuda(int device_id, bool trans_a, bool trans_b, Size m, Size n, Size k, double alpha,
                   const double* a, Size lda, const double* b, Size ldb, double beta, double* c,
                   Size ldc, bool allow_ozaki_s16) {
-  (void)allow_ozaki_s16;
   if (m == 0 || n == 0) return;
   // Stream already synchronizes before returning; keep gpu_sync=false so concurrent worker streams
   // are never serialized by global cudaDeviceSynchronize() barriers when profiling is enabled.
@@ -1242,22 +1362,24 @@ void dd_gemm_cuda(int device_id, bool trans_a, bool trans_b, Size m, Size n, Siz
                  "H2D c");
     }
 
-    dim3 block(16, 16);
-    // Slice rows so gridDim.y never exceeds CUDA's 65535 hardware limit.
-    constexpr Size kMaxGridM = Size(65535) * 32;
-    for (Size m0 = 0; m0 < m; m0 += kMaxGridM) {
-      const Size mc = std::min(kMaxGridM, m - m0);
-      const double* const a_slice = (k > 0) ? (ptr_a + (trans_a ? m0 : m0 * lda)) : ptr_a;
-      dim3 grid(static_cast<unsigned>((n + 31) / 32), static_cast<unsigned>((mc + 31) / 32));
-      k_dd_gemm_tiled<<<grid, block, 0, stream>>>(trans_a, trans_b, mc, n, k, alpha, a_slice, lda,
-                                                  ptr_b, ldb, beta, ptr_c + m0 * ldc, ldc);
-      check_cuda(cudaGetLastError(), "k_dd_gemm_tiled");
+    if (!allow_ozaki_s16 || !try_ozaki_dd_gemm_device(cache, trans_a, trans_b, m, n, k, alpha,
+                                                      ptr_a, lda, ptr_b, ldb, beta, ptr_c, ldc)) {
+      if (allow_ozaki_s16 && beta != 0.0) {
+        check_cuda(cudaMemcpyAsync(ptr_c, pc != nullptr ? pc : c, c_sz * sizeof(double),
+                                   cudaMemcpyHostToDevice, stream),
+                   "H2D c fallback");
+      }
+      launch_scalar_dd_gemm_device(cache, trans_a, trans_b, m, n, k, alpha, ptr_a, lda, ptr_b, ldb,
+                                   beta, ptr_c, ldc, "k_dd_gemm_tiled");
     }
     check_cuda(cudaMemcpyAsync(pc != nullptr ? pc : c, ptr_c, c_sz * sizeof(double),
                                cudaMemcpyDeviceToHost, stream),
                "D2H c");
     check_cuda(cudaStreamSynchronize(stream), "sync dd_gemm_cuda");
     drain.disarm();
+    if (generativeqc::tensor::thread_ozaki_workspace_bytes() > kOzakiDdReleaseThresholdBytes) {
+      generativeqc::tensor::release_thread_ozaki_workspace();
+    }
     if (pc != nullptr) std::memcpy(c, pc, c_sz * sizeof(double));
   } catch (...) {
     cache.release();
@@ -1295,35 +1417,44 @@ void apply_dense_metric_inverse_dd_cuda(int device_id, Size naux, Size cols, con
     check_cuda(cudaMemcpyAsync(dw, w, naux * naux * sizeof(double), cudaMemcpyHostToDevice, stream),
                "H2D dense metric W");
 
-    const dim3 block(16, 16);
     const Size pitch = cols * sizeof(double);
     for (Size start = 0; start < cols; start += slab) {
       const Size width = std::min(slab, cols - start);
       const Size bytes = width * sizeof(double);
-      const dim3 grid(static_cast<unsigned>((width + 31) / 32),
-                      static_cast<unsigned>((naux + 31) / 32));
       check_cuda(cudaMemcpy2DAsync(panel, bytes, rhs + start, pitch, bytes, naux,
                                    cudaMemcpyHostToDevice, stream),
                  "H2D dense metric rhs");
       // Use the original FP64 store between DD products, including at slab boundaries.
-      k_dd_gemm_tiled<<<grid, block, 0, stream>>>(false, false, naux, width, naux, 1.0, dw, naux,
-                                                  panel, width, 0.0, mid, width);
-      check_cuda(cudaGetLastError(), "dense metric W * rhs");
+      if (!try_ozaki_dd_gemm_device(cache, false, false, naux, width, naux, 1.0, dw, naux, panel,
+                                    width, 0.0, mid, width)) {
+        launch_scalar_dd_gemm_device(cache, false, false, naux, width, naux, 1.0, dw, naux, panel,
+                                     width, 0.0, mid, width, "dense metric W * rhs");
+      }
       // The first product has consumed this panel. Reuse it for the second destination.
       if (beta != 0.0 && rhs != out) {
         check_cuda(cudaMemcpy2DAsync(panel, bytes, out + start, pitch, bytes, naux,
                                      cudaMemcpyHostToDevice, stream),
                    "H2D dense metric out");
       }
-      k_dd_gemm_tiled<<<grid, block, 0, stream>>>(true, false, naux, width, naux, alpha, dw, naux,
-                                                  mid, width, beta, panel, width);
-      check_cuda(cudaGetLastError(), "dense metric W^T * tmp");
+      if (!try_ozaki_dd_gemm_device(cache, true, false, naux, width, naux, alpha, dw, naux, mid,
+                                    width, beta, panel, width)) {
+        if (beta != 0.0) {
+          check_cuda(cudaMemcpy2DAsync(panel, bytes, out + start, pitch, bytes, naux,
+                                       cudaMemcpyHostToDevice, stream),
+                     "H2D dense metric out fallback");
+        }
+        launch_scalar_dd_gemm_device(cache, true, false, naux, width, naux, alpha, dw, naux, mid,
+                                     width, beta, panel, width, "dense metric W^T * tmp");
+      }
       check_cuda(cudaMemcpy2DAsync(out + start, pitch, panel, bytes, bytes, naux,
                                    cudaMemcpyDeviceToHost, stream),
                  "D2H dense metric out");
     }
     check_cuda(cudaStreamSynchronize(stream), "sync dense metric");
     drain.disarm();
+    if (generativeqc::tensor::thread_ozaki_workspace_bytes() > kOzakiDdReleaseThresholdBytes) {
+      generativeqc::tensor::release_thread_ozaki_workspace();
+    }
   } catch (...) {
     cache.release();
     throw;

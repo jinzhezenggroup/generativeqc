@@ -1,16 +1,26 @@
+// clang-format off
+// Keep unbatched tall-skinny AOT (T) fallback and sensitive MP2-F12 pair contractions on native
+// FP64; CCSD core/tiled kernels and batched (T) route large GEMMs to Ozaki-II CRT+ESC (s=16,
+// 16 INT8 MACs) on NVIDIA CUDA while CuMetal retains direct tensor::borrowed_* dispatch.
 #include <chrono>
 
-#include "f12/generated_f12_df_rccsd_core_cuda.cuh"
-#include "f12/generated_f12_df_rccsd_tiled_cuda.cuh"
 #include "f12/generated_f12_mp2_molecular_pair_cuda.cuh"
 #include "f12/generated_f12_rhf_triples_cuda.cuh"
 #include "generativeqc/generativeqc.hpp"
+#include "tensor/cuda_ozaki_ii.hpp"
+#include "tensor/cuda_ozaki_int8.cuh"
+#if !defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) || !GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+#define GENERATIVEQC_AOT_CUDA_DGEMM_HOOK generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_if_profitable
+#endif
+#include "f12/generated_f12_df_rccsd_core_cuda.cuh"
+#include "f12/generated_f12_df_rccsd_tiled_cuda.cuh"
 #include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/f12_ccsd_cuda_kernels.hpp"
 #include "posthf/f12_rhf_aux_plan.hpp"
 #include "posthf/f12_rhf_pair_plan.hpp"
 #include "posthf/f12_rhf_vjp_profile.hpp"
 #include "runtime/f12_profile.hpp"
+// clang-format on
 
 namespace generativeqc::f12::detail {
 using namespace cc_cuda;
@@ -46,28 +56,42 @@ inline void cc_rm_gemm_f64(cublasHandle_t handle, bool trans_a, bool trans_b, st
                            std::size_t n, std::size_t k, double alpha, const double* a,
                            const double* b, double beta, double* c, const char* context) {
   if (m == 0 || n == 0 || k == 0) return;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   const int lda = static_cast<int>(trans_a ? m : k);
   const int ldb = static_cast<int>(trans_b ? k : n);
   const int ldc = static_cast<int>(n);
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   check_cublas(tensor::borrowed_dgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
                                       static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
                context);
+#else
+  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_row_major_if_profitable(
+                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+                   static_cast<int>(k), alpha, a, lda, b, ldb, beta, c, ldc),
+               context);
+#endif
 }
 
 inline void cc_rm_gemm_f32(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
                            std::size_t n, std::size_t k, float alpha, const float* a,
                            const float* b, float beta, float* c, const char* context) {
   if (m == 0 || n == 0 || k == 0) return;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   const int lda = static_cast<int>(trans_a ? m : k);
   const int ldb = static_cast<int>(trans_b ? k : n);
   const int ldc = static_cast<int>(n);
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   check_cublas(tensor::borrowed_sgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
                                       static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
                context);
+#else
+  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_sgemm_row_major_if_enabled(
+                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+                   static_cast<int>(k), alpha, a, lda, b, ldb, beta, c, ldc),
+               context);
+#endif
 }
 
 inline void cc_rm_gemm_batched_f64(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
@@ -76,16 +100,24 @@ inline void cc_rm_gemm_batched_f64(cublasHandle_t handle, bool trans_a, bool tra
                                    double beta, double* c, long long stride_c, std::size_t batch,
                                    const char* context) {
   if (m == 0 || n == 0 || k == 0 || batch == 0) return;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   const int lda = static_cast<int>(trans_a ? m : k);
   const int ldb = static_cast<int>(trans_b ? k : n);
   const int ldc = static_cast<int>(n);
+#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
+  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
   check_cublas(
       tensor::borrowed_dgemm_strided_batched(
           handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha,
           b, ldb, stride_b, a, lda, stride_a, beta, c, ldc, stride_c, static_cast<int>(batch)),
       context);
+#else
+  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_strided_batched_rm_if_profitable(
+                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+                   static_cast<int>(k), alpha, a, lda, stride_a, b, ldb, stride_b, beta, c, ldc,
+                   stride_c, static_cast<int>(batch)),
+               context);
+#endif
 }
 
 inline void cc_rm_gemm_batched_f32(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
@@ -459,6 +491,320 @@ inline void launch_scatter_ka_to_vvvv(const Scalar* ka, Scalar* w_sym, Scalar* w
       <<<blocks, kThreads, 0, stream>>>(ka, w_sym, w_asym, a, v, n_sym, n_asym);
 }
 
+// --- Non-inverted q-batched cross-term transposes for RHF Lambda vvvv_f32 ---
+
+__global__ void k_cc_tr_q_p_ov_to_p_q_ov(const float* src, float* dst, std::size_t qblk,
+                                         std::size_t pblk, std::size_t ov) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t total = qblk * pblk * ov;
+  if (idx >= total) return;
+  const std::size_t rem0 = idx % (pblk * ov);
+  const std::size_t q = idx / (pblk * ov);
+  const std::size_t p = rem0 / ov;
+  const std::size_t x = rem0 % ov;
+  dst[(p * qblk + q) * ov + x] = src[idx];
+}
+
+__global__ void k_cc_tr_p_v_o_to_v_p_o(const float* src, float* dst, std::size_t pblk,
+                                       std::size_t v, std::size_t o) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t total = pblk * v * o;
+  if (idx >= total) return;
+  const std::size_t k = idx % o;
+  const std::size_t rem = idx / o;
+  const std::size_t a = rem % v;
+  const std::size_t p = rem / v;
+  dst[(a * pblk + p) * o + k] = src[idx];
+}
+
+__global__ void k_cc_tr_q_v_p_o_to_p_v_q_o(const float* src, float* dst, std::size_t qblk,
+                                           std::size_t v, std::size_t pblk, std::size_t o) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t total = qblk * v * pblk * o;
+  if (idx >= total) return;
+  const std::size_t k = idx % o;
+  const std::size_t r1 = idx / o;
+  const std::size_t p = r1 % pblk;
+  const std::size_t r2 = r1 / pblk;
+  const std::size_t c = r2 % v;
+  const std::size_t q = r2 / v;
+  dst[((p * v + c) * qblk + q) * o + k] = src[idx];
+}
+
+// --- Batched abcijk RHF (T) kernels ---
+
+// Pack B matrices X[k_b, row, col] (strided by k_stride between k_b) into [row, B * col].
+__global__ void k_rhf_tri_pack_k_cols(const double* base, std::size_t k_stride, double* dst,
+                                      std::size_t B, std::size_t rows, std::size_t cols) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t total = B * rows * cols;
+  if (idx >= total) return;
+  const std::size_t c = idx % cols;
+  const std::size_t rem = idx / cols;
+  const std::size_t r = rem % rows;
+  const std::size_t b = rem / rows;
+  dst[(r * B + b) * cols + c] = base[b * k_stride + r * cols + c];
+}
+
+// Unpack-accumulate [row, B * col] back into B strided destination matrices.
+__global__ void k_rhf_tri_unpack_k_cols_add(const double* src, double* base, std::size_t k_stride,
+                                            std::size_t B, std::size_t rows, std::size_t cols) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t total = B * rows * cols;
+  if (idx >= total) return;
+  const std::size_t c = idx % cols;
+  const std::size_t rem = idx / cols;
+  const std::size_t r = rem % rows;
+  const std::size_t b = rem / rows;
+  base[b * k_stride + r * cols + c] += src[(r * B + b) * cols + c];
+}
+
+// Scatter-add tmp[ap, bp, b_k, cp] (shape [v*v, B*v]) into W_batch[b_k, a, b, c] under inv_perm:
+// perm_id: 0=(0,1,2)->(a,b,c), 1=(0,2,1)->(a,c,b), 2=(1,0,2)->(b,a,c),
+//          3=(2,0,1)->(c,a,b), 4=(1,2,0)->(b,c,a), 5=(2,1,0)->(c,b,a).
+// Here src_b_inner==true means src[(ap*v+bp)*B*v + b_k*v + cp];
+// src_b_inner==false means src[((b_k*v+ap)*v+bp)*v + cp].
+__global__ void k_rhf_tri_scatter_w(const double* src, double* w_batch, std::size_t B,
+                                    std::size_t v, int perm_id, bool src_b_inner, bool overwrite) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vv = v * v;
+  const std::size_t vvv = vv * v;
+  const std::size_t total = B * vvv;
+  if (idx >= total) return;
+  const std::size_t bk = idx / vvv;
+  const std::size_t r0 = idx - bk * vvv;
+  const std::size_t a = r0 / vv;
+  const std::size_t r1 = r0 - a * vv;
+  const std::size_t b = r1 / v;
+  const std::size_t c = r1 - b * v;
+  // Determine (ap, bp, cp) such that inv_perm(ap, bp, cp) == (a, b, c).
+  std::size_t ap = a, bp = b, cp = c;
+  if (perm_id == 1) {
+    ap = a;
+    bp = c;
+    cp = b;
+  } else if (perm_id == 2) {
+    ap = b;
+    bp = a;
+    cp = c;
+  } else if (perm_id == 3) {
+    ap = b;
+    bp = c;
+    cp = a;
+  } else if (perm_id == 4) {
+    ap = c;
+    bp = a;
+    cp = b;
+  } else if (perm_id == 5) {
+    ap = c;
+    bp = b;
+    cp = a;
+  }
+  const double val = src_b_inner ? src[(ap * v + bp) * (B * v) + bk * v + cp]
+                                 : src[((bk * v + ap) * v + bp) * v + cp];
+  if (overwrite) {
+    w_batch[idx] = val;
+  } else {
+    w_batch[idx] += val;
+  }
+}
+
+// Gather bar_W[b_k, a, b, c] into dst with the same perm_id and layout for reverse GEMMs.
+__global__ void k_rhf_tri_gather_barw(const double* bar_w, double* dst, std::size_t B,
+                                      std::size_t v, int perm_id, bool dst_b_inner) {
+  const std::size_t idx =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vv = v * v;
+  const std::size_t vvv = vv * v;
+  const std::size_t total = B * vvv;
+  if (idx >= total) return;
+  const std::size_t bk = idx / vvv;
+  const std::size_t r0 = idx - bk * vvv;
+  const std::size_t ap = r0 / vv;
+  const std::size_t r1 = r0 - ap * vv;
+  const std::size_t bp = r1 / v;
+  const std::size_t cp = r1 - bp * v;
+  // Map (ap, bp, cp) via inv_perm -> (a, b, c).
+  std::size_t a = ap, b = bp, c = cp;
+  if (perm_id == 1) {
+    a = ap;
+    b = cp;
+    c = bp;
+  } else if (perm_id == 2) {
+    a = bp;
+    b = ap;
+    c = cp;
+  } else if (perm_id == 3) {
+    a = cp;
+    b = ap;
+    c = bp;
+  } else if (perm_id == 4) {
+    a = bp;
+    b = cp;
+    c = ap;
+  } else if (perm_id == 5) {
+    a = cp;
+    b = bp;
+    c = ap;
+  }
+  const double val = bar_w[((bk * v + a) * v + b) * v + c];
+  if (dst_b_inner) {
+    dst[(ap * v + bp) * (B * v) + bk * v + cp] = val;
+  } else {
+    dst[((bk * v + ap) * v + bp) * v + cp] = val;
+  }
+}
+
+// Deterministic reduction of per-block batched RHF (T) energies & denominator cotangents.
+__global__ void k_det_reduce_rhf_tri_e_batch(const double* blk_e, const double* blk_bd,
+                                             std::size_t n_blk, std::size_t B, std::size_t i_occ,
+                                             std::size_t j_occ, std::size_t k0_occ, bool do_energy,
+                                             bool do_rev, double* d_e_tot, double* d_e_occ,
+                                             double* d_bar_eo) {
+  if (threadIdx.x != 0 || blockIdx.x != 0) return;
+  for (std::size_t bk = 0; bk < B; ++bk) {
+    if (do_energy) {
+      double se = 0.0;
+      const double* row = blk_e + bk * n_blk;
+      for (std::size_t b = 0; b < n_blk; ++b) se += row[b];
+      *d_e_tot += se;
+      const double sh = se / 3.0;
+      d_e_occ[i_occ] += sh;
+      d_e_occ[j_occ] += sh;
+      d_e_occ[k0_occ + bk] += sh;
+    }
+    if (do_rev) {
+      double sbd = 0.0;
+      const double* row = blk_bd + bk * n_blk;
+      for (std::size_t b = 0; b < n_blk; ++b) sbd += row[b];
+      d_bar_eo[i_occ] += sbd;
+      d_bar_eo[j_occ] += sbd;
+      d_bar_eo[k0_occ + bk] += sbd;
+    }
+  }
+}
+
+// Fused batched RHF (T) energy (+ optional exact VJP) over B triples (i, j, k0..k0+B-1).
+// Each thread handles one (bk, a, b, c) with 0 <= bk < B, 0 <= a,b,c < v.
+__global__ void k_rhf_tri_energy_vjp_batch(
+    const double* w_batch, const double* eps_v, const double* e_ijk_b, const double* bar_e_b,
+    const double* mult_b, const double* ovov_ij, const double* ovov_ik_b, const double* ovov_jk_b,
+    const double* t1_i, const double* t1_j, const double* t1_k_b, std::size_t B, std::size_t v,
+    bool do_energy, bool do_rev, double* d_blk_e, double* d_blk_bd, double* bar_w_batch,
+    double* d_bar_ev, double* d_bar_ovov_ij, double* d_bar_ovov_ik_b, double* d_bar_ovov_jk_b,
+    double* d_bar_t1_i, double* d_bar_t1_j, double* d_bar_t1_k_b) {
+  // Launched with grid=(blocks_per_triple, B), blockDim=256 so every block shares one bk.
+  const std::size_t bk = static_cast<std::size_t>(blockIdx.y);
+  const std::size_t r0 =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
+  const std::size_t vv = v * v;
+  const std::size_t vvv = vv * v;
+  __shared__ double sh_e[256];
+  __shared__ double sh_bd[256];
+  double my_e = 0.0;
+  double my_bd = 0.0;
+
+  if (bk < B && r0 < vvv) {
+    const std::size_t idx = bk * vvv + r0;
+    const std::size_t a = r0 / vv;
+    const std::size_t r1 = r0 - a * vv;
+    const std::size_t b = r1 / v;
+    const std::size_t c = r1 - b * v;
+
+    const double* wb = w_batch + bk * vvv;
+    const double* o_ik = ovov_ik_b + bk * vv;
+    const double* o_jk = ovov_jk_b + bk * vv;
+    const double* t1k = t1_k_b + bk * v;
+
+    const double ea = eps_v[a], eb = eps_v[b], ec = eps_v[c];
+    const double denom = e_ijk_b[bk] - ea - eb - ec;
+    const double inv_d = 1.0 / denom;
+
+    const double w_abc = wb[(a * v + b) * v + c];
+    const double w_acb = wb[(a * v + c) * v + b];
+    const double w_bac = wb[(b * v + a) * v + c];
+    const double w_bca = wb[(b * v + c) * v + a];
+    const double w_cab = wb[(c * v + a) * v + b];
+    const double w_cba = wb[(c * v + b) * v + a];
+
+    auto v_eval = [&](std::size_t p, std::size_t q, std::size_t r, double wp) -> double {
+      return wp + ovov_ij[p * v + q] * t1k[r] + o_ik[p * v + r] * t1_j[q] +
+             o_jk[q * v + r] * t1_i[p];
+    };
+    const double v_abc = v_eval(a, b, c, w_abc);
+    const double v_acb = v_eval(a, c, b, w_acb);
+    const double v_bac = v_eval(b, a, c, w_bac);
+    const double v_cba = v_eval(c, b, a, w_cba);
+
+    const double z_abc = 4.0 * w_abc + w_bca + w_cab;
+    const double dv_abc = v_abc - (1.0 / 3.0) * (v_cba + v_bac + v_acb);
+
+    if (do_energy) {
+      my_e = (mult_b[bk] / 3.0) * z_abc * dv_abc * inv_d;
+    }
+
+    if (do_rev) {
+      const double be3 = bar_e_b[bk] / 3.0;
+      const double v_bca = v_eval(b, c, a, w_bca);
+      const double v_cab = v_eval(c, a, b, w_cab);
+
+      const double z_acb = 4.0 * w_acb + w_cba + w_bac;
+      const double z_bac = 4.0 * w_bac + w_acb + w_cba;
+      const double z_cba = 4.0 * w_cba + w_bac + w_acb;
+
+      const double dv_bca = v_bca - (1.0 / 3.0) * (v_acb + v_cba + v_bac);
+      const double dv_cab = v_cab - (1.0 / 3.0) * (v_bac + v_acb + v_cba);
+
+      const double gz_abc = be3 * dv_abc * inv_d;
+      const double gz_bca = be3 * dv_bca * inv_d;
+      const double gz_cab = be3 * dv_cab * inv_d;
+
+      const double gdv_abc = be3 * z_abc * inv_d;
+      const double gdv_cba = be3 * z_cba * inv_d;
+      const double gdv_bac = be3 * z_bac * inv_d;
+      const double gdv_acb = be3 * z_acb * inv_d;
+
+      const double bar_v_abc = gdv_abc - (1.0 / 3.0) * (gdv_cba + gdv_bac + gdv_acb);
+      const double bar_w_abc = bar_v_abc + 4.0 * gz_abc + gz_cab + gz_bca;
+      bar_w_batch[idx] = bar_w_abc;
+
+      my_bd = -be3 * z_abc * dv_abc * inv_d * inv_d;
+      atomicAdd(d_bar_ev + a, -my_bd);
+      atomicAdd(d_bar_ev + b, -my_bd);
+      atomicAdd(d_bar_ev + c, -my_bd);
+
+      atomicAdd(d_bar_ovov_ij + a * v + b, bar_v_abc * t1k[c]);
+      atomicAdd(d_bar_t1_k_b + bk * v + c, bar_v_abc * ovov_ij[a * v + b]);
+      atomicAdd(d_bar_ovov_ik_b + bk * vv + a * v + c, bar_v_abc * t1_j[b]);
+      atomicAdd(d_bar_t1_j + b, bar_v_abc * o_ik[a * v + c]);
+      atomicAdd(d_bar_ovov_jk_b + bk * vv + b * v + c, bar_v_abc * t1_i[a]);
+      atomicAdd(d_bar_t1_i + a, bar_v_abc * o_jk[b * v + c]);
+    }
+  }
+  sh_e[threadIdx.x] = my_e;
+  sh_bd[threadIdx.x] = my_bd;
+  __syncthreads();
+  for (unsigned int s = 128; s > 0; s >>= 1) {
+    if (threadIdx.x < s) {
+      sh_e[threadIdx.x] += sh_e[threadIdx.x + s];
+      sh_bd[threadIdx.x] += sh_bd[threadIdx.x + s];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0 && bk < B) {
+    const std::size_t bidx =
+        bk * static_cast<std::size_t>(gridDim.x) + static_cast<std::size_t>(blockIdx.x);
+    if (do_energy) d_blk_e[bidx] = sh_e[0];
+    if (do_rev) d_blk_bd[bidx] = sh_bd[0];
+  }
+}
+
 template <typename Scalar>
 inline void launch_pack_vv_sym_asym(const Scalar* x_p, Scalar* x_sym, Scalar* x_asym,
                                     std::size_t pblk, std::size_t v, std::size_t n_sym,
@@ -683,6 +1029,7 @@ struct RhfCcsdCudaEngine::Impl {
   CcDeviceBuffer<double> d_vjp_ul_eff, d_vjp_ur_eff;
   CcDeviceBuffer<float> d_lam_f32_ul_eff, d_lam_f32_ur_eff;
   bool resident_vvvv_enabled{true};
+  bool batched_triples_enabled{true};
   bool vvvv_f64_attempted{false};
   bool vvvv_f64_ready{false};
   bool vvvv_f32_attempted{false};
@@ -759,13 +1106,9 @@ struct RhfCcsdCudaEngine::Impl {
     d_dt1 = {};
     d_u_l = {};
     d_u_r = {};
-    d_f32_vvvv_sym = {};
-    d_f32_vvvv_asym = {};
     f32_cache_ready = false;
     anchor_ready = false;
     anchor_delta_prep_ready = false;
-    vvvv_f32_ready = false;
-    vvvv_f32_attempted = false;
   }
 
   void release_lambda_fp32_cache() noexcept {
@@ -824,6 +1167,14 @@ struct RhfCcsdCudaEngine::Impl {
     vjp_ul_eff_ready = false;
   }
 
+  void release_resident_vvvv_f64_cache() noexcept {
+    if (ctx.stream != nullptr) (void)cudaStreamSynchronize(ctx.stream);
+    d_vvvv_sym = {};
+    d_vvvv_asym = {};
+    vvvv_f64_ready = false;
+    vvvv_f64_attempted = false;
+  }
+
   void release_resident_vvvv_cache() noexcept {
     if (ctx.stream != nullptr) (void)cudaStreamSynchronize(ctx.stream);
     d_vvvv_sym = {};
@@ -869,7 +1220,7 @@ struct RhfCcsdCudaEngine::Impl {
 
   bool check_vvvv_admission(std::size_t vvvv_bytes,
                             std::size_t build_scratch_bytes) const noexcept {
-    constexpr std::size_t kHardTotalVramCapBytes = 40500ULL * (1ULL << 20);
+    constexpr std::size_t kHardTotalVramCapBytes = 40000ULL * (1ULL << 20);
     constexpr std::size_t kSafetyReserveBytes = 3ULL << 30;
     const std::size_t peak_need = vvvv_bytes + build_scratch_bytes;
     if (device_memory_budget_bytes > 0) {
@@ -2368,8 +2719,23 @@ struct RhfCcsdCudaEngine::Impl {
     namespace tiled_aot = generativeqc::cc::df_rccsd_tiled_aot;
     const std::size_t oo = o * o, ov = o * v, vv = v * v, oovv = oo * vv;
     const std::size_t n_pair = o * (o + 1) / 2;
-    const auto plan = select_hoist_vjp_plan(/*fp32=*/true, /*need_amp=*/true, /*need_fac=*/false,
-                                            /*extra_fp64_elems=*/ov + oovv);
+    // Always evict FP64 vvvv before planning FP32 Lambda so FP64 vvvv never collapses plan.p_d05.
+    release_resident_vvvv_f64_cache();
+    auto plan = select_hoist_vjp_plan(/*fp32=*/true, /*need_amp=*/true, /*need_fac=*/false,
+                                      /*extra_fp64_elems=*/ov + oovv);
+    // Protect plan.p_d05: with resident d_f32_vvvv active, plan.p_d05 is only used as the
+    // cross-term batch chunk (no D05 Q-slicing loop), so >= min(n_pair, 16) avoids collapse.
+    // If d_f32_vvvv still causes collapse, evict it and keep vvvv_f32_attempted=true so it
+    // never thrash-rebuilds on subsequent Lambda iterations.
+    const std::size_t p_d05_target = std::min<std::size_t>(n_pair, 16);
+    bool vvvv_evicted_for_budget = false;
+    if (vvvv_f32_ready && (plan.q_aux == 0 || plan.p_d05 < p_d05_target)) {
+      release_resident_vvvv_cache();
+      vvvv_f32_attempted = true;
+      vvvv_evicted_for_budget = true;
+      plan = select_hoist_vjp_plan(/*fp32=*/true, /*need_amp=*/true, /*need_fac=*/false,
+                                   /*extra_fp64_elems=*/ov + oovv);
+    }
     if (plan.q_aux == 0) return false;
 
     StreamSyncOnUnwind sync_guard(ctx.stream);
@@ -2551,57 +2917,164 @@ struct RhfCcsdCudaEngine::Impl {
       work_acc += pblk * (3 * o * v * v + 3 * o * o * v);
     }
 
-    // Resident vvvv is forward-only; FP32 Lambda VJP uses full VRAM budget for maximum plan.p_d05.
-    for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_d05) {
-      const std::size_t qblk = std::min(plan.q_d05, n_aux - q0);
-      check_cuda(cudaMemcpyAsync(m_eff, d_lam_f32_bvv.data() + q0 * vv, qblk * vv * sizeof(float),
-                                 cudaMemcpyDeviceToDevice, ctx.stream),
-                 "cudaMemcpyAsync d05_vjp_f32 m_eff");
-      cc_rm_gemm_batched_f32(bh, true, false, v, v, o, -1.0f, d_lam_f32_t1.data(), 0,
-                             d_lam_f32_bov.data() + q0 * ov, static_cast<long long>(ov), 1.0f,
-                             m_eff, static_cast<long long>(vv), qblk, "d05_vjp_f32 m_eff");
+    // Resident FP32 vvvv in RHF Lambda with strict <40,000 MiB admission,
+    // preserved plan.p_d05, zero-Q-loop bar_t1 via U_{L/R,eff}, and non-inverted q-batched cross
+    // terms.
+    bool use_lam_vvvv_f32 = false;
+    if (resident_vvvv_enabled && !vvvv_evicted_for_budget && plan.p_d05 >= p_d05_target) {
+      if (vvvv_f32_ready) {
+        std::size_t free_b = 0, total_b = 0;
+        const bool mem_ok = (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) &&
+                            ((total_b - free_b) + (192ULL << 20) <= 40000ULL * (1ULL << 20));
+        const bool bud_ok = (device_memory_budget_bytes == 0) ||
+                            (current_owned_bytes() + (192ULL << 20) <= device_memory_budget_bytes);
+        if (mem_ok && bud_ok) {
+          use_lam_vvvv_f32 = true;
+        } else {
+          release_resident_vvvv_cache();
+          vvvv_f32_attempted = true;
+        }
+      } else {
+        use_lam_vvvv_f32 = ensure_resident_vvvv_f32(d_lam_f32_bvv.data());
+      }
+    }
+
+    if (use_lam_vvvv_f32) {
+      ensure_vjp_ul_eff_f64(plan);
+      if (!lam_f32_ul_eff_ready) {
+        d_lam_f32_ul_eff.ensure_capacity(n_pair * ov);
+        d_lam_f32_ur_eff.ensure_capacity(n_pair * ov);
+        launch_cast_f64_to_f32(d_vjp_ul_eff.data(), d_lam_f32_ul_eff.data(), n_pair * ov,
+                               ctx.stream);
+        launch_cast_f64_to_f32(d_vjp_ur_eff.data(), d_lam_f32_ur_eff.data(), n_pair * ov,
+                               ctx.stream);
+        lam_f32_ul_eff_ready = true;
+      }
+      // 3a. Exact O(P V^4) contraction via two large FP32 SGEMMs on resident S/A vvvv.
+      contract_vvvv_f32_to_f64(d_lam_f32_bar_yp.data(), d_lam_btau_p.data(), n_pair,
+                               /*accum=*/false, /*transpose_w=*/false);
+      // 3b. Zero-Q-loop bar_t1 + non-inverted q-batched O(Q P O V^2) cross terms for bar_tau_p.
+      const std::size_t q_cross_cap = std::min<std::size_t>(
+          n_aux, std::max<std::size_t>(
+                     1, (64ULL << 20) / std::max<std::size_t>(1, plan.p_d05 * ov * sizeof(float))));
+      CcDeviceBuffer<float> d_z1(q_cross_cap * plan.p_d05 * ov);
+      CcDeviceBuffer<float> d_z1_t(q_cross_cap * plan.p_d05 * ov);
+      CcDeviceBuffer<float> d_ur_t(plan.p_d05 * ov);
+      StreamSyncOnUnwind lam_vvvv_guard(ctx.stream);
+      constexpr unsigned int kThreads = 256;
       for (std::size_t p0 = 0; p0 < n_pair; p0 += plan.p_d05) {
         const std::size_t pblk = std::min(plan.p_d05, n_pair - p0);
-        const float* const tp = d_lam_f32_tau_p.data() + p0 * vv;
         const float* const byp = d_lam_f32_bar_yp.data() + p0 * vv;
-        const float* const bhp = d_lam_f32_bar_hp.data() + p0 * oo;
         launch_scale_upper_offdiag<float>(byp, bar_yp_w, p0, pblk, o, vv, ctx.stream);
+        cc_rm_gemm_batched_f32(bh, false, true, o, v, v, 1.0f, d_lam_f32_ul_eff.data() + p0 * ov,
+                               static_cast<long long>(ov), bar_yp_w, static_cast<long long>(vv),
+                               0.0f, tmp_ov, static_cast<long long>(ov), pblk,
+                               "d05_vjp_vvvv_f32 bt1 term1");
+        launch_reduce_sum_p_to_f64<float>(tmp_ov, d_lam_bt1.data(), pblk, ov, -1.0, ctx.stream);
+        cc_rm_gemm_batched_f32(bh, false, false, o, v, v, 1.0f, d_lam_f32_ur_eff.data() + p0 * ov,
+                               static_cast<long long>(ov), bar_yp_w, static_cast<long long>(vv),
+                               0.0f, tmp_ov, static_cast<long long>(ov), pblk,
+                               "d05_vjp_vvvv_f32 bt1 term2");
+        launch_reduce_sum_p_to_f64<float>(tmp_ov, d_lam_bt1.data(), pblk, ov, -1.0, ctx.stream);
+
+        // tilde_UL [pblk, o, v] = t1 * byp, tilde_UR [pblk, v, o] = byp * t1^T -> ur_t [v, pblk,
+        // o].
+        cc_rm_gemm_batched_f32(bh, false, false, o, v, v, 1.0f, d_lam_f32_t1.data(), 0, byp,
+                               static_cast<long long>(vv), 0.0f, g_buf, static_cast<long long>(ov),
+                               pblk, "d05_vjp_vvvv_f32 tilde_UL");
+        cc_rm_gemm_f32(bh, false, true, pblk * v, o, v, 1.0f, byp, d_lam_f32_t1.data(), 0.0f, w_buf,
+                       "d05_vjp_vvvv_f32 tilde_UR");
+        k_cc_tr_p_v_o_to_v_p_o<<<static_cast<unsigned>((pblk * ov + kThreads - 1) / kThreads),
+                                 kThreads, 0, ctx.stream>>>(w_buf, d_ur_t.data(), pblk, v, o);
+
         check_cuda(cudaMemsetAsync(btau_tile, 0, pblk * vv * sizeof(float), ctx.stream),
-                   "cudaMemsetAsync btau_tile_f32");
-        for (std::size_t qi = 0; qi < qblk; ++qi) {
-          const float* const mq = m_eff + qi * vv;
-          const float* const bov_q = d_lam_f32_bov.data() + (q0 + qi) * ov;
-          cc_rm_gemm_f32(bh, false, false, pblk * v, v, v, 1.0f, byp, mq, 0.0f, u_buf,
-                         "d05_vjp_f32 U");
-          cc_rm_gemm_batched_f32(bh, true, false, v, v, v, 1.0f, mq, 0, u_buf,
-                                 static_cast<long long>(vv), 1.0f, btau_tile,
-                                 static_cast<long long>(vv), pblk, "d05_vjp_f32 bar_tau_p Y");
-          cc_rm_gemm_f32(bh, false, false, pblk * o, v, o, 1.0f, bhp, bov_q, 0.0f, w_buf,
-                         "d05_vjp_f32 W");
-          cc_rm_gemm_batched_f32(bh, true, false, v, v, o, 1.0f, bov_q, 0, w_buf,
-                                 static_cast<long long>(ov), 1.0f, btau_tile,
-                                 static_cast<long long>(vv), pblk, "d05_vjp_f32 bar_tau_p H");
-          launch_scale_upper_offdiag<float>(u_buf, uw_buf, p0, pblk, o, vv, ctx.stream);
-          cc_rm_gemm_batched_f32(bh, false, false, o, v, v, 1.0f, bov_q, 0, tp,
-                                 static_cast<long long>(vv), 0.0f, g_buf,
-                                 static_cast<long long>(ov), pblk, "d05_vjp_f32 G");
-          cc_rm_gemm_batched_f32(bh, false, true, o, v, v, 1.0f, g_buf, static_cast<long long>(ov),
-                                 uw_buf, static_cast<long long>(vv), 0.0f, tmp_ov,
-                                 static_cast<long long>(ov), pblk, "d05_vjp_f32 t1 term1");
-          launch_reduce_sum_p_to_f64<float>(tmp_ov, d_lam_bt1.data(), pblk, ov, -1.0, ctx.stream);
-          cc_rm_gemm_batched_f32(bh, false, true, o, v, v, 1.0f, bov_q, 0, tp,
-                                 static_cast<long long>(vv), 0.0f, g_buf,
-                                 static_cast<long long>(ov), pblk, "d05_vjp_f32 Gt");
-          cc_rm_gemm_f32(bh, false, true, pblk * o, v, v, 1.0f, g_buf, mq, 0.0f, tmp_ov,
-                         "d05_vjp_f32 R");
-          cc_rm_gemm_batched_f32(bh, false, false, o, v, v, 1.0f, tmp_ov,
-                                 static_cast<long long>(ov), bar_yp_w, static_cast<long long>(vv),
-                                 0.0f, g_buf, static_cast<long long>(ov), pblk,
-                                 "d05_vjp_f32 t1 term2");
-          launch_reduce_sum_p_to_f64<float>(g_buf, d_lam_bt1.data(), pblk, ov, -1.0, ctx.stream);
+                   "zero btau_tile_vvvv_f32");
+        for (std::size_t q0 = 0; q0 < n_aux; q0 += q_cross_cap) {
+          const std::size_t qblk = std::min(q_cross_cap, n_aux - q0);
+          const float* const bov_q0 = d_lam_f32_bov.data() + q0 * ov;
+          const float* const bvv_q0 = d_lam_f32_bvv.data() + q0 * vv;
+          const std::size_t n_qpo = qblk * pblk * ov;
+          const unsigned int blk_qpo = static_cast<unsigned>((n_qpo + kThreads - 1) / kThreads);
+          // Term 1: Z1[q, p, o, v] = tilde_UL[p*o, v] * B_vv[q, v, v] -> Z1_t[p, q*o, v] ->
+          // -B_ov^T * Z1_t
+          cc_rm_gemm_batched_f32(bh, false, false, pblk * o, v, v, 1.0f, g_buf, 0, bvv_q0,
+                                 static_cast<long long>(vv), 0.0f, d_z1.data(),
+                                 static_cast<long long>(pblk * ov), qblk,
+                                 "d05_vjp_vvvv_f32 qbatched UL*Bvv");
+          k_cc_tr_q_p_ov_to_p_q_ov<<<blk_qpo, kThreads, 0, ctx.stream>>>(d_z1.data(), d_z1_t.data(),
+                                                                         qblk, pblk, ov);
+          cc_rm_gemm_batched_f32(bh, true, false, v, v, qblk * o, -1.0f, bov_q0, 0, d_z1_t.data(),
+                                 static_cast<long long>(qblk * ov), 1.0f, btau_tile,
+                                 static_cast<long long>(vv), pblk,
+                                 "d05_vjp_vvvv_f32 qbatched -BovT*Z1");
+          // Term 2: Z2[q, v, p*o] = B_vv[q]^T * ur_t[v, p*o] -> Z2_t[p*v, q*o] -> -Z2_t * B_ov
+          cc_rm_gemm_batched_f32(bh, true, false, v, pblk * o, v, 1.0f, bvv_q0,
+                                 static_cast<long long>(vv), d_ur_t.data(), 0, 0.0f, d_z1.data(),
+                                 static_cast<long long>(pblk * ov), qblk,
+                                 "d05_vjp_vvvv_f32 qbatched BvvT*UR");
+          k_cc_tr_q_v_p_o_to_p_v_q_o<<<blk_qpo, kThreads, 0, ctx.stream>>>(
+              d_z1.data(), d_z1_t.data(), qblk, v, pblk, o);
+          cc_rm_gemm_f32(bh, false, false, pblk * v, v, qblk * o, -1.0f, d_z1_t.data(), bov_q0,
+                         1.0f, btau_tile, "d05_vjp_vvvv_f32 qbatched -Z2*Bov");
         }
         launch_accum_f32_to_f64(d_lam_btau_p.data() + p0 * vv, btau_tile, pblk * vv, ctx.stream);
-        work_acc += qblk * pblk * (2 * v * v * v + 6 * o * v * v + o * o * v);
+        work_acc += pblk * (v * v * v * v + 4 * n_aux * o * v * v + 4 * o * v * v);
+      }
+      check_cuda(cudaStreamSynchronize(ctx.stream), "sync d05_vjp_vvvv_f32");
+      lam_vvvv_guard.dismiss();
+    } else {
+      for (std::size_t q0 = 0; q0 < n_aux; q0 += plan.q_d05) {
+        const std::size_t qblk = std::min(plan.q_d05, n_aux - q0);
+        check_cuda(cudaMemcpyAsync(m_eff, d_lam_f32_bvv.data() + q0 * vv, qblk * vv * sizeof(float),
+                                   cudaMemcpyDeviceToDevice, ctx.stream),
+                   "cudaMemcpyAsync d05_vjp_f32 m_eff");
+        cc_rm_gemm_batched_f32(bh, true, false, v, v, o, -1.0f, d_lam_f32_t1.data(), 0,
+                               d_lam_f32_bov.data() + q0 * ov, static_cast<long long>(ov), 1.0f,
+                               m_eff, static_cast<long long>(vv), qblk, "d05_vjp_f32 m_eff");
+        for (std::size_t p0 = 0; p0 < n_pair; p0 += plan.p_d05) {
+          const std::size_t pblk = std::min(plan.p_d05, n_pair - p0);
+          const float* const tp = d_lam_f32_tau_p.data() + p0 * vv;
+          const float* const byp = d_lam_f32_bar_yp.data() + p0 * vv;
+          const float* const bhp = d_lam_f32_bar_hp.data() + p0 * oo;
+          launch_scale_upper_offdiag<float>(byp, bar_yp_w, p0, pblk, o, vv, ctx.stream);
+          check_cuda(cudaMemsetAsync(btau_tile, 0, pblk * vv * sizeof(float), ctx.stream),
+                     "cudaMemsetAsync btau_tile_f32");
+          for (std::size_t qi = 0; qi < qblk; ++qi) {
+            const float* const mq = m_eff + qi * vv;
+            const float* const bov_q = d_lam_f32_bov.data() + (q0 + qi) * ov;
+            cc_rm_gemm_f32(bh, false, false, pblk * v, v, v, 1.0f, byp, mq, 0.0f, u_buf,
+                           "d05_vjp_f32 U");
+            cc_rm_gemm_batched_f32(bh, true, false, v, v, v, 1.0f, mq, 0, u_buf,
+                                   static_cast<long long>(vv), 1.0f, btau_tile,
+                                   static_cast<long long>(vv), pblk, "d05_vjp_f32 bar_tau_p Y");
+            cc_rm_gemm_f32(bh, false, false, pblk * o, v, o, 1.0f, bhp, bov_q, 0.0f, w_buf,
+                           "d05_vjp_f32 W");
+            cc_rm_gemm_batched_f32(bh, true, false, v, v, o, 1.0f, bov_q, 0, w_buf,
+                                   static_cast<long long>(ov), 1.0f, btau_tile,
+                                   static_cast<long long>(vv), pblk, "d05_vjp_f32 bar_tau_p H");
+            launch_scale_upper_offdiag<float>(u_buf, uw_buf, p0, pblk, o, vv, ctx.stream);
+            cc_rm_gemm_batched_f32(bh, false, false, o, v, v, 1.0f, bov_q, 0, tp,
+                                   static_cast<long long>(vv), 0.0f, g_buf,
+                                   static_cast<long long>(ov), pblk, "d05_vjp_f32 G");
+            cc_rm_gemm_batched_f32(bh, false, true, o, v, v, 1.0f, g_buf,
+                                   static_cast<long long>(ov), uw_buf, static_cast<long long>(vv),
+                                   0.0f, tmp_ov, static_cast<long long>(ov), pblk,
+                                   "d05_vjp_f32 t1 term1");
+            launch_reduce_sum_p_to_f64<float>(tmp_ov, d_lam_bt1.data(), pblk, ov, -1.0, ctx.stream);
+            cc_rm_gemm_batched_f32(bh, false, true, o, v, v, 1.0f, bov_q, 0, tp,
+                                   static_cast<long long>(vv), 0.0f, g_buf,
+                                   static_cast<long long>(ov), pblk, "d05_vjp_f32 Gt");
+            cc_rm_gemm_f32(bh, false, true, pblk * o, v, v, 1.0f, g_buf, mq, 0.0f, tmp_ov,
+                           "d05_vjp_f32 R");
+            cc_rm_gemm_batched_f32(bh, false, false, o, v, v, 1.0f, tmp_ov,
+                                   static_cast<long long>(ov), bar_yp_w, static_cast<long long>(vv),
+                                   0.0f, g_buf, static_cast<long long>(ov), pblk,
+                                   "d05_vjp_f32 t1 term2");
+            launch_reduce_sum_p_to_f64<float>(g_buf, d_lam_bt1.data(), pblk, ov, -1.0, ctx.stream);
+          }
+          launch_accum_f32_to_f64(d_lam_btau_p.data() + p0 * vv, btau_tile, pblk * vv, ctx.stream);
+          work_acc += qblk * pblk * (2 * v * v * v + 6 * o * v * v + o * o * v);
+        }
       }
     }
 
@@ -2637,6 +3110,7 @@ struct RhfCcsdCudaEngine::Impl {
         v(g.n_vir),
         n_aux(g.n_aux),
         device_memory_budget_bytes(budget_bytes) {
+    generativeqc::tensor::release_thread_ozaki_workspace();
     enforce_device_budget_elems(initial_resident_elems(g), device_memory_budget_bytes,
                                 "RHF CCSD resident integrals");
     // Drain stream before unwinding destroys any already-uploaded device buffers
@@ -2681,6 +3155,7 @@ RhfCcsdCudaEngine::~RhfCcsdCudaEngine() noexcept {
   if (impl_) {
     (void)cudaStreamSynchronize(impl_->ctx.stream);
   }
+  generativeqc::tensor::release_thread_ozaki_workspace();
   impl_.reset();
 }
 
@@ -2889,8 +3364,12 @@ void RhfCcsdCudaEngine::eval_residual_vjp(
   namespace tiled_aot = generativeqc::cc::df_rccsd_tiled_aot;
   auto& st = *impl_;
   st.release_hoist_scratch();
-  st.release_resident_vvvv_cache();
-  if (cot_out != nullptr) st.release_lambda_fp32_cache();
+  if (cot_out != nullptr) {
+    st.release_resident_vvvv_cache();
+    st.release_lambda_fp32_cache();
+  } else {
+    st.release_resident_vvvv_f64_cache();
+  }
   const std::size_t o = st.o, v = st.v, n_aux = st.n_aux;
   const std::size_t oo = o * o, ov = o * v, vv = v * v, oovv_sz = oo * vv;
 
@@ -3576,6 +4055,14 @@ void RhfCcsdCudaEngine::release_resident_vvvv_cache() noexcept {
   impl_->release_resident_vvvv_cache();
 }
 
+void RhfCcsdCudaEngine::set_batched_triples_enabled(bool enabled) noexcept {
+  impl_->batched_triples_enabled = enabled;
+}
+
+bool RhfCcsdCudaEngine::batched_triples_enabled() const noexcept {
+  return impl_->batched_triples_enabled;
+}
+
 bool RhfCcsdCudaEngine::eval_residual_vjp_fp32(
     std::span<const double> t1, std::span<const double> t2, std::span<const double> bar_r1,
     std::span<const double> bar_r2, std::span<double> bar_t1_out, std::span<double> bar_t2_out,
@@ -3602,7 +4089,7 @@ bool RhfCcsdCudaEngine::eval_residual_vjp_fp32(
 
   try {
     st.release_hoist_scratch();
-    st.release_resident_vvvv_cache();
+    st.release_resident_vvvv_f64_cache();
     // Strict IEEE FP32 (CUBLAS_PEDANTIC_MATH); TF32 A/B on large closed-shell triples showed net
     // slowdown.
     check_cublas(tensor::borrowed_set_pedantic_math(st.ctx.blas_ctx.handle()),
@@ -3952,69 +4439,187 @@ void RhfCcsdCudaEngine::eval_triples_primal(
     build_slab_gpu(idx, d_v_cache.data() + idx * vvv);
   }
 
-  std::size_t tri_idx = 0;
-  for (std::size_t i = 0; i < o; ++i) {
-    const double* d_vi = nullptr;
-    if (i < cache_slots) {
-      d_vi = d_v_cache.data() + i * vvv;
-    } else {
-      build_slab_gpu(i, d_v_i.data());
-      d_vi = d_v_i.data();
-    }
-    for (std::size_t j = i; j < o; ++j) {
-      const double* d_vj = nullptr;
-      if (j == i) {
-        d_vj = d_vi;
-      } else if (j < cache_slots) {
-        d_vj = d_v_cache.data() + j * vvv;
-      } else {
-        build_slab_gpu(j, d_v_j.data());
-        d_vj = d_v_j.data();
+  // Batched abcijk tiling for RHF (T) primal (B_k up to 8, strictly < 40,000 MiB).
+  std::size_t B_k = 0;
+  if (st.batched_triples_enabled && cache_slots == o && o >= 2 && v >= 2) {
+    constexpr std::size_t kHardVramCap = 40000ULL * (1ULL << 20);
+    constexpr std::size_t kSafety = 2560ULL << 20;
+    std::size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+      const std::size_t used_b = (total_b > free_b) ? (total_b - free_b) : 0;
+      std::size_t avail = (used_b + kSafety < kHardVramCap) ? (kHardVramCap - used_b - kSafety) : 0;
+      avail = std::min(avail, (free_b * 3) / 4);
+      if (st.device_memory_budget_bytes > 0) {
+        const std::size_t owned =
+            st.current_owned_bytes() +
+            (cache_slots * vvv + primal_arena + extra_primal) * sizeof(double);
+        avail = std::min(avail, (st.device_memory_budget_bytes > owned)
+                                    ? (st.device_memory_budget_bytes - owned)
+                                    : 0);
       }
-      for (std::size_t k = j; k < o; ++k) {
-        const double* d_vk = nullptr;
-        if (k == j) {
-          d_vk = d_vj;
-        } else if (k < cache_slots) {
-          d_vk = d_v_cache.data() + k * vvv;
-        } else {
-          build_slab_gpu(k, d_v_k.data());
-          d_vk = d_v_k.data();
+      const std::size_t per_b = (2 * vvv + 4 * vv + 4 * ov) * sizeof(double);
+      const std::size_t cand_b = std::min<std::size_t>(std::min<std::size_t>(o, 8), avail / per_b);
+      if (cand_b >= 2) B_k = cand_b;
+    }
+  }
+
+  if (B_k >= 2) {
+    std::vector<double> mult_host;
+    mult_host.reserve(e_ijk_host.size());
+    for (std::size_t i = 0; i < o; ++i)
+      for (std::size_t j = i; j < o; ++j)
+        for (std::size_t k = j; k < o; ++k)
+          mult_host.push_back((i == j && j == k) ? 1.0 : ((i == j || j == k) ? 3.0 : 6.0));
+    CcDeviceBuffer<double> d_w_batch(B_k * vvv);
+    CcDeviceBuffer<double> d_tmp_batch(B_k * vvv);
+    CcDeviceBuffer<double> d_t2_pack(B_k * vv);
+    CcDeviceBuffer<double> d_vo_pack(B_k * ov);
+    constexpr unsigned int kThreads = 256;
+    const std::size_t n_blk_tri = (vvv + kThreads - 1) / kThreads;
+    CcDeviceBuffer<double> d_blk_e(B_k * n_blk_tri);
+    CcDeviceBuffer<double> d_mult_all;
+    StreamSyncOnUnwind batch_guard(st.ctx.stream);
+    d_mult_all = upload_span(mult_host, st.ctx.stream);
+    cublasHandle_t bh = st.ctx.blas_ctx.handle();
+    std::size_t tri_idx = 0;
+
+    for (std::size_t i = 0; i < o; ++i) {
+      const double* const d_vi = d_v_cache.data() + i * vvv;
+      const double* const d_t2i = st.d_t2.data() + i * o * vv;
+      for (std::size_t j = i; j < o; ++j) {
+        const double* const d_vj = d_v_cache.data() + j * vvv;
+        const double* const d_t2j = st.d_t2.data() + j * o * vv;
+        for (std::size_t k0 = j; k0 < o; k0 += B_k) {
+          const std::size_t B = std::min(B_k, o - k0);
+          const unsigned int blk_bvvv =
+              static_cast<unsigned int>((B * vvv + kThreads - 1) / kThreads);
+          const unsigned int blk_bvv =
+              static_cast<unsigned int>((B * vv + kThreads - 1) / kThreads);
+          const unsigned int blk_bov =
+              static_cast<unsigned int>((B * ov + kThreads - 1) / kThreads);
+          auto run_perm_pi_fixed = [&](const double* d_vp, const double* d_t2p,
+                                       const double* t2_src, std::size_t t2_kstride,
+                                       const double* vo_src, std::size_t vo_kstride, int perm_id,
+                                       bool overwrite) {
+            k_rhf_tri_pack_k_cols<<<blk_bvv, kThreads, 0, st.ctx.stream>>>(
+                t2_src, t2_kstride, d_t2_pack.data(), B, v, v);
+            k_rhf_tri_pack_k_cols<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                vo_src, vo_kstride, d_vo_pack.data(), B, o, v);
+            triples_dgemm_dispatch(bh, false, false, vv, B * v, v, 1.0, d_vp, v, d_t2_pack.data(),
+                                   B * v, 0.0, d_tmp_batch.data(), B * v,
+                                   "rhf_tri_batched W_v (pi fixed)");
+            triples_dgemm_dispatch(bh, true, false, vv, B * v, o, -1.0, d_t2p, vv, d_vo_pack.data(),
+                                   B * v, 1.0, d_tmp_batch.data(), B * v,
+                                   "rhf_tri_batched W_o (pi fixed)");
+            k_rhf_tri_scatter_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_batch.data(), d_w_batch.data(), B, v, perm_id, /*src_b_inner=*/true,
+                overwrite);
+          };
+          auto run_perm_pk = [&](const double* d_t2_pair, const double* d_vo_pair, int perm_id) {
+            const double* const d_vk_b = d_v_cache.data() + k0 * vvv;
+            triples_dgemm_dispatch(bh, false, false, B * vv, v, v, 1.0, d_vk_b, v, d_t2_pair, v,
+                                   0.0, d_tmp_batch.data(), v, "rhf_tri_batched W_v (pi=k)");
+            triples_dgemm_batched_dispatch(
+                bh, true, false, vv, v, o, -1.0, st.d_t2.data() + k0 * o * vv, vv,
+                static_cast<long long>(o * vv), d_vo_pair, v, 0, 1.0, d_tmp_batch.data(), v,
+                static_cast<long long>(vvv), B, "rhf_tri_batched W_o (pi=k)");
+            k_rhf_tri_scatter_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_batch.data(), d_w_batch.data(), B, v, perm_id, /*src_b_inner=*/false, false);
+          };
+          run_perm_pi_fixed(d_vi, d_t2i, st.d_t2.data() + (j * o + k0) * vv, vv,
+                            d_vo_oov.data() + (j * o + k0) * ov, ov, 0, /*overwrite=*/true);
+          run_perm_pi_fixed(d_vi, d_t2i, st.d_t2.data() + (k0 * o + j) * vv, o * vv,
+                            d_vo_oov.data() + (k0 * o + j) * ov, o * ov, 1, false);
+          run_perm_pi_fixed(d_vj, d_t2j, st.d_t2.data() + (i * o + k0) * vv, vv,
+                            d_vo_oov.data() + (i * o + k0) * ov, ov, 2, false);
+          run_perm_pi_fixed(d_vj, d_t2j, st.d_t2.data() + (k0 * o + i) * vv, o * vv,
+                            d_vo_oov.data() + (k0 * o + i) * ov, o * ov, 3, false);
+          run_perm_pk(st.d_t2.data() + (i * o + j) * vv, d_vo_oov.data() + (i * o + j) * ov, 4);
+          run_perm_pk(st.d_t2.data() + (j * o + i) * vv, d_vo_oov.data() + (j * o + i) * ov, 5);
+
+          const dim3 grid_e(static_cast<unsigned int>(n_blk_tri), static_cast<unsigned int>(B));
+          k_rhf_tri_energy_vjp_batch<<<grid_e, kThreads, 0, st.ctx.stream>>>(
+              d_w_batch.data(), d_eps_v.data(), d_e_ijk.data() + tri_idx, nullptr,
+              d_mult_all.data() + tri_idx, d_ovov_oo.data() + (i * o + j) * vv,
+              d_ovov_oo.data() + (i * o + k0) * vv, d_ovov_oo.data() + (j * o + k0) * vv,
+              st.d_t1.data() + i * v, st.d_t1.data() + j * v, st.d_t1.data() + k0 * v, B, v,
+              /*do_energy=*/true, /*do_rev=*/false, d_blk_e.data(), nullptr, nullptr, nullptr,
+              nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+          k_det_reduce_rhf_tri_e_batch<<<1, 1, 0, st.ctx.stream>>>(
+              d_blk_e.data(), nullptr, n_blk_tri, B, i, j, k0, /*do_energy=*/true,
+              /*do_rev=*/false, d_e_tot.data(), d_e_occ.data(), nullptr);
+          tri_idx += B;
+          work_acc += B * work_per_triple;
         }
-        const double mult = (i == j && j == k) ? 1.0 : ((i == j || j == k) ? 3.0 : 6.0);
-        t_aot::rhf_triple_primal_Inputs tin{};
-        tin.e_ijk = d_e_ijk.data() + tri_idx++;
-        tin.eps_v = d_eps_v.data();
-        tin.ovov_ij = d_ovov_oo.data() + (i * o + j) * vv;
-        tin.ovov_ik = d_ovov_oo.data() + (i * o + k) * vv;
-        tin.ovov_jk = d_ovov_oo.data() + (j * o + k) * vv;
-        tin.t1_i = st.d_t1.data() + i * v;
-        tin.t1_j = st.d_t1.data() + j * v;
-        tin.t1_k = st.d_t1.data() + k * v;
-        tin.t2_i = st.d_t2.data() + i * o * vv;
-        tin.t2_j = st.d_t2.data() + j * o * vv;
-        tin.t2_k = st.d_t2.data() + k * o * vv;
-        tin.t2_ij = st.d_t2.data() + (i * o + j) * vv;
-        tin.t2_ik = st.d_t2.data() + (i * o + k) * vv;
-        tin.t2_ji = st.d_t2.data() + (j * o + i) * vv;
-        tin.t2_jk = st.d_t2.data() + (j * o + k) * vv;
-        tin.t2_ki = st.d_t2.data() + (k * o + i) * vv;
-        tin.t2_kj = st.d_t2.data() + (k * o + j) * vv;
-        tin.v_i = d_vi;
-        tin.v_j = d_vj;
-        tin.v_k = d_vk;
-        tin.vo_ij = d_vo_oov.data() + (i * o + j) * ov;
-        tin.vo_ik = d_vo_oov.data() + (i * o + k) * ov;
-        tin.vo_ji = d_vo_oov.data() + (j * o + i) * ov;
-        tin.vo_jk = d_vo_oov.data() + (j * o + k) * ov;
-        tin.vo_ki = d_vo_oov.data() + (k * o + i) * ov;
-        tin.vo_kj = d_vo_oov.data() + (k * o + j) * ov;
-        const auto tout = t_aot::run_rhf_triple_primal_cuda(
-            o, v, tin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
-            st.ctx.stream, st.ctx.d_nonfinite.data());
-        k_cc_accum_triple_energy<<<1, 1, 0, st.ctx.stream>>>(tout.e_triple, mult, i, j, k,
-                                                             d_e_tot.data(), d_e_occ.data());
-        work_acc += work_per_triple;
+      }
+    }
+    check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync rhf_tri_primal_batched");
+    batch_guard.dismiss();
+  } else {
+    std::size_t tri_idx = 0;
+    for (std::size_t i = 0; i < o; ++i) {
+      const double* d_vi = nullptr;
+      if (i < cache_slots) {
+        d_vi = d_v_cache.data() + i * vvv;
+      } else {
+        build_slab_gpu(i, d_v_i.data());
+        d_vi = d_v_i.data();
+      }
+      for (std::size_t j = i; j < o; ++j) {
+        const double* d_vj = nullptr;
+        if (j == i) {
+          d_vj = d_vi;
+        } else if (j < cache_slots) {
+          d_vj = d_v_cache.data() + j * vvv;
+        } else {
+          build_slab_gpu(j, d_v_j.data());
+          d_vj = d_v_j.data();
+        }
+        for (std::size_t k = j; k < o; ++k) {
+          const double* d_vk = nullptr;
+          if (k == j) {
+            d_vk = d_vj;
+          } else if (k < cache_slots) {
+            d_vk = d_v_cache.data() + k * vvv;
+          } else {
+            build_slab_gpu(k, d_v_k.data());
+            d_vk = d_v_k.data();
+          }
+          const double mult = (i == j && j == k) ? 1.0 : ((i == j || j == k) ? 3.0 : 6.0);
+          t_aot::rhf_triple_primal_Inputs tin{};
+          tin.e_ijk = d_e_ijk.data() + tri_idx++;
+          tin.eps_v = d_eps_v.data();
+          tin.ovov_ij = d_ovov_oo.data() + (i * o + j) * vv;
+          tin.ovov_ik = d_ovov_oo.data() + (i * o + k) * vv;
+          tin.ovov_jk = d_ovov_oo.data() + (j * o + k) * vv;
+          tin.t1_i = st.d_t1.data() + i * v;
+          tin.t1_j = st.d_t1.data() + j * v;
+          tin.t1_k = st.d_t1.data() + k * v;
+          tin.t2_i = st.d_t2.data() + i * o * vv;
+          tin.t2_j = st.d_t2.data() + j * o * vv;
+          tin.t2_k = st.d_t2.data() + k * o * vv;
+          tin.t2_ij = st.d_t2.data() + (i * o + j) * vv;
+          tin.t2_ik = st.d_t2.data() + (i * o + k) * vv;
+          tin.t2_ji = st.d_t2.data() + (j * o + i) * vv;
+          tin.t2_jk = st.d_t2.data() + (j * o + k) * vv;
+          tin.t2_ki = st.d_t2.data() + (k * o + i) * vv;
+          tin.t2_kj = st.d_t2.data() + (k * o + j) * vv;
+          tin.v_i = d_vi;
+          tin.v_j = d_vj;
+          tin.v_k = d_vk;
+          tin.vo_ij = d_vo_oov.data() + (i * o + j) * ov;
+          tin.vo_ik = d_vo_oov.data() + (i * o + k) * ov;
+          tin.vo_ji = d_vo_oov.data() + (j * o + i) * ov;
+          tin.vo_jk = d_vo_oov.data() + (j * o + k) * ov;
+          tin.vo_ki = d_vo_oov.data() + (k * o + i) * ov;
+          tin.vo_kj = d_vo_oov.data() + (k * o + j) * ov;
+          const auto tout = t_aot::run_rhf_triple_primal_cuda(
+              o, v, tin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
+              st.ctx.stream, st.ctx.d_nonfinite.data());
+          k_cc_accum_triple_energy<<<1, 1, 0, st.ctx.stream>>>(tout.e_triple, mult, i, j, k,
+                                                               d_e_tot.data(), d_e_occ.data());
+          work_acc += work_per_triple;
+        }
       }
     }
   }
@@ -4027,6 +4632,12 @@ void RhfCcsdCudaEngine::eval_triples_primal(
   sync_guard.dismiss();
   dev_sync_guard.dismiss();
   entry_sync_guard.dismiss();
+  // Enforce DeviceNonfinite parity between batched and unbatched (T) primal paths.
+  if (!std::isfinite(e_tot_h[0]) || !std::all_of(e_t_occ_out.begin(), e_t_occ_out.end(),
+                                                 [](double x) { return std::isfinite(x); })) {
+    throw DeviceNonfinite(
+        "RhfCcsdCudaEngine::eval_triples_primal: non-finite device value detected");
+  }
   e_total_out = e_tot_h[0];
 }
 
@@ -4167,123 +4778,316 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
     build_slab_gpu(idx, d_v_cache.data() + idx * vvv);
   }
 
-  std::size_t tri_idx = 0;
-  for (std::size_t i = 0; i < o; ++i) {
-    const bool i_cached = (i < cache_slots);
-    const double* d_vi = nullptr;
-    double* d_bvi = nullptr;
-    if (i_cached) {
-      d_vi = d_v_cache.data() + i * vvv;
-      d_bvi = d_bv_cache.data() + i * vvv;
-    } else {
-      build_slab_gpu(i, d_v_i.data());
-      check_cuda(cudaMemsetAsync(d_bv_i.data(), 0, vvv * sizeof(double), st.ctx.stream),
-                 "zero d_bv_i");
-      d_vi = d_v_i.data();
-      d_bvi = d_bv_i.data();
-    }
-    for (std::size_t j = i; j < o; ++j) {
-      const bool j_cached = (j < cache_slots);
-      const double* d_vj = nullptr;
-      double* d_bvj = nullptr;
-      if (j == i) {
-        d_vj = d_vi;
-        d_bvj = d_bvi;
-      } else if (j_cached) {
-        d_vj = d_v_cache.data() + j * vvv;
-        d_bvj = d_bv_cache.data() + j * vvv;
-      } else {
-        build_slab_gpu(j, d_v_j.data());
-        check_cuda(cudaMemsetAsync(d_bv_j.data(), 0, vvv * sizeof(double), st.ctx.stream),
-                   "zero d_bv_j");
-        d_vj = d_v_j.data();
-        d_bvj = d_bv_j.data();
+  // Batched abcijk tiling for RHF (T) VJP (B_k up to 8, strictly < 40,000 MiB).
+  std::size_t B_k = 0;
+  if (st.batched_triples_enabled && cache_slots == o && o >= 2 && v >= 2) {
+    constexpr std::size_t kHardVramCap = 40000ULL * (1ULL << 20);
+    constexpr std::size_t kSafety = 2560ULL << 20;
+    std::size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+      const std::size_t used_b = (total_b > free_b) ? (total_b - free_b) : 0;
+      std::size_t avail = (used_b + kSafety < kHardVramCap) ? (kHardVramCap - used_b - kSafety) : 0;
+      avail = std::min(avail, (free_b * 3) / 4);
+      if (st.device_memory_budget_bytes > 0) {
+        const std::size_t owned =
+            st.current_owned_bytes() +
+            (2 * cache_slots * vvv + vjp_arena + extra_tri_vjp) * sizeof(double);
+        avail = std::min(avail, (st.device_memory_budget_bytes > owned)
+                                    ? (st.device_memory_budget_bytes - owned)
+                                    : 0);
       }
-      for (std::size_t k = j; k < o; ++k) {
-        const bool k_cached = (k < cache_slots);
-        const double* d_vk = nullptr;
-        double* d_bvk = nullptr;
-        if (k == j) {
-          d_vk = d_vj;
-          d_bvk = d_bvj;
-        } else if (k_cached) {
-          d_vk = d_v_cache.data() + k * vvv;
-          d_bvk = d_bv_cache.data() + k * vvv;
-        } else {
-          build_slab_gpu(k, d_v_k.data());
-          check_cuda(cudaMemsetAsync(d_bv_k.data(), 0, vvv * sizeof(double), st.ctx.stream),
-                     "zero d_bv_k");
-          d_vk = d_v_k.data();
-          d_bvk = d_bv_k.data();
+      const std::size_t per_b = (3 * vvv + 4 * vv + 4 * ov) * sizeof(double);
+      const std::size_t cand_b = std::min<std::size_t>(std::min<std::size_t>(o, 8), avail / per_b);
+      if (cand_b >= 2) B_k = cand_b;
+    }
+  }
+
+  if (B_k >= 2) {
+    CcDeviceBuffer<double> d_w_batch(B_k * vvv);
+    CcDeviceBuffer<double> d_barw_batch(B_k * vvv);
+    CcDeviceBuffer<double> d_tmp_batch(B_k * vvv);
+    CcDeviceBuffer<double> d_t2_pack(B_k * vv);
+    CcDeviceBuffer<double> d_vo_pack(B_k * ov);
+    CcDeviceBuffer<double> d_bt2_pack(B_k * vv);
+    CcDeviceBuffer<double> d_bvo_pack(B_k * ov);
+    constexpr unsigned int kThreads = 256;
+    const std::size_t n_blk_tri = (vvv + kThreads - 1) / kThreads;
+    CcDeviceBuffer<double> d_blk_bd(B_k * n_blk_tri);
+    StreamSyncOnUnwind batch_guard(st.ctx.stream);
+    cublasHandle_t bh = st.ctx.blas_ctx.handle();
+    std::size_t tri_idx = 0;
+
+    for (std::size_t i = 0; i < o; ++i) {
+      const double* const d_vi = d_v_cache.data() + i * vvv;
+      double* const d_bvi = d_bv_cache.data() + i * vvv;
+      const double* const d_t2i = st.d_t2.data() + i * o * vv;
+      double* const d_gt2i = d_gt2.data() + i * o * vv;
+      for (std::size_t j = i; j < o; ++j) {
+        const double* const d_vj = d_v_cache.data() + j * vvv;
+        double* const d_bvj = d_bv_cache.data() + j * vvv;
+        const double* const d_t2j = st.d_t2.data() + j * o * vv;
+        double* const d_gt2j = d_gt2.data() + j * o * vv;
+        for (std::size_t k0 = j; k0 < o; k0 += B_k) {
+          const std::size_t B = std::min(B_k, o - k0);
+          const unsigned int blk_bvvv =
+              static_cast<unsigned int>((B * vvv + kThreads - 1) / kThreads);
+          const unsigned int blk_bvv =
+              static_cast<unsigned int>((B * vv + kThreads - 1) / kThreads);
+          const unsigned int blk_bov =
+              static_cast<unsigned int>((B * ov + kThreads - 1) / kThreads);
+
+          // Forward 6 permutations -> d_w_batch[B, v, v, v]
+          auto fwd_pi_fixed = [&](const double* d_vp, const double* d_t2p, const double* t2_src,
+                                  std::size_t t2_kstride, const double* vo_src,
+                                  std::size_t vo_kstride, int perm_id, bool overwrite) {
+            k_rhf_tri_pack_k_cols<<<blk_bvv, kThreads, 0, st.ctx.stream>>>(
+                t2_src, t2_kstride, d_t2_pack.data(), B, v, v);
+            k_rhf_tri_pack_k_cols<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                vo_src, vo_kstride, d_vo_pack.data(), B, o, v);
+            triples_dgemm_dispatch(bh, false, false, vv, B * v, v, 1.0, d_vp, v, d_t2_pack.data(),
+                                   B * v, 0.0, d_tmp_batch.data(), B * v,
+                                   "rhf_tri_vjp_batched fwd W_v (pi fixed)");
+            triples_dgemm_dispatch(bh, true, false, vv, B * v, o, -1.0, d_t2p, vv, d_vo_pack.data(),
+                                   B * v, 1.0, d_tmp_batch.data(), B * v,
+                                   "rhf_tri_vjp_batched fwd W_o (pi fixed)");
+            k_rhf_tri_scatter_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_batch.data(), d_w_batch.data(), B, v, perm_id, /*src_b_inner=*/true,
+                overwrite);
+          };
+          auto fwd_pk = [&](const double* d_t2_pair, const double* d_vo_pair, int perm_id) {
+            const double* const d_vk_b = d_v_cache.data() + k0 * vvv;
+            triples_dgemm_dispatch(bh, false, false, B * vv, v, v, 1.0, d_vk_b, v, d_t2_pair, v,
+                                   0.0, d_tmp_batch.data(), v,
+                                   "rhf_tri_vjp_batched fwd W_v (pi=k)");
+            triples_dgemm_batched_dispatch(
+                bh, true, false, vv, v, o, -1.0, st.d_t2.data() + k0 * o * vv, vv,
+                static_cast<long long>(o * vv), d_vo_pair, v, 0, 1.0, d_tmp_batch.data(), v,
+                static_cast<long long>(vvv), B, "rhf_tri_vjp_batched fwd W_o (pi=k)");
+            k_rhf_tri_scatter_w<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_tmp_batch.data(), d_w_batch.data(), B, v, perm_id, /*src_b_inner=*/false, false);
+          };
+          fwd_pi_fixed(d_vi, d_t2i, st.d_t2.data() + (j * o + k0) * vv, vv,
+                       d_vo_oov.data() + (j * o + k0) * ov, ov, 0, /*overwrite=*/true);
+          fwd_pi_fixed(d_vi, d_t2i, st.d_t2.data() + (k0 * o + j) * vv, o * vv,
+                       d_vo_oov.data() + (k0 * o + j) * ov, o * ov, 1, false);
+          fwd_pi_fixed(d_vj, d_t2j, st.d_t2.data() + (i * o + k0) * vv, vv,
+                       d_vo_oov.data() + (i * o + k0) * ov, ov, 2, false);
+          fwd_pi_fixed(d_vj, d_t2j, st.d_t2.data() + (k0 * o + i) * vv, o * vv,
+                       d_vo_oov.data() + (k0 * o + i) * ov, o * ov, 3, false);
+          fwd_pk(st.d_t2.data() + (i * o + j) * vv, d_vo_oov.data() + (i * o + j) * ov, 4);
+          fwd_pk(st.d_t2.data() + (j * o + i) * vv, d_vo_oov.data() + (j * o + i) * ov, 5);
+
+          // Single fused VJP kernel -> d_barw_batch + d_bar_eo/ev/ovov/t1
+          const dim3 grid_e(static_cast<unsigned int>(n_blk_tri), static_cast<unsigned int>(B));
+          k_rhf_tri_energy_vjp_batch<<<grid_e, kThreads, 0, st.ctx.stream>>>(
+              d_w_batch.data(), d_eps_v.data(), d_e_ijk.data() + tri_idx, d_bar_e.data() + tri_idx,
+              nullptr, d_ovov_oo.data() + (i * o + j) * vv, d_ovov_oo.data() + (i * o + k0) * vv,
+              d_ovov_oo.data() + (j * o + k0) * vv, st.d_t1.data() + i * v, st.d_t1.data() + j * v,
+              st.d_t1.data() + k0 * v, B, v, /*do_energy=*/false, /*do_rev=*/true, nullptr,
+              d_blk_bd.data(), d_barw_batch.data(), d_bar_ev.data(),
+              d_bar_ovov.data() + (i * o + j) * vv, d_bar_ovov.data() + (i * o + k0) * vv,
+              d_bar_ovov.data() + (j * o + k0) * vv, d_gt1.data() + i * v, d_gt1.data() + j * v,
+              d_gt1.data() + k0 * v);
+          k_det_reduce_rhf_tri_e_batch<<<1, 1, 0, st.ctx.stream>>>(
+              nullptr, d_blk_bd.data(), n_blk_tri, B, i, j, k0, /*do_energy=*/false,
+              /*do_rev=*/true, nullptr, nullptr, d_bar_eo.data());
+
+          // Reverse 6 permutations -> d_bvi, d_bvj, d_bv_cache[k0..k0+B-1], d_gt2, d_bar_vo
+          auto rev_pi_fixed = [&](const double* d_vp, double* d_bvp, const double* d_t2p,
+                                  double* d_gt2p, const double* t2_src, double* gt2_dst,
+                                  std::size_t t2_kstride, const double* vo_src, double* bvo_dst,
+                                  std::size_t vo_kstride, int perm_id) {
+            k_rhf_tri_pack_k_cols<<<blk_bvv, kThreads, 0, st.ctx.stream>>>(
+                t2_src, t2_kstride, d_t2_pack.data(), B, v, v);
+            k_rhf_tri_pack_k_cols<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                vo_src, vo_kstride, d_vo_pack.data(), B, o, v);
+            k_rhf_tri_gather_barw<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_barw_batch.data(), d_tmp_batch.data(), B, v, perm_id, /*dst_b_inner=*/true);
+            triples_dgemm_dispatch(bh, false, true, vv, v, B * v, 1.0, d_tmp_batch.data(), B * v,
+                                   d_t2_pack.data(), B * v, 1.0, d_bvp, v,
+                                   "rhf_tri_vjp_batched rev bar_vp");
+            triples_dgemm_dispatch(bh, true, false, v, B * v, vv, 1.0, d_vp, v, d_tmp_batch.data(),
+                                   B * v, 0.0, d_bt2_pack.data(), B * v,
+                                   "rhf_tri_vjp_batched rev bar_t2_pair");
+            k_rhf_tri_unpack_k_cols_add<<<blk_bvv, kThreads, 0, st.ctx.stream>>>(
+                d_bt2_pack.data(), gt2_dst, t2_kstride, B, v, v);
+            triples_dgemm_dispatch(bh, false, true, o, vv, B * v, -1.0, d_vo_pack.data(), B * v,
+                                   d_tmp_batch.data(), B * v, 1.0, d_gt2p, vv,
+                                   "rhf_tri_vjp_batched rev bar_t2p");
+            triples_dgemm_dispatch(bh, false, false, o, B * v, vv, -1.0, d_t2p, vv,
+                                   d_tmp_batch.data(), B * v, 0.0, d_bvo_pack.data(), B * v,
+                                   "rhf_tri_vjp_batched rev bar_vo_pair");
+            k_rhf_tri_unpack_k_cols_add<<<blk_bov, kThreads, 0, st.ctx.stream>>>(
+                d_bvo_pack.data(), bvo_dst, vo_kstride, B, o, v);
+          };
+          auto rev_pk = [&](const double* d_t2_pair, double* d_gt2_pair, const double* d_vo_pair,
+                            double* d_bvo_pair, int perm_id) {
+            const double* const d_vk_b = d_v_cache.data() + k0 * vvv;
+            double* const d_bvk_b = d_bv_cache.data() + k0 * vvv;
+            k_rhf_tri_gather_barw<<<blk_bvvv, kThreads, 0, st.ctx.stream>>>(
+                d_barw_batch.data(), d_tmp_batch.data(), B, v, perm_id, /*dst_b_inner=*/false);
+            triples_dgemm_dispatch(bh, false, true, B * vv, v, v, 1.0, d_tmp_batch.data(), v,
+                                   d_t2_pair, v, 1.0, d_bvk_b, v,
+                                   "rhf_tri_vjp_batched rev bar_vk_b");
+            triples_dgemm_dispatch(bh, true, false, v, v, B * vv, 1.0, d_vk_b, v,
+                                   d_tmp_batch.data(), v, 1.0, d_gt2_pair, v,
+                                   "rhf_tri_vjp_batched rev bar_t2_ij");
+            triples_dgemm_batched_dispatch(
+                bh, false, true, o, vv, v, -1.0, d_vo_pair, v, 0, d_tmp_batch.data(), v,
+                static_cast<long long>(vvv), 1.0, d_gt2.data() + k0 * o * vv, vv,
+                static_cast<long long>(o * vv), B, "rhf_tri_vjp_batched rev bar_t2_k");
+            for (std::size_t bk = 0; bk < B; ++bk) {
+              triples_dgemm_dispatch(bh, false, false, o, v, vv, -1.0,
+                                     st.d_t2.data() + (k0 + bk) * o * vv, vv,
+                                     d_tmp_batch.data() + bk * vvv, v, 1.0, d_bvo_pair, v,
+                                     "rhf_tri_vjp_batched rev bar_vo_ij");
+            }
+          };
+          rev_pi_fixed(d_vi, d_bvi, d_t2i, d_gt2i, st.d_t2.data() + (j * o + k0) * vv,
+                       d_gt2.data() + (j * o + k0) * vv, vv, d_vo_oov.data() + (j * o + k0) * ov,
+                       d_bar_vo.data() + (j * o + k0) * ov, ov, 0);
+          rev_pi_fixed(d_vi, d_bvi, d_t2i, d_gt2i, st.d_t2.data() + (k0 * o + j) * vv,
+                       d_gt2.data() + (k0 * o + j) * vv, o * vv,
+                       d_vo_oov.data() + (k0 * o + j) * ov, d_bar_vo.data() + (k0 * o + j) * ov,
+                       o * ov, 1);
+          rev_pi_fixed(d_vj, d_bvj, d_t2j, d_gt2j, st.d_t2.data() + (i * o + k0) * vv,
+                       d_gt2.data() + (i * o + k0) * vv, vv, d_vo_oov.data() + (i * o + k0) * ov,
+                       d_bar_vo.data() + (i * o + k0) * ov, ov, 2);
+          rev_pi_fixed(d_vj, d_bvj, d_t2j, d_gt2j, st.d_t2.data() + (k0 * o + i) * vv,
+                       d_gt2.data() + (k0 * o + i) * vv, o * vv,
+                       d_vo_oov.data() + (k0 * o + i) * ov, d_bar_vo.data() + (k0 * o + i) * ov,
+                       o * ov, 3);
+          rev_pk(st.d_t2.data() + (i * o + j) * vv, d_gt2.data() + (i * o + j) * vv,
+                 d_vo_oov.data() + (i * o + j) * ov, d_bar_vo.data() + (i * o + j) * ov, 4);
+          rev_pk(st.d_t2.data() + (j * o + i) * vv, d_gt2.data() + (j * o + i) * vv,
+                 d_vo_oov.data() + (j * o + i) * ov, d_bar_vo.data() + (j * o + i) * ov, 5);
+
+          tri_idx += B;
+          work_acc += B * vjp_work;
         }
-
-        t_aot::rhf_triple_vjp_Inputs vin{};
-        vin.bar_e_triple = d_bar_e.data() + tri_idx;
-        vin.e_ijk = d_e_ijk.data() + tri_idx;
-        ++tri_idx;
-        vin.eps_v = d_eps_v.data();
-        vin.ovov_ij = d_ovov_oo.data() + (i * o + j) * vv;
-        vin.ovov_ik = d_ovov_oo.data() + (i * o + k) * vv;
-        vin.ovov_jk = d_ovov_oo.data() + (j * o + k) * vv;
-        vin.t1_i = st.d_t1.data() + i * v;
-        vin.t1_j = st.d_t1.data() + j * v;
-        vin.t1_k = st.d_t1.data() + k * v;
-        vin.t2_i = st.d_t2.data() + i * o * vv;
-        vin.t2_j = st.d_t2.data() + j * o * vv;
-        vin.t2_k = st.d_t2.data() + k * o * vv;
-        vin.t2_ij = st.d_t2.data() + (i * o + j) * vv;
-        vin.t2_ik = st.d_t2.data() + (i * o + k) * vv;
-        vin.t2_ji = st.d_t2.data() + (j * o + i) * vv;
-        vin.t2_jk = st.d_t2.data() + (j * o + k) * vv;
-        vin.t2_ki = st.d_t2.data() + (k * o + i) * vv;
-        vin.t2_kj = st.d_t2.data() + (k * o + j) * vv;
-        vin.v_i = d_vi;
-        vin.v_j = d_vj;
-        vin.v_k = d_vk;
-        vin.vo_ij = d_vo_oov.data() + (i * o + j) * ov;
-        vin.vo_ik = d_vo_oov.data() + (i * o + k) * ov;
-        vin.vo_ji = d_vo_oov.data() + (j * o + i) * ov;
-        vin.vo_jk = d_vo_oov.data() + (j * o + k) * ov;
-        vin.vo_ki = d_vo_oov.data() + (k * o + i) * ov;
-        vin.vo_kj = d_vo_oov.data() + (k * o + j) * ov;
-
-        const auto vout = t_aot::run_rhf_triple_vjp_cuda(
-            o, v, vin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
-            st.ctx.stream, st.ctx.d_nonfinite.data());
-        work_acc += vjp_work;
-
-        k_cc_accum_diag_o_triple<<<1, 1, 0, st.ctx.stream>>>(vout.bar_e_ijk, i, j, k,
-                                                             d_bar_eo.data(), d_bar_eo.data());
-        launch_axpy(d_bar_ev.data(), vout.bar_eps_v, v, st.ctx.stream);
-        launch_axpy(d_bar_ovov.data() + (i * o + j) * vv, vout.bar_ovov_ij, vv, st.ctx.stream);
-        launch_axpy(d_bar_ovov.data() + (i * o + k) * vv, vout.bar_ovov_ik, vv, st.ctx.stream);
-        launch_axpy(d_bar_ovov.data() + (j * o + k) * vv, vout.bar_ovov_jk, vv, st.ctx.stream);
-        launch_axpy(d_gt1.data() + i * v, vout.bar_t1_i, v, st.ctx.stream);
-        launch_axpy(d_gt1.data() + j * v, vout.bar_t1_j, v, st.ctx.stream);
-        launch_axpy(d_gt1.data() + k * v, vout.bar_t1_k, v, st.ctx.stream);
-        launch_axpy(d_gt2.data() + i * o * vv, vout.bar_t2_i, o * vv, st.ctx.stream);
-        launch_axpy(d_gt2.data() + j * o * vv, vout.bar_t2_j, o * vv, st.ctx.stream);
-        launch_axpy(d_gt2.data() + k * o * vv, vout.bar_t2_k, o * vv, st.ctx.stream);
-        launch_axpy(d_gt2.data() + (i * o + j) * vv, vout.bar_t2_ij, vv, st.ctx.stream);
-        launch_axpy(d_gt2.data() + (i * o + k) * vv, vout.bar_t2_ik, vv, st.ctx.stream);
-        launch_axpy(d_gt2.data() + (j * o + i) * vv, vout.bar_t2_ji, vv, st.ctx.stream);
-        launch_axpy(d_gt2.data() + (j * o + k) * vv, vout.bar_t2_jk, vv, st.ctx.stream);
-        launch_axpy(d_gt2.data() + (k * o + i) * vv, vout.bar_t2_ki, vv, st.ctx.stream);
-        launch_axpy(d_gt2.data() + (k * o + j) * vv, vout.bar_t2_kj, vv, st.ctx.stream);
-        launch_axpy(d_bvi, vout.bar_v_i, vvv, st.ctx.stream);
-        launch_axpy(d_bvj, vout.bar_v_j, vvv, st.ctx.stream);
-        launch_axpy(d_bvk, vout.bar_v_k, vvv, st.ctx.stream);
-        launch_axpy(d_bar_vo.data() + (i * o + j) * ov, vout.bar_vo_ij, ov, st.ctx.stream);
-        launch_axpy(d_bar_vo.data() + (i * o + k) * ov, vout.bar_vo_ik, ov, st.ctx.stream);
-        launch_axpy(d_bar_vo.data() + (j * o + i) * ov, vout.bar_vo_ji, ov, st.ctx.stream);
-        launch_axpy(d_bar_vo.data() + (j * o + k) * ov, vout.bar_vo_jk, ov, st.ctx.stream);
-        launch_axpy(d_bar_vo.data() + (k * o + i) * ov, vout.bar_vo_ki, ov, st.ctx.stream);
-        launch_axpy(d_bar_vo.data() + (k * o + j) * ov, vout.bar_vo_kj, ov, st.ctx.stream);
-        if (k != j && !k_cached) pullback_slab_gpu(k, d_bv_k.data());
       }
-      if (j != i && !j_cached) pullback_slab_gpu(j, d_bv_j.data());
     }
-    if (!i_cached) pullback_slab_gpu(i, d_bv_i.data());
+    check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync rhf_tri_vjp_batched");
+    batch_guard.dismiss();
+  } else {
+    std::size_t tri_idx = 0;
+    for (std::size_t i = 0; i < o; ++i) {
+      const bool i_cached = (i < cache_slots);
+      const double* d_vi = nullptr;
+      double* d_bvi = nullptr;
+      if (i_cached) {
+        d_vi = d_v_cache.data() + i * vvv;
+        d_bvi = d_bv_cache.data() + i * vvv;
+      } else {
+        build_slab_gpu(i, d_v_i.data());
+        check_cuda(cudaMemsetAsync(d_bv_i.data(), 0, vvv * sizeof(double), st.ctx.stream),
+                   "zero d_bv_i");
+        d_vi = d_v_i.data();
+        d_bvi = d_bv_i.data();
+      }
+      for (std::size_t j = i; j < o; ++j) {
+        const bool j_cached = (j < cache_slots);
+        const double* d_vj = nullptr;
+        double* d_bvj = nullptr;
+        if (j == i) {
+          d_vj = d_vi;
+          d_bvj = d_bvi;
+        } else if (j_cached) {
+          d_vj = d_v_cache.data() + j * vvv;
+          d_bvj = d_bv_cache.data() + j * vvv;
+        } else {
+          build_slab_gpu(j, d_v_j.data());
+          check_cuda(cudaMemsetAsync(d_bv_j.data(), 0, vvv * sizeof(double), st.ctx.stream),
+                     "zero d_bv_j");
+          d_vj = d_v_j.data();
+          d_bvj = d_bv_j.data();
+        }
+        for (std::size_t k = j; k < o; ++k) {
+          const bool k_cached = (k < cache_slots);
+          const double* d_vk = nullptr;
+          double* d_bvk = nullptr;
+          if (k == j) {
+            d_vk = d_vj;
+            d_bvk = d_bvj;
+          } else if (k_cached) {
+            d_vk = d_v_cache.data() + k * vvv;
+            d_bvk = d_bv_cache.data() + k * vvv;
+          } else {
+            build_slab_gpu(k, d_v_k.data());
+            check_cuda(cudaMemsetAsync(d_bv_k.data(), 0, vvv * sizeof(double), st.ctx.stream),
+                       "zero d_bv_k");
+            d_vk = d_v_k.data();
+            d_bvk = d_bv_k.data();
+          }
+
+          t_aot::rhf_triple_vjp_Inputs vin{};
+          vin.bar_e_triple = d_bar_e.data() + tri_idx;
+          vin.e_ijk = d_e_ijk.data() + tri_idx;
+          ++tri_idx;
+          vin.eps_v = d_eps_v.data();
+          vin.ovov_ij = d_ovov_oo.data() + (i * o + j) * vv;
+          vin.ovov_ik = d_ovov_oo.data() + (i * o + k) * vv;
+          vin.ovov_jk = d_ovov_oo.data() + (j * o + k) * vv;
+          vin.t1_i = st.d_t1.data() + i * v;
+          vin.t1_j = st.d_t1.data() + j * v;
+          vin.t1_k = st.d_t1.data() + k * v;
+          vin.t2_i = st.d_t2.data() + i * o * vv;
+          vin.t2_j = st.d_t2.data() + j * o * vv;
+          vin.t2_k = st.d_t2.data() + k * o * vv;
+          vin.t2_ij = st.d_t2.data() + (i * o + j) * vv;
+          vin.t2_ik = st.d_t2.data() + (i * o + k) * vv;
+          vin.t2_ji = st.d_t2.data() + (j * o + i) * vv;
+          vin.t2_jk = st.d_t2.data() + (j * o + k) * vv;
+          vin.t2_ki = st.d_t2.data() + (k * o + i) * vv;
+          vin.t2_kj = st.d_t2.data() + (k * o + j) * vv;
+          vin.v_i = d_vi;
+          vin.v_j = d_vj;
+          vin.v_k = d_vk;
+          vin.vo_ij = d_vo_oov.data() + (i * o + j) * ov;
+          vin.vo_ik = d_vo_oov.data() + (i * o + k) * ov;
+          vin.vo_ji = d_vo_oov.data() + (j * o + i) * ov;
+          vin.vo_jk = d_vo_oov.data() + (j * o + k) * ov;
+          vin.vo_ki = d_vo_oov.data() + (k * o + i) * ov;
+          vin.vo_kj = d_vo_oov.data() + (k * o + j) * ov;
+
+          const auto vout = t_aot::run_rhf_triple_vjp_cuda(
+              o, v, vin, st.d_arena.data(), st.d_arena.size(), st.ctx.blas_ctx.handle(),
+              st.ctx.stream, st.ctx.d_nonfinite.data());
+          work_acc += vjp_work;
+
+          k_cc_accum_diag_o_triple<<<1, 1, 0, st.ctx.stream>>>(vout.bar_e_ijk, i, j, k,
+                                                               d_bar_eo.data(), d_bar_eo.data());
+          launch_axpy(d_bar_ev.data(), vout.bar_eps_v, v, st.ctx.stream);
+          launch_axpy(d_bar_ovov.data() + (i * o + j) * vv, vout.bar_ovov_ij, vv, st.ctx.stream);
+          launch_axpy(d_bar_ovov.data() + (i * o + k) * vv, vout.bar_ovov_ik, vv, st.ctx.stream);
+          launch_axpy(d_bar_ovov.data() + (j * o + k) * vv, vout.bar_ovov_jk, vv, st.ctx.stream);
+          launch_axpy(d_gt1.data() + i * v, vout.bar_t1_i, v, st.ctx.stream);
+          launch_axpy(d_gt1.data() + j * v, vout.bar_t1_j, v, st.ctx.stream);
+          launch_axpy(d_gt1.data() + k * v, vout.bar_t1_k, v, st.ctx.stream);
+          launch_axpy(d_gt2.data() + i * o * vv, vout.bar_t2_i, o * vv, st.ctx.stream);
+          launch_axpy(d_gt2.data() + j * o * vv, vout.bar_t2_j, o * vv, st.ctx.stream);
+          launch_axpy(d_gt2.data() + k * o * vv, vout.bar_t2_k, o * vv, st.ctx.stream);
+          launch_axpy(d_gt2.data() + (i * o + j) * vv, vout.bar_t2_ij, vv, st.ctx.stream);
+          launch_axpy(d_gt2.data() + (i * o + k) * vv, vout.bar_t2_ik, vv, st.ctx.stream);
+          launch_axpy(d_gt2.data() + (j * o + i) * vv, vout.bar_t2_ji, vv, st.ctx.stream);
+          launch_axpy(d_gt2.data() + (j * o + k) * vv, vout.bar_t2_jk, vv, st.ctx.stream);
+          launch_axpy(d_gt2.data() + (k * o + i) * vv, vout.bar_t2_ki, vv, st.ctx.stream);
+          launch_axpy(d_gt2.data() + (k * o + j) * vv, vout.bar_t2_kj, vv, st.ctx.stream);
+          launch_axpy(d_bvi, vout.bar_v_i, vvv, st.ctx.stream);
+          launch_axpy(d_bvj, vout.bar_v_j, vvv, st.ctx.stream);
+          launch_axpy(d_bvk, vout.bar_v_k, vvv, st.ctx.stream);
+          launch_axpy(d_bar_vo.data() + (i * o + j) * ov, vout.bar_vo_ij, ov, st.ctx.stream);
+          launch_axpy(d_bar_vo.data() + (i * o + k) * ov, vout.bar_vo_ik, ov, st.ctx.stream);
+          launch_axpy(d_bar_vo.data() + (j * o + i) * ov, vout.bar_vo_ji, ov, st.ctx.stream);
+          launch_axpy(d_bar_vo.data() + (j * o + k) * ov, vout.bar_vo_jk, ov, st.ctx.stream);
+          launch_axpy(d_bar_vo.data() + (k * o + i) * ov, vout.bar_vo_ki, ov, st.ctx.stream);
+          launch_axpy(d_bar_vo.data() + (k * o + j) * ov, vout.bar_vo_kj, ov, st.ctx.stream);
+          if (k != j && !k_cached) pullback_slab_gpu(k, d_bv_k.data());
+        }
+        if (j != i && !j_cached) pullback_slab_gpu(j, d_bv_j.data());
+      }
+      if (!i_cached) pullback_slab_gpu(i, d_bv_i.data());
+    }
   }
   for (std::size_t idx = 0; idx < cache_slots; ++idx) {
     pullback_slab_gpu(idx, d_bv_cache.data() + idx * vvv);
@@ -4306,6 +5110,17 @@ void RhfCcsdCudaEngine::eval_triples_vjp(
   sync_guard.dismiss();
   dev_sync_guard.dismiss();
   entry_sync_guard.dismiss();
+
+  // Enforce DeviceNonfinite parity between batched and unbatched (T) VJP paths before
+  // mutating caller accumulators.
+  auto all_finite_vec = [](const std::vector<double>& vec) {
+    return std::all_of(vec.begin(), vec.end(), [](double x) { return std::isfinite(x); });
+  };
+  if (!all_finite_vec(h_gt1) || !all_finite_vec(h_gt2) || !all_finite_vec(h_bovov) ||
+      !all_finite_vec(h_bvo) || !all_finite_vec(h_bbov) || !all_finite_vec(h_bbvv) ||
+      !all_finite_vec(h_beo) || !all_finite_vec(h_bev)) {
+    throw DeviceNonfinite("RhfCcsdCudaEngine::eval_triples_vjp: non-finite device value detected");
+  }
 
   for (std::size_t k = 0; k < ov; ++k) grad_t1_t[k] += h_gt1[k];
   for (std::size_t k = 0; k < oo * vv; ++k) grad_t2_t[k] += h_gt2[k];

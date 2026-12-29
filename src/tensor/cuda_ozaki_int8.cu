@@ -312,9 +312,15 @@ __global__ void k_ozaki_extract_slices(const double* __restrict__ src, int ld, i
     }
   }
   if (local_trunc) atomicOr(status, 2);
-  for (int kk = k_len + static_cast<int>(threadIdx.x); kk < k_p; kk += blockDim.x) {
+  // Keep `s` as the outer loop (matching the zero-row / padded-row branches above) so padding
+  // stores are contiguous per slice plane and avoid 8x-unrolled multi-plane 64-bit address
+  // hoisting that triggers an sm_120 ptxas uniform-register-pair miscompilation in CUDA 12.9.
+  if (k_len < k_p) {
     for (int s = 0; s < num_slices; ++s) {
-      slices[static_cast<std::size_t>(s) * plane_stride + row_off + kk] = 0;
+      std::int8_t* dst = slices + static_cast<std::size_t>(s) * plane_stride + row_off;
+      for (int kk = k_len + static_cast<int>(threadIdx.x); kk < k_p; kk += blockDim.x) {
+        dst[kk] = 0;
+      }
     }
   }
 }

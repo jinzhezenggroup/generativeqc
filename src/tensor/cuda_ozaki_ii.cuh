@@ -1147,11 +1147,13 @@ inline cudaError_t launch_crt_esc_check(const int* mu, const int* e_raw, std::si
 
 inline bool has_device_anomaly(const int* d_anomaly, cudaStream_t stream,
                                const ozaki::Config& cfg) noexcept {
-  if (!cfg.enable_anomaly_fallback || d_anomaly == nullptr) return false;
+  if (!cfg.enable_anomaly_fallback) return false;
+  if (d_anomaly == nullptr) return true;
   cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
-  if (cudaStreamIsCapturing(stream, &cap_status) == cudaSuccess &&
-      cap_status != cudaStreamCaptureStatusNone) {
-    return false;
+  const cudaError_t cap_err = cudaStreamIsCapturing(stream, &cap_status);
+  if (cap_err != cudaSuccess || cap_status != cudaStreamCaptureStatusNone) {
+    if (cap_err != cudaSuccess) (void)cudaGetLastError();
+    return true;
   }
   int h_flag = 0;
   // Drain the stream on early return so the async D2H write never outlives stack local `h_flag`.
@@ -1160,11 +1162,11 @@ inline bool has_device_anomaly(const int* d_anomaly, cudaStream_t stream,
   if (cudaMemcpyAsync(&h_flag, d_anomaly, sizeof(int), cudaMemcpyDeviceToHost, stream) !=
       cudaSuccess) {
     (void)cudaGetLastError();
-    return false;
+    return true;
   }
   if (cudaStreamSynchronize(stream) != cudaSuccess) {
     (void)cudaGetLastError();
-    return false;
+    return true;
   }
   drain.disarm();
   return h_flag != 0;
@@ -4162,6 +4164,16 @@ inline cublasStatus_t dd_gemm_rm(cublasHandle_t handle, cudaStream_t stream,
         detail::k_crt_dd30_check_cancel<<<blocks, 256, 0, stream>>>(cur_m, cur_n, ea_raw, eb_raw,
                                                                     d_c_hi, d_status);
         if (cudaGetLastError() != cudaSuccess) return CUBLAS_STATUS_EXECUTION_FAILED;
+      }
+      cudaStreamCaptureStatus cap_status = cudaStreamCaptureStatusNone;
+      const cudaError_t cap_err = cudaStreamIsCapturing(stream, &cap_status);
+      if (cap_err != cudaSuccess) {
+        (void)cudaGetLastError();
+        return CUBLAS_STATUS_EXECUTION_FAILED;
+      }
+      if (cap_status != cudaStreamCaptureStatusNone) {
+        ++workspace.stats().fallback_calls;
+        return CUBLAS_STATUS_NOT_SUPPORTED;
       }
       int h_status = 0;
       // Drain the stream on early return so the async D2H write never outlives stack local

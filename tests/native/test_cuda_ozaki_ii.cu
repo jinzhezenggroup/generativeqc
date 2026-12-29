@@ -2127,6 +2127,201 @@ int main(int argc, char** argv) {
           require(ptr_lfb >= 1 && ptr_gfb >= 1 && err_fb.rel_frob <= 1.0e-13,
                   "ptr-batched ESC local fallback with beta=1.0 failed");
         }
+
+        // --- Test C1: Fail-closed has_device_anomaly (nullptr, normal zero/nonzero flag, active
+        // CUDA Graph capture) ---
+        {
+          Config cfg{};
+          cfg.enable_anomaly_fallback = true;
+          require(generativeqc::tensor::ozaki_ii::detail::has_device_anomaly(nullptr, stream, cfg),
+                  "Test C1: nullptr d_anomaly with fallback enabled must fail-closed (true)");
+          Config cfg_off{};
+          cfg_off.enable_anomaly_fallback = false;
+          require(
+              !generativeqc::tensor::ozaki_ii::detail::has_device_anomaly(nullptr, stream, cfg_off),
+              "Test C1: disabled anomaly fallback must return false");
+
+          int* d_flag = nullptr;
+          check_cuda(cudaMalloc(&d_flag, sizeof(int)), "testC1 d_flag");
+          check_cuda(cudaMemsetAsync(d_flag, 0, sizeof(int), stream), "testC1 zero");
+          check_cuda(cudaStreamSynchronize(stream), "testC1 sync zero");
+          require(!generativeqc::tensor::ozaki_ii::detail::has_device_anomaly(d_flag, stream, cfg),
+                  "Test C1: zeroed valid d_anomaly on normal stream must return false");
+
+          const int h_one = 1;
+          check_cuda(cudaMemcpyAsync(d_flag, &h_one, sizeof(int), cudaMemcpyHostToDevice, stream),
+                     "testC1 set 1");
+          check_cuda(cudaStreamSynchronize(stream), "testC1 sync one");
+          require(generativeqc::tensor::ozaki_ii::detail::has_device_anomaly(d_flag, stream, cfg),
+                  "Test C1: nonzero valid d_anomaly on normal stream must return true");
+
+          check_cuda(cudaMemsetAsync(d_flag, 0, sizeof(int), stream), "testC1 re-zero");
+          check_cuda(cudaStreamSynchronize(stream), "testC1 sync re-zero");
+
+          // Active CUDA Graph capture on a non-blocking stream must fail-closed (true) without
+          // invalidating capture.
+          cudaStream_t cap_stream = nullptr;
+          check_cuda(cudaStreamCreateWithFlags(&cap_stream, cudaStreamNonBlocking),
+                     "testC1 stream");
+          check_cuda(cudaStreamBeginCapture(cap_stream, cudaStreamCaptureModeThreadLocal),
+                     "testC1 begin cap");
+          const bool cap_res =
+              generativeqc::tensor::ozaki_ii::detail::has_device_anomaly(d_flag, cap_stream, cfg);
+          cudaGraph_t cap_graph = nullptr;
+          check_cuda(cudaStreamEndCapture(cap_stream, &cap_graph), "testC1 end cap");
+          cudaGraphDestroy(cap_graph);
+          cudaStreamDestroy(cap_stream);
+          cudaFree(d_flag);
+          require(cap_res, "Test C1: active CUDA Graph capture must fail-closed (return true)");
+          std::cout << "[PASS] Test C1 (has_device_anomaly fail-closed: nullptr, normal "
+                       "zero/nonzero, active Graph capture)\n";
+        }
+
+        // --- Test C2: End-to-end dgemm_rm under CUDA Graph capture must fall back to native FP64
+        // ---
+        {
+          const std::size_t m = 128, n = 128, k = 256;
+          std::vector<double> ha(m * k), hb(k * n), hc0(m * n, 0.0);
+          for (double& v : ha) v = udist(rng);
+          for (double& v : hb) v = udist(rng);
+
+          double *da = nullptr, *db = nullptr, *dc_oz = nullptr, *dc_ref = nullptr;
+          check_cuda(cudaMalloc(&da, ha.size() * sizeof(double)), "testC2 a");
+          check_cuda(cudaMalloc(&db, hb.size() * sizeof(double)), "testC2 b");
+          check_cuda(cudaMalloc(&dc_oz, hc0.size() * sizeof(double)), "testC2 coz");
+          check_cuda(cudaMalloc(&dc_ref, hc0.size() * sizeof(double)), "testC2 cref");
+          check_cuda(cudaMemcpy(da, ha.data(), ha.size() * sizeof(double), cudaMemcpyHostToDevice),
+                     "testC2 h2d a");
+          check_cuda(cudaMemcpy(db, hb.data(), hb.size() * sizeof(double), cudaMemcpyHostToDevice),
+                     "testC2 h2d b");
+          check_cuda(cudaMemset(dc_oz, 0, hc0.size() * sizeof(double)), "testC2 zero oz");
+          check_cuda(cudaMemset(dc_ref, 0, hc0.size() * sizeof(double)), "testC2 zero ref");
+
+          const double alpha = 1.0, beta = 0.0;
+          check_cublas(cublasDgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, int(n), int(m), int(k), &alpha,
+                                   db, int(n), da, int(k), &beta, dc_ref, int(n)),
+                       "testC2 ref");
+          check_cuda(cudaStreamSynchronize(stream), "testC2 ref sync");
+
+          cudaStream_t cap_stream = nullptr;
+          check_cuda(cudaStreamCreateWithFlags(&cap_stream, cudaStreamNonBlocking),
+                     "testC2 cap_stream");
+          check_cublas(cublasSetStream(handle, cap_stream), "testC2 set cap_stream");
+
+          // Pre-warm workspace slab outside capture so allocation is not attempted inside capture.
+          Config cfg{};
+          cfg.enabled = true;
+          cfg.scheme = 2;
+          cfg.crt_moduli = 16;
+          cfg.min_dim = 1;
+          cfg.min_macs = 1;
+          cfg.min_effective_bits = 55;
+          cfg.max_workspace_bytes = 64ULL << 20;
+          cfg.enable_anomaly_fallback = true;
+          (void)ws.acquire(16ULL << 20, cfg.max_workspace_bytes, nullptr);
+          ws.reset_stats();
+          reset_process_ozaki_ii_local_fallback_count();
+
+          check_cuda(cudaStreamBeginCapture(cap_stream, cudaStreamCaptureModeThreadLocal),
+                     "testC2 begin cap");
+          const cublasStatus_t cap_st = dgemm_rm(handle, cap_stream, ws, cfg, false, false, m, n, k,
+                                                 alpha, da, k, db, n, beta, dc_oz, n);
+          cudaGraph_t graph = nullptr;
+          check_cuda(cudaStreamEndCapture(cap_stream, &graph), "testC2 end cap");
+          check_cublas(cublasSetStream(handle, stream), "testC2 restore stream");
+          require(cap_st == CUBLAS_STATUS_SUCCESS,
+                  "Test C2: dgemm_rm under capture must succeed via native FP64 fallback");
+
+          cudaGraphExec_t exec = nullptr;
+          check_cuda(cudaGraphInstantiateWithFlags(&exec, graph, 0), "testC2 inst");
+          check_cuda(cudaGraphLaunch(exec, cap_stream), "testC2 launch");
+          check_cuda(cudaStreamSynchronize(cap_stream), "testC2 sync");
+          cudaGraphExecDestroy(exec);
+          cudaGraphDestroy(graph);
+          cudaStreamDestroy(cap_stream);
+
+          std::vector<double> h_oz(m * n), h_ref(m * n);
+          check_cuda(
+              cudaMemcpy(h_oz.data(), dc_oz, h_oz.size() * sizeof(double), cudaMemcpyDeviceToHost),
+              "testC2 d2h oz");
+          check_cuda(cudaMemcpy(h_ref.data(), dc_ref, h_ref.size() * sizeof(double),
+                                cudaMemcpyDeviceToHost),
+                     "testC2 d2h ref");
+          const auto err = compute_error(h_oz, h_ref);
+          const auto lfb = ws.stats().local_fallback_calls;
+          const auto gfb = process_ozaki_ii_local_fallback_count();
+          cudaFree(da);
+          cudaFree(db);
+          cudaFree(dc_oz);
+          cudaFree(dc_ref);
+
+          require(lfb >= 1 && gfb >= 1,
+                  "Test C2 must trigger local fallback during CUDA Graph capture");
+          require(err.rel_frob <= 1.0e-14, "Test C2 native FP64 fallback parity must be <= 1e-14");
+          std::cout << "[PASS] Test C2 (CUDA Graph capture dgemm_rm fail-closed native FP64 FB): "
+                       "local_fb="
+                    << lfb << " global_fb=" << gfb << " rel_frob=" << std::scientific
+                    << std::setprecision(2) << err.rel_frob << "\n";
+        }
+
+        // --- Test C3: dd_gemm_rm under active CUDA Graph capture must fail-closed with
+        // CUBLAS_STATUS_NOT_SUPPORTED without invalidating capture ---
+        {
+          const std::size_t m = 64, n = 64, k = 64;
+          std::vector<double> ha(m * k), hb(k * n);
+          for (double& v : ha) v = udist(rng);
+          for (double& v : hb) v = udist(rng);
+
+          double *da = nullptr, *db = nullptr, *dc_dd = nullptr;
+          check_cuda(cudaMalloc(&da, ha.size() * sizeof(double)), "testC3 a");
+          check_cuda(cudaMalloc(&db, hb.size() * sizeof(double)), "testC3 b");
+          check_cuda(cudaMalloc(&dc_dd, m * n * sizeof(double)), "testC3 c");
+          check_cuda(cudaMemcpy(da, ha.data(), ha.size() * sizeof(double), cudaMemcpyHostToDevice),
+                     "testC3 h2d a");
+          check_cuda(cudaMemcpy(db, hb.data(), hb.size() * sizeof(double), cudaMemcpyHostToDevice),
+                     "testC3 h2d b");
+          check_cuda(cudaMemset(dc_dd, 0, m * n * sizeof(double)), "testC3 zero c");
+
+          cudaStream_t cap_stream = nullptr;
+          check_cuda(cudaStreamCreateWithFlags(&cap_stream, cudaStreamNonBlocking),
+                     "testC3 cap_stream");
+          check_cublas(cublasSetStream(handle, cap_stream), "testC3 set cap_stream");
+
+          // Pre-warm workspace outside capture so slab acquisition does not allocate during
+          // capture.
+          Config cfg{};
+          cfg.enabled = true;
+          cfg.scheme = 2;
+          cfg.max_workspace_bytes = 64ULL << 20;
+          cfg.enable_anomaly_fallback = true;
+          (void)ws.acquire(16ULL << 20, cfg.max_workspace_bytes, nullptr);
+          ws.reset_stats();
+
+          check_cuda(cudaStreamBeginCapture(cap_stream, cudaStreamCaptureModeThreadLocal),
+                     "testC3 begin cap");
+          const cublasStatus_t cap_st = dd_gemm_rm(handle, cap_stream, ws, cfg, false, false, m, n,
+                                                   k, 1.0, da, k, db, n, 0.0, dc_dd, n);
+          cudaGraph_t graph = nullptr;
+          check_cuda(cudaStreamEndCapture(cap_stream, &graph), "testC3 end cap");
+          check_cublas(cublasSetStream(handle, stream), "testC3 restore stream");
+          const auto fb_calls = ws.stats().fallback_calls;
+
+          cudaGraphDestroy(graph);
+          cudaStreamDestroy(cap_stream);
+          cudaFree(da);
+          cudaFree(db);
+          cudaFree(dc_dd);
+
+          require(cap_st == CUBLAS_STATUS_NOT_SUPPORTED,
+                  "Test C3: dd_gemm_rm under active CUDA Graph capture must return "
+                  "CUBLAS_STATUS_NOT_SUPPORTED");
+          require(fb_calls >= 1,
+                  "Test C3: dd_gemm_rm under active CUDA Graph capture must increment "
+                  "fallback_calls");
+          std::cout << "[PASS] Test C3 (CUDA Graph capture dd_gemm_rm fail-closed "
+                       "NOT_SUPPORTED): fallback_calls="
+                    << fb_calls << "\n";
+        }
       }
     }
 
