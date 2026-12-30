@@ -449,3 +449,117 @@ def test_retired_value_controls_cannot_restore_handwritten_dispatch(
             np.testing.assert_array_equal(
                 replay.evaluate(np.eye(2)).fock, original.evaluate(np.eye(2)).fock
             )
+
+
+@pytest.mark.parametrize("spin", ["restricted", "unrestricted"])
+@pytest.mark.parametrize("approx", ["exact", "density_fitted"])
+@pytest.mark.parametrize("deriv_order", [0, 1])
+def test_evaluate_device_matches_host_evaluate_and_validates_errors(
+    spin: typing.Any, approx: typing.Any, deriv_order: int
+) -> None:
+    spec = FockBuildSpec.hf(
+        spin, coulomb=approx, exchange=approx, derivative_order=deriv_order
+    )
+    with NativeAO(ATOMS) as basis, FockPlan(basis, spec, device=DEVICE) as plan:
+        if DEVICE != "cuda":
+            with pytest.raises(NotImplementedError, match="CUDA FockPlan"):
+                plan.evaluate_device(np.eye(2))
+            return
+        torch = pytest.importorskip("torch")
+        if not torch.cuda.is_available():
+            pytest.skip("CUDA torch unavailable")
+        # Deliberately nonsymmetric densities to catch any row/column transpose bug.
+        d_a = np.array([[0.8, 0.25], [-0.15, 0.6]], dtype=np.float64)
+        d_b = np.array([[0.45, -0.09], [0.21, 0.35]], dtype=np.float64)
+        d_np = np.stack((d_a, d_b)) if spin == "unrestricted" else d_a
+        ref = plan.evaluate(d_np)
+        d_gpu = torch.as_tensor(d_np, dtype=torch.float64, device="cuda")
+        j_gpu, k_gpu = plan.evaluate_device(d_gpu)
+        assert j_gpu is not None and k_gpu is not None
+        assert j_gpu.is_cuda and k_gpu.is_cuda
+        np.testing.assert_allclose(j_gpu.cpu().numpy(), ref.coulomb, atol=1e-12)
+        np.testing.assert_allclose(k_gpu.cpu().numpy(), ref.exchange, atol=1e-12)
+        with pytest.raises(TypeError, match="float64"):
+            plan.evaluate_device(d_gpu.float())
+        with pytest.raises(TypeError, match="__cuda_array_interface__"):
+            plan.evaluate_device(d_np)
+        with pytest.raises(ValueError, match="shape"):
+            plan.evaluate_device(torch.eye(3, dtype=torch.float64, device="cuda"))
+        if spin == "restricted":
+            with pytest.raises(ValueError, match="C-contiguous"):
+                plan.evaluate_device(d_gpu.T)
+        bad_nan = d_gpu.clone()
+        bad_nan.view(-1)[0] = float("nan")
+        with pytest.raises(RuntimeError, match="nonfinite"):
+            plan.evaluate_device(bad_nan)
+    with pytest.raises(RuntimeError, match="closed"):
+        plan.evaluate_device(d_gpu)
+
+
+@pytest.mark.skipif(
+    DEVICE != "cuda", reason="CUDA-only J-only/K-only evaluate_device test"
+)
+def test_evaluate_device_single_term_j_only_and_k_only() -> None:
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA torch unavailable")
+    d_np = np.array([[0.8, 0.25], [-0.15, 0.6]], dtype=np.float64)
+    d_gpu = torch.as_tensor(d_np, dtype=torch.float64, device="cuda")
+    j_spec = FockBuildSpec(
+        "restricted", 0, term("density_fitted", 1.0), term("absent", 0.0)
+    )
+    k_spec = FockBuildSpec(
+        "restricted", 0, term("absent", 0.0), term("density_fitted", -0.5)
+    )
+    with NativeAO(ATOMS) as basis:
+        with FockPlan(basis, j_spec, device="cuda") as jp:
+            j_gpu, k_gpu = jp.evaluate_device(d_gpu)
+            assert j_gpu is not None and k_gpu is None
+            np.testing.assert_allclose(
+                j_gpu.cpu().numpy(), jp.evaluate(d_np).coulomb, atol=1e-12
+            )
+        with FockPlan(basis, k_spec, device="cuda") as kp:
+            j_gpu, k_gpu = kp.evaluate_device(d_gpu)
+            assert j_gpu is None and k_gpu is not None
+            np.testing.assert_allclose(
+                k_gpu.cpu().numpy(), kp.evaluate(d_np).exchange, atol=1e-12
+            )
+
+
+def test_cuda_device_pointer_interface_validation() -> None:
+    from generativeqc.fock import _cuda_device_pointer
+
+    class _FakeCudaArray:
+        def __init__(self, cai: dict[str, typing.Any]) -> None:
+            self.__cuda_array_interface__ = cai
+
+    ptr, shape, _ = _cuda_device_pointer(
+        _FakeCudaArray(
+            {
+                "shape": (2, 1, 1),
+                "typestr": "<f8",
+                "data": (64, False),
+                "strides": (8, 999, 999),
+            }
+        )
+    )
+    assert ptr == 64 and shape == (2, 1, 1)
+    with pytest.raises(TypeError, match="native float64"):
+        _cuda_device_pointer(
+            _FakeCudaArray({"shape": (2, 2), "typestr": ">f8", "data": (64, False)})
+        )
+    with pytest.raises(ValueError, match="masked"):
+        _cuda_device_pointer(
+            _FakeCudaArray(
+                {
+                    "shape": (2, 2),
+                    "typestr": "<f8",
+                    "data": (64, False),
+                    "mask": object(),
+                }
+            )
+        )
+    with pytest.raises(ValueError, match="null"):
+        _cuda_device_pointer(
+            _FakeCudaArray({"shape": (2, 2), "typestr": "<f8", "data": (0, False)})
+        )
