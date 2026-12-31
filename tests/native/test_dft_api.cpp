@@ -797,10 +797,17 @@ void mixed_df_rsh_cpu_endpoints_for_mode(const char* range_mode) {
                   "default/direct LR rejected a valid non-DF primary");
       }
       // The implicit auxiliary basis is the orbital basis for this bounded gate.
+      // Explicit GENERATIVEQC_DF_RANGE_EXCHANGE=df must fail closed on CPU
+      // PBE-RSH rather than silently switching to an exact-LR Hamiltonian.
       generativeqc_calculation* calculation = nullptr;
-      require(generativeqc_calculation_prepare(fixture.context, fixture.system, &method,
-                                               &calculation) == GENERATIVEQC_STATUS_SUCCESS &&
-                  calculation,
+      const auto prepare_status =
+          generativeqc_calculation_prepare(fixture.context, fixture.system, &method, &calculation);
+      if (!wb97mv && range_mode && std::strcmp(range_mode, "df") == 0) {
+        require(prepare_status == GENERATIVEQC_STATUS_NOT_IMPLEMENTED && !calculation,
+                "explicit LR-DF silently accepted unsupported CPU PBE-RSH");
+        continue;
+      }
+      require(prepare_status == GENERATIVEQC_STATUS_SUCCESS && calculation,
               "mixed-DF CPU RSH preparation failed");
       const std::unique_ptr<generativeqc_calculation, decltype(&generativeqc_calculation_destroy)>
           owner(calculation, &generativeqc_calculation_destroy);
@@ -818,8 +825,9 @@ void mixed_df_rsh_cpu_endpoints_for_mode(const char* range_mode) {
       // This bounded WB97M-V metric admits fitted LR for default/auto/df;
       // direct retains exact get_k(omega=0.3). The fitted oracle
       // independently whitens libcint LR tensors in normalized auxiliary
-      // coordinates with relative eigenvalue cutoff 1e-10. Generic PBE-RSH
-      // remains exact-LR in all selector modes; WB97M-V retains complete VV10.
+      // coordinates with relative eigenvalue cutoff 1e-10. Generic CPU PBE-RSH
+      // rejects explicit df and remains exact-LR under default/auto/direct;
+      // WB97M-V retains complete VV10.
       // Match rho >= 1e-10 via tools/verify_mixed_df_rsh_cpu.py
       // --vv10-density-cutoff 1e-10 (H2 and H2- doublet).
       const bool fitted_range = wb97mv && (!range_mode || std::strcmp(range_mode, "direct") != 0);
