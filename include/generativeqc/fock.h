@@ -94,6 +94,31 @@ GENERATIVEQC_API generativeqc_status generativeqc_fock_plan_evaluate(
     generativeqc_fock_plan* plan, const double* density, uint64_t density_count, const double* beta,
     uint64_t beta_count, generativeqc_fock_result* result);
 
+/** Caller-owned device-resident outputs for zero-copy CUDA J/K evaluation.
+ * All present buffers must reside on the plan's CUDA device (cudaMemoryTypeDevice),
+ * be double-aligned, be disjoint from each other and from the input density
+ * buffers, and hold row-major float64 [nbf, nbf] matrices (matrix_count = nbf^2).
+ * Absent terms must pass NULL. Returned matrices are raw unscaled Coulomb/exchange
+ * terms. Callers must ensure any producer CUDA stream writing density/beta has
+ * completed before invocation; the plan stream is synchronized before return so
+ * external CUDA consumers can read outputs immediately without host transfers.
+ * Single-provider CUDA plans (exact Direct or density-fitted, derivative_order 0
+ * or 1) are supported; mixed-provider or CPU plans return NOT_IMPLEMENTED. Unlike
+ * generativeqc_fock_plan_evaluate, output buffers are not transactional and may be
+ * partially written if evaluation fails.
+ */
+typedef struct generativeqc_fock_device_result {
+  uint32_t struct_size, abi_version;
+  uint64_t matrix_count;
+  double* coulomb;
+  double* exchange_alpha;
+  double* exchange_beta;
+} generativeqc_fock_device_result;
+
+GENERATIVEQC_API generativeqc_status generativeqc_fock_plan_evaluate_device(
+    generativeqc_fock_plan* plan, const double* density, uint64_t density_count, const double* beta,
+    uint64_t beta_count, generativeqc_fock_device_result* result);
+
 /** Convergence controls only; NULL selects 100 iterations, DIIS history 8,
  * energy tolerance 1e-10 Hartree and density RMS tolerance 1e-8. Explicit
  * counts must be positive and tolerances finite and positive. */

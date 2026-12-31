@@ -32,9 +32,9 @@ bool fitted_full_range(const FockTermSpec& term) noexcept {
 
 }  // namespace
 
-PreparedCudaFockBinding prepared_cuda_fock_binding(const PreparedFockPlan& plan) noexcept {
+PreparedCudaFockBinding prepared_cuda_fock_value_binding(const PreparedFockPlan& plan) noexcept {
   const auto& strategy = plan.strategy();
-  if (strategy.backend != FockBackend::Cuda || strategy.spec.derivative_order != 0) return {};
+  if (strategy.backend != FockBackend::Cuda || strategy.spec.derivative_order > 1) return {};
 
   const bool exact =
       exact_full_range(strategy.spec.coulomb) && exact_value_exchange(strategy.spec.exchange);
@@ -58,6 +58,11 @@ PreparedCudaFockBinding prepared_cuda_fock_binding(const PreparedFockPlan& plan)
   if (!source || !plan.diagnostic().nbf) return {};
   return {cuda_density_fitting_device(source), cuda_density_fitting_stream(source), source,
           plan.diagnostic().nbf};
+}
+
+PreparedCudaFockBinding prepared_cuda_fock_binding(const PreparedFockPlan& plan) noexcept {
+  if (plan.strategy().spec.derivative_order != 0) return {};
+  return prepared_cuda_fock_value_binding(plan);
 }
 
 PreparedCudaOccupiedFockBinding prepared_cuda_occupied_fock_binding(
@@ -396,7 +401,7 @@ generativeqc_status enqueue_prepared_cuda_fock(
     std::size_t matrix_elements, double* coulomb, double* alpha_exchange, double* beta_exchange,
     int* numerical_error, bool mixed_coulomb, std::string& detail,
     std::uint64_t* mixed_coulomb_work_count, bool mixed_exchange,
-    const cuda_execution::MatrixLibraryResources* matrix_resources) {
+    const cuda_execution::MatrixLibraryResources* matrix_resources, bool allow_derivative_plan) {
   if (mixed_exchange && !mixed_coulomb) {
     detail = "mixed exchange requires the shared mixed Coulomb recurrence";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
@@ -405,7 +410,8 @@ generativeqc_status enqueue_prepared_cuda_fock(
     detail = "prepared CUDA Fock received a mixed-work counter for strict execution";
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
-  const auto binding = prepared_cuda_fock_binding(plan);
+  const auto binding = allow_derivative_plan ? prepared_cuda_fock_value_binding(plan)
+                                             : prepared_cuda_fock_binding(plan);
   if (!binding) {
     detail = "prepared CUDA Fock owner has no single-provider resident value execution";
     return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
@@ -418,14 +424,16 @@ generativeqc_status enqueue_prepared_cuda_fock(
       detail = "prepared CUDA Fock facade refuses mixed resident providers";
       return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
     }
-    return mixed_coulomb ? enqueue_cuda_direct_jk_device_mixed_j(
-                               exact, plan.strategy().spec, density, beta, matrix_elements, coulomb,
-                               alpha_exchange, beta_exchange, numerical_error, detail,
-                               mixed_coulomb_work_count, mixed_exchange)
-                         : enqueue_cuda_direct_jk_device(exact, plan.strategy().spec, density, beta,
-                                                         matrix_elements, coulomb, alpha_exchange,
-                                                         beta_exchange, numerical_error, detail,
-                                                         nullptr, matrix_resources);
+    auto value_spec = plan.strategy().spec;
+    value_spec.derivative_order = 0;
+    return mixed_coulomb
+               ? enqueue_cuda_direct_jk_device_mixed_j(exact, value_spec, density, beta,
+                                                       matrix_elements, coulomb, alpha_exchange,
+                                                       beta_exchange, numerical_error, detail,
+                                                       mixed_coulomb_work_count, mixed_exchange)
+               : enqueue_cuda_direct_jk_device(exact, value_spec, density, beta, matrix_elements,
+                                               coulomb, alpha_exchange, beta_exchange,
+                                               numerical_error, detail, nullptr, matrix_resources);
   }
 
   if (!fitted) {

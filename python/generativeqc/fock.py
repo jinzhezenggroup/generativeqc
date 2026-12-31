@@ -165,6 +165,17 @@ class _Result(ct.Structure):
     ]
 
 
+class _DeviceResult(ct.Structure):
+    _fields_ = [
+        ("struct_size", ct.c_uint32),
+        ("abi_version", ct.c_uint32),
+        ("matrix_count", ct.c_uint64),
+        ("coulomb", _DOUBLE),
+        ("exchange_alpha", _DOUBLE),
+        ("exchange_beta", _DOUBLE),
+    ]
+
+
 class _Diagnostic(ct.Structure):
     _fields_ = [
         ("struct_size", ct.c_uint32),
@@ -294,6 +305,17 @@ def _bind(lib: typing.Any) -> None:
         ct.POINTER(_Result),
     ]
     lib.generativeqc_fock_plan_evaluate.restype = ct.c_int32
+    eval_device = getattr(lib, "generativeqc_fock_plan_evaluate_device", None)
+    if eval_device is not None:
+        eval_device.argtypes = [
+            ct.c_void_p,
+            _DOUBLE,
+            ct.c_uint64,
+            _DOUBLE,
+            ct.c_uint64,
+            ct.POINTER(_DeviceResult),
+        ]
+        eval_device.restype = ct.c_int32
     lib.generativeqc_fock_plan_solve.argtypes = [
         ct.c_void_p,
         ct.POINTER(_ScfControls),
@@ -324,6 +346,95 @@ def _check(lib: typing.Any, status: typing.Any, detail: typing.Any) -> None:
 
 def _pointer(array: typing.Any) -> typing.Any:
     return array.ctypes.data_as(_DOUBLE) if array is not None else None
+
+
+def _cuda_device_pointer(array: typing.Any) -> tuple[int, tuple[int, ...], str]:
+    """Validate and extract ``(ptr, shape, typestr)`` from a ``__cuda_array_interface__`` array."""
+    # PyTorch lazy negative views (e.g. ``z.conj().imag`` re-strided) store
+    # unnegated values in backing storage; __cuda_array_interface__ does not
+    # carry the neg bit, so reject them explicitly before reading the raw pointer.
+    is_neg = getattr(array, "is_neg", None)
+    if callable(is_neg) and is_neg():
+        raise ValueError(
+            "evaluate_device does not support lazy negative views; call resolve_neg() first"
+        )
+    cai = getattr(array, "__cuda_array_interface__", None)
+    if cai is None:
+        raise TypeError(
+            "evaluate_device requires a CUDA array implementing __cuda_array_interface__"
+        )
+    if cai.get("mask") is not None:
+        raise ValueError("evaluate_device does not support masked CUDA arrays")
+    typestr = str(cai["typestr"])
+    try:
+        dt = np.dtype(typestr)
+    except TypeError as exc:
+        raise TypeError(
+            f"evaluate_device received invalid typestr={typestr!r}"
+        ) from exc
+    if dt != np.dtype(np.float64) or not dt.isnative:
+        raise TypeError(
+            f"evaluate_device requires native float64 CUDA arrays, got typestr={typestr!r}"
+        )
+    shape = tuple(int(dim) for dim in cai["shape"])
+    strides = cai.get("strides")
+    if strides is not None:
+        if len(strides) != len(shape):
+            raise ValueError("evaluate_device received mismatched CUDA array strides")
+        expected = 8
+        for dim, actual in zip(reversed(shape), reversed(strides), strict=True):
+            if dim > 1 and int(actual) != expected:
+                raise ValueError("evaluate_device requires C-contiguous CUDA arrays")
+            expected *= max(dim, 1)
+    ptr = int(cai["data"][0])
+    if ptr == 0:
+        raise ValueError("evaluate_device received null CUDA device pointer")
+    return ptr, shape, typestr
+
+
+def _cuda_array_library_roots(array: typing.Any) -> set[str]:
+    """Return top-level module names across ``array``'s MRO for CUDA library dispatch."""
+    return {cls.__module__.split(".", 1)[0] for cls in type(array).__mro__}
+
+
+def _sync_external_cuda_stream(array: typing.Any, device_id: int) -> None:
+    """Synchronize the producer's active CUDA stream before handing buffers to the plan stream.
+
+    Inspects the full MRO so user-defined ``torch.Tensor`` and ``cupy.ndarray``
+    subclasses synchronize their backing library's current stream rather than
+    silently skipping synchronization; raises ``TypeError`` for unknown types.
+    """
+    roots = _cuda_array_library_roots(array)
+    if "torch" in roots:
+        import torch
+
+        torch.cuda.current_stream(device_id).synchronize()
+    elif "cupy" in roots:
+        import cupy
+
+        with cupy.cuda.Device(device_id):
+            cupy.cuda.get_current_stream().synchronize()
+    else:
+        raise TypeError(
+            "evaluate_device cannot synchronize the producer stream of "
+            f"{type(array).__name__}; use a torch.Tensor or cupy.ndarray"
+        )
+
+
+def _allocate_same_device(
+    template: typing.Any, shape: tuple[int, ...], device_id: int
+) -> typing.Any:
+    """Allocate an uninitialized float64 CUDA array matching ``template``'s array library and device."""
+    if hasattr(template, "new_empty"):
+        return template.new_empty(shape)
+    if "cupy" in _cuda_array_library_roots(template):
+        import cupy
+
+        with cupy.cuda.Device(device_id):
+            return cupy.empty(shape, dtype=cupy.float64)
+    raise TypeError(
+        f"cannot allocate output CUDA buffer matching {type(template).__name__}"
+    )
 
 
 class _DiagnosticResult:
@@ -684,6 +795,86 @@ class FockPlan:
                 identity,
                 self.diagnostics,
             )
+
+    def evaluate_device(
+        self, density: typing.Any
+    ) -> tuple[typing.Any | None, typing.Any | None]:
+        """Return raw unscaled ``(coulomb, exchange)`` on the plan's CUDA device with zero host copies.
+
+        Accepts a C-contiguous native ``float64`` CUDA ``torch.Tensor`` or
+        ``cupy.ndarray`` implementing ``__cuda_array_interface__`` with shape
+        ``(nbf, nbf)`` for restricted plans or ``(2, nbf, nbf)`` for
+        unrestricted plans. Synchronizes the caller's current CUDA stream before
+        launching on the plan stream and waits for the plan stream before
+        returning. Supported for single-provider exact or density-fitted CUDA
+        plans (``derivative_order`` 0 or 1).
+        """
+        if self._device_name != "cuda" or self._device_id is None:
+            raise NotImplementedError("evaluate_device requires a CUDA FockPlan")
+        eval_fn = getattr(self._library, "generativeqc_fock_plan_evaluate_device", None)
+        if eval_fn is None:
+            raise NotImplementedError(
+                "loaded libgenerativeqc does not expose generativeqc_fock_plan_evaluate_device"
+            )
+        n = self.basis.nao
+        separate = self.spec.spin == "unrestricted"
+        expected_shape = (2, n, n) if separate else (n, n)
+        d_ptr, shape, _ = _cuda_device_pointer(density)
+        if shape != expected_shape:
+            raise ValueError(
+                f"Fock device density shape {shape} does not match expected {expected_shape}"
+            )
+        # Ensure caller's CUDA device matches this plan's device when exposed.
+        dev_attr = getattr(density, "device", None)
+        dev_index = getattr(dev_attr, "index", None)
+        if dev_index is None and dev_attr is not None:
+            dev_index = getattr(dev_attr, "id", None)
+        if dev_index is not None and int(dev_index) != self._device_id:
+            raise ValueError(
+                f"Fock device density resides on CUDA device {dev_index}, expected {self._device_id}"
+            )
+
+        with self._lock:
+            self._ensure_open()
+            j = (
+                _allocate_same_device(density, (n, n), self._device_id)
+                if self.spec.coulomb.present
+                else None
+            )
+            k = (
+                _allocate_same_device(density, expected_shape, self._device_id)
+                if self.spec.exchange.present
+                else None
+            )
+            j_ptr = _cuda_device_pointer(j)[0] if j is not None else 0
+            k_ptr = _cuda_device_pointer(k)[0] if k is not None else 0
+            mat_bytes = n * n * 8
+            alpha_ptr = d_ptr
+            beta_ptr = (d_ptr + mat_bytes) if separate else 0
+            ka_ptr = k_ptr
+            kb_ptr = (k_ptr + mat_bytes) if (separate and k is not None) else 0
+            out = _descriptor(
+                _DeviceResult,
+                matrix_count=n * n,
+                coulomb=ct.cast(j_ptr, _DOUBLE) if j_ptr else None,
+                exchange_alpha=ct.cast(ka_ptr, _DOUBLE) if ka_ptr else None,
+                exchange_beta=ct.cast(kb_ptr, _DOUBLE) if kb_ptr else None,
+            )
+            _sync_external_cuda_stream(density, self._device_id)
+            status = eval_fn(
+                self._handle,
+                ct.cast(alpha_ptr, _DOUBLE),
+                n * n,
+                ct.cast(beta_ptr, _DOUBLE) if beta_ptr else None,
+                n * n if separate else 0,
+                ct.byref(out),
+            )
+            _check(
+                self._library,
+                status,
+                self._library.generativeqc_fock_plan_last_error(self._handle),
+            )
+            return j, k
 
     def solve(
         self,

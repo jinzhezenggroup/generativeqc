@@ -20,7 +20,9 @@
 
 #include "runtime/cuda_resources.cuh"
 #include "runtime/resource_cuda.cuh"
+#include "scf/cuda/direct_jk_kernels.hpp"
 #include "scf/cuda_direct_jk_device.hpp"
+#include "scf/cuda_fock_execution.hpp"
 #include "tensor/cuda_dense_operations.hpp"
 #endif
 
@@ -28,6 +30,10 @@ struct generativeqc_fock_plan {
   std::unique_ptr<generativeqc::scf::PreparedFockPlan> source;
   generativeqc::scf::FockBuildSpec requested;
   std::string detail;
+#if GENERATIVEQC_HAS_CUDA
+  int* device_numerical_error{};
+  int device_error_device_id{-1};
+#endif
 };
 
 struct generativeqc_rhf_response_resident {
@@ -177,7 +183,24 @@ extern "C" generativeqc_status generativeqc_fock_plan_create(
     return generativeqc::api::map_exception(&context->last_detail);
   }
 }
-extern "C" void generativeqc_fock_plan_destroy(generativeqc_fock_plan* plan) { delete plan; }
+extern "C" void generativeqc_fock_plan_destroy(generativeqc_fock_plan* plan) {
+  if (!plan) return;
+#if GENERATIVEQC_HAS_CUDA
+  // Destroy the prepared source first so its CUDA stream drains before freeing
+  // any plan-owned device error flag buffer.
+  plan->source.reset();
+  if (plan->device_numerical_error) {
+    std::optional<generativeqc::runtime::CudaDeviceScope> device_scope;
+    if (plan->device_error_device_id >= 0) {
+      device_scope.emplace(plan->device_error_device_id, std::nothrow);
+    }
+    (void)generativeqc::runtime::resource_cuda_free(plan->device_numerical_error);
+    plan->device_numerical_error = nullptr;
+    plan->device_error_device_id = -1;
+  }
+#endif
+  delete plan;
+}
 extern "C" const char* generativeqc_fock_plan_last_error(const generativeqc_fock_plan* plan) {
   return plan ? plan->detail.c_str() : "null Fock plan";
 }
@@ -242,6 +265,142 @@ extern "C" generativeqc_status generativeqc_fock_plan_evaluate(
   } catch (...) {
     return generativeqc::api::map_exception(&plan->detail);
   }
+}
+
+extern "C" generativeqc_status generativeqc_fock_plan_evaluate_device(
+    generativeqc_fock_plan* plan, const double* density, uint64_t density_count, const double* beta,
+    uint64_t beta_count, generativeqc_fock_device_result* result) {
+  if (!plan || !density || !result) return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
+  if (!generativeqc::api::valid_descriptor(result)) return GENERATIVEQC_STATUS_ABI_MISMATCH;
+  plan->detail.clear();
+#if GENERATIVEQC_HAS_CUDA
+  try {
+    const auto& source = *plan->source;
+    const auto& strategy = source.strategy();
+    const auto binding = prepared_cuda_fock_value_binding(source);
+    if (!binding) {
+      plan->detail = "Fock plan has no device-resident CUDA J/K provider";
+      return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+    }
+    const bool unrestricted = strategy.spec.spin == FockSpin::Unrestricted;
+    const auto matrix = binding.nbf * binding.nbf;
+    require(density_count == matrix && result->matrix_count == matrix &&
+                (unrestricted ? beta && beta_count == matrix : !beta && beta_count == 0),
+            "Fock device density/output shape or spin mismatch");
+    const bool valid_outputs =
+        (strategy.spec.coulomb.present ? result->coulomb != nullptr : result->coulomb == nullptr) &&
+        (strategy.spec.exchange.present ? result->exchange_alpha != nullptr
+                                        : result->exchange_alpha == nullptr) &&
+        (strategy.spec.exchange.present && unrestricted ? result->exchange_beta != nullptr
+                                                        : result->exchange_beta == nullptr);
+    require(valid_outputs, "Fock device output pointers do not match spec presence/spin");
+
+    const auto bytes = buffer_bytes(matrix);
+    // Output buffers must not overlap each other or any input buffer (inputs
+    // may alias each other when alpha == beta for read-only access).
+    disjoint_outputs({{result->coulomb, bytes},
+                      {result->exchange_alpha, bytes},
+                      {result->exchange_beta, bytes}});
+    disjoint_outputs({{density, bytes},
+                      {result->coulomb, bytes},
+                      {result->exchange_alpha, bytes},
+                      {result->exchange_beta, bytes}});
+    if (unrestricted) {
+      disjoint_outputs({{beta, bytes},
+                        {result->coulomb, bytes},
+                        {result->exchange_alpha, bytes},
+                        {result->exchange_beta, bytes}});
+    }
+
+    auto check_cuda = [](cudaError_t st) {
+      if (st == cudaErrorMemoryAllocation) throw std::bad_alloc();
+      if (st != cudaSuccess) {
+        throw generativeqc::methods::MethodError(GENERATIVEQC_STATUS_CUDA_ERROR,
+                                                 cudaGetErrorString(st));
+      }
+    };
+    generativeqc::runtime::CudaDeviceScope device_scope(binding.device_id, check_cuda);
+
+    auto require_device_ptr = [&](const void* ptr, const char* label) {
+      if (!ptr) return;
+      if (reinterpret_cast<std::uintptr_t>(ptr) % alignof(double) != 0) {
+        throw std::invalid_argument(std::string(label) + " must be 8-byte aligned");
+      }
+      cudaPointerAttributes attr{};
+      const auto st = cudaPointerGetAttributes(&attr, ptr);
+      if (st != cudaSuccess) {
+        (void)cudaGetLastError();
+        throw std::invalid_argument(std::string(label) + " is not a valid CUDA pointer");
+      }
+      if (attr.type != cudaMemoryTypeDevice || attr.device != binding.device_id) {
+        throw std::invalid_argument(std::string(label) +
+                                    " must reside on the Fock plan's CUDA device");
+      }
+    };
+    require_device_ptr(density, "density");
+    require_device_ptr(beta, "beta density");
+    require_device_ptr(result->coulomb, "coulomb output");
+    require_device_ptr(result->exchange_alpha, "alpha exchange output");
+    require_device_ptr(result->exchange_beta, "beta exchange output");
+
+    if (!plan->device_numerical_error) {
+      void* flag_ptr = nullptr;
+      check_cuda(generativeqc::runtime::resource_cuda_malloc(&flag_ptr, sizeof(int)));
+      plan->device_numerical_error = static_cast<int*>(flag_ptr);
+      plan->device_error_device_id = binding.device_id;
+    }
+
+    // Always drain binding.stream on any early return or exception so caller-owned
+    // device buffers and stack host_numerical_error are never freed while in flight.
+    int host_numerical_error = 0;
+    generativeqc::runtime::CudaStreamDrainGuard drain(binding.stream, /*active=*/true);
+
+    const bool is_fitted = (source.cuda_fitted_source() != nullptr);
+    std::string detail;
+    const auto status = enqueue_prepared_cuda_fock(
+        source, density, beta, matrix, result->coulomb, result->exchange_alpha,
+        result->exchange_beta, plan->device_numerical_error, /*mixed_coulomb=*/false, detail,
+        /*mixed_coulomb_work_count=*/nullptr, /*mixed_exchange=*/false,
+        /*matrix_resources=*/nullptr, /*allow_derivative_plan=*/true);
+    if (status != GENERATIVEQC_STATUS_SUCCESS) {
+      plan->detail = std::move(detail);
+      return status;
+    }
+    // Direct J/K checks finiteness internally; enforce matching device-side
+    // finiteness checks on inputs and outputs for the density-fitted path too.
+    if (is_fitted) {
+      auto check_finite = [&](const double* ptr) {
+        if (!ptr) return;
+        generativeqc::scf::cuda_execution::launch_independent_jk_finite_kernel(
+            binding.stream, ptr, matrix, plan->device_numerical_error);
+        check_cuda(cudaGetLastError());
+      };
+      check_finite(density);
+      if (unrestricted) check_finite(beta);
+      check_finite(result->coulomb);
+      check_finite(result->exchange_alpha);
+      check_finite(result->exchange_beta);
+    }
+    check_cuda(cudaMemcpyAsync(&host_numerical_error, plan->device_numerical_error, sizeof(int),
+                               cudaMemcpyDeviceToHost, binding.stream));
+    check_cuda(cudaStreamSynchronize(binding.stream));
+    drain.disarm();
+    if (host_numerical_error != 0) {
+      plan->detail = "nonfinite device Fock input or output";
+      return GENERATIVEQC_STATUS_NUMERICAL_FAILURE;
+    }
+    return GENERATIVEQC_STATUS_SUCCESS;
+  } catch (...) {
+    return generativeqc::api::map_exception(&plan->detail);
+  }
+#else
+  (void)density_count;
+  (void)beta;
+  (void)beta_count;
+  generativeqc::api::set_detail_nothrow(&plan->detail,
+                                        "device-resident Fock evaluation requires a CUDA build");
+  return GENERATIVEQC_STATUS_NOT_IMPLEMENTED;
+#endif
 }
 
 extern "C" generativeqc_status generativeqc_fock_plan_solve(

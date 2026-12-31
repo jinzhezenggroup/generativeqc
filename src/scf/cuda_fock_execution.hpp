@@ -53,6 +53,10 @@ struct PreparedCudaFockBinding {
  */
 PreparedCudaFockBinding prepared_cuda_fock_binding(const PreparedFockPlan& plan) noexcept;
 
+/** Value-side CUDA device binding that also admits derivative_order=1 plans
+ * when callers evaluate raw J/K matrices only (without nuclear derivatives). */
+PreparedCudaFockBinding prepared_cuda_fock_value_binding(const PreparedFockPlan& plan) noexcept;
+
 /** Device-resident occupied-factor execution binding for one fitted full-range
  * J/K or exchange-only LR provider. This is a capability view only: the consumer owns the
  * proof that its canonical occupied coefficients reconstruct the supplied
@@ -218,7 +222,8 @@ generativeqc_status enqueue_prepared_cuda_fock(
     std::size_t matrix_elements, double* coulomb, double* alpha_exchange, double* beta_exchange,
     int* numerical_error, bool mixed_coulomb, std::string& detail,
     std::uint64_t* mixed_coulomb_work_count = nullptr, bool mixed_exchange = false,
-    const cuda_execution::MatrixLibraryResources* matrix_resources = nullptr);
+    const cuda_execution::MatrixLibraryResources* matrix_resources = nullptr,
+    bool allow_derivative_plan = false);
 
 /** Propose a strict-FP64 full-range RKS step using a coarser J/K screening
  * cutoff. No prepared provider identity is mutated. NOT_IMPLEMENTED permits
