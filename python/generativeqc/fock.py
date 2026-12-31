@@ -350,6 +350,14 @@ def _pointer(array: typing.Any) -> typing.Any:
 
 def _cuda_device_pointer(array: typing.Any) -> tuple[int, tuple[int, ...], str]:
     """Validate and extract ``(ptr, shape, typestr)`` from a ``__cuda_array_interface__`` array."""
+    # PyTorch lazy negative views (e.g. ``z.conj().imag`` re-strided) store
+    # unnegated values in backing storage; __cuda_array_interface__ does not
+    # carry the neg bit, so reject them explicitly before reading the raw pointer.
+    is_neg = getattr(array, "is_neg", None)
+    if callable(is_neg) and is_neg():
+        raise ValueError(
+            "evaluate_device does not support lazy negative views; call resolve_neg() first"
+        )
     cai = getattr(array, "__cuda_array_interface__", None)
     if cai is None:
         raise TypeError(

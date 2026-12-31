@@ -568,6 +568,15 @@ def test_cuda_device_pointer_interface_validation() -> None:
             _FakeCudaArray({"shape": (2, 2), "typestr": "<f8", "data": (64, False)}), 0
         )
 
+    class _FakeNegCudaArray(_FakeCudaArray):
+        def is_neg(self) -> bool:
+            return True
+
+    with pytest.raises(ValueError, match="lazy negative"):
+        _cuda_device_pointer(
+            _FakeNegCudaArray({"shape": (2, 2), "typestr": "<f8", "data": (64, False)})
+        )
+
 
 def test_sync_external_cuda_stream_supports_torch_subclass(
     monkeypatch: pytest.MonkeyPatch,
