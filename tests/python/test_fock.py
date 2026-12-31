@@ -527,7 +527,7 @@ def test_evaluate_device_single_term_j_only_and_k_only() -> None:
 
 
 def test_cuda_device_pointer_interface_validation() -> None:
-    from generativeqc.fock import _cuda_device_pointer
+    from generativeqc.fock import _cuda_device_pointer, _sync_external_cuda_stream
 
     class _FakeCudaArray:
         def __init__(self, cai: dict[str, typing.Any]) -> None:
@@ -563,3 +563,34 @@ def test_cuda_device_pointer_interface_validation() -> None:
         _cuda_device_pointer(
             _FakeCudaArray({"shape": (2, 2), "typestr": "<f8", "data": (0, False)})
         )
+    with pytest.raises(TypeError, match="synchronize the producer stream"):
+        _sync_external_cuda_stream(
+            _FakeCudaArray({"shape": (2, 2), "typestr": "<f8", "data": (64, False)}), 0
+        )
+
+
+def test_sync_external_cuda_stream_supports_torch_subclass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    from generativeqc.fock import _sync_external_cuda_stream
+
+    class _UserTensorSubclass(torch.Tensor):
+        pass
+
+    synced: list[int] = []
+
+    class _FakeStream:
+        def __init__(self, device_id: int) -> None:
+            self._device_id = device_id
+
+        def synchronize(self) -> None:
+            synced.append(self._device_id)
+
+    monkeypatch.setattr(torch.cuda, "current_stream", _FakeStream)
+    subclass_tensor = torch.empty((2, 2), dtype=torch.float64).as_subclass(
+        _UserTensorSubclass
+    )
+    assert type(subclass_tensor).__module__ != "torch"
+    _sync_external_cuda_stream(subclass_tensor, 3)
+    assert synced == [3]

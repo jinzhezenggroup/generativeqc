@@ -384,18 +384,33 @@ def _cuda_device_pointer(array: typing.Any) -> tuple[int, tuple[int, ...], str]:
     return ptr, shape, typestr
 
 
+def _cuda_array_library_roots(array: typing.Any) -> set[str]:
+    """Return top-level module names across ``array``'s MRO for CUDA library dispatch."""
+    return {cls.__module__.split(".", 1)[0] for cls in type(array).__mro__}
+
+
 def _sync_external_cuda_stream(array: typing.Any, device_id: int) -> None:
-    """Synchronize the producer's active CUDA stream before handing buffers to the plan stream."""
-    mod_name = type(array).__module__.split(".", 1)[0]
-    if mod_name == "torch":
+    """Synchronize the producer's active CUDA stream before handing buffers to the plan stream.
+
+    Inspects the full MRO so user-defined ``torch.Tensor`` and ``cupy.ndarray``
+    subclasses synchronize their backing library's current stream rather than
+    silently skipping synchronization; raises ``TypeError`` for unknown types.
+    """
+    roots = _cuda_array_library_roots(array)
+    if "torch" in roots:
         import torch
 
         torch.cuda.current_stream(device_id).synchronize()
-    elif mod_name == "cupy":
+    elif "cupy" in roots:
         import cupy
 
         with cupy.cuda.Device(device_id):
             cupy.cuda.get_current_stream().synchronize()
+    else:
+        raise TypeError(
+            "evaluate_device cannot synchronize the producer stream of "
+            f"{type(array).__name__}; use a torch.Tensor or cupy.ndarray"
+        )
 
 
 def _allocate_same_device(
@@ -404,8 +419,7 @@ def _allocate_same_device(
     """Allocate an uninitialized float64 CUDA array matching ``template``'s array library and device."""
     if hasattr(template, "new_empty"):
         return template.new_empty(shape)
-    mod_name = type(template).__module__.split(".", 1)[0]
-    if mod_name == "cupy":
+    if "cupy" in _cuda_array_library_roots(template):
         import cupy
 
         with cupy.cuda.Device(device_id):
