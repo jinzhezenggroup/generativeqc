@@ -892,6 +892,11 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
       backend == GENERATIVEQC_BACKEND_CUDA && ks_is_range_pbe(execution_plan, options);
   const bool cuda_wb97x_rks =
       backend == GENERATIVEQC_BACKEND_CUDA && ks_is_wb97x_rks(execution_plan);
+  // Host-range CUDA recipes (e.g. WB97X UKS, CAM-B3LYP, WB97X-D/V, WB97) share
+  // the same independent CUDA DF full-range + erf-LR Fock providers as WB97M-V.
+  const bool cuda_host_range =
+      backend == GENERATIVEQC_BACKEND_CUDA && execution_plan.range_exchange &&
+      dft::generated::host_range_point(execution_plan.functional) != nullptr;
   if (cuda_wb97x_rks && mode != GENERATIVEQC_DENSITY_FITTING_NONE) {
     if (mode != GENERATIVEQC_DENSITY_FITTING_CUDA)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
@@ -900,7 +905,7 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
     // response refusal may select the exact LR operator for every property.
     execution_plan.density_fitted_range_exchange = true;
     execution_plan.automatic_density_fitted_range_exchange = true;
-  } else if (wb97mv || gqc_rxn3c || range_pbe) {
+  } else if (wb97mv || gqc_rxn3c || range_pbe || cuda_host_range) {
     if (wb97mv && (!execution_plan.range_exchange || !execution_plan.nonlocal_correlation))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "WB97M-V requires complete B97M + SR/LR + VV10 primitives");
@@ -909,9 +914,12 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
                         "GQC-Rxn-3c requires complete B97M-RSH without VV10 nonlocal correlation");
     const auto range_policy = ks_range_exchange_policy(
         fock.coulomb.approximation == scf::FockApproximation::DensityFitted,
-        (wb97mv || gqc_rxn3c) ? KsRangeExchangePolicy::Automatic : KsRangeExchangePolicy::Exact);
+        (wb97mv || gqc_rxn3c || cuda_host_range) ? KsRangeExchangePolicy::Automatic
+                                                 : KsRangeExchangePolicy::Exact);
     // Select the Hamiltonian before the first energy, independently of the
-    // requested property. Existing range-PBE calculations default to exact LR.
+    // requested property. Existing range-PBE calculations default to exact LR;
+    // WB97M-V, GQC-Rxn-3c, and CUDA host-range recipes default to automatic
+    // complete RI-J/K when density fitting is active.
     execution_plan.automatic_density_fitted_range_exchange =
         range_policy == KsRangeExchangePolicy::Automatic;
     execution_plan.density_fitted_range_exchange = range_policy != KsRangeExchangePolicy::Exact;
@@ -933,6 +941,17 @@ scf::ScfOptions dft_options(const generativeqc_method_descriptor& descriptor,
         scf::require_gqc_rxn3c_composition(*options.resolved_fock_build, correction);
       }
     }
+  } else if (execution_plan.range_exchange) {
+    // Validate GENERATIVEQC_DF_RANGE_EXCHANGE on every range-separated path so
+    // an explicit `df` request fails explicitly rather than silently running
+    // exact LR exchange when DF LR is unsupported for this method/backend.
+    const auto range_policy = ks_range_exchange_policy(
+        fock.coulomb.approximation == scf::FockApproximation::DensityFitted,
+        KsRangeExchangePolicy::Exact);
+    if (range_policy == KsRangeExchangePolicy::Fitted)
+      throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                        "GENERATIVEQC_DF_RANGE_EXCHANGE=df is not supported for this "
+                        "range-separated method and backend");
   }
   options.compute_forces = false;
   return options;

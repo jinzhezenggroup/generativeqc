@@ -5589,7 +5589,8 @@ std::size_t cuda_ks_radial_fock_host_capacity(const core::System& orbital,
   const auto policy =
       wb97x ? KsRangeExchangePolicy::Automatic
             : ks_range_exchange_policy(
-                  true, dft::semilocal_family_metadata(plan.semilocal_family).range_omega > 0.0
+                  true, (dft::semilocal_family_metadata(plan.semilocal_family).range_omega > 0.0 ||
+                         dft::generated::host_range_point(plan.functional) != nullptr)
                             ? KsRangeExchangePolicy::Automatic
                             : KsRangeExchangePolicy::Exact);
   std::size_t host_bytes = 0;
