@@ -80,7 +80,15 @@ one-electron, Pulay and moving-grid terms. Both metrics must admit first-order
 response at the selected cutoff. Use `density_fitting="none"` with the orbital
 basis alone for exact Direct J/K.
 
-## Radial exchange controls for ωB97M-V and range PBE
+### CUDA host-range RSH SCF (including WB97X UKS)
+
+Other CUDA host-range RSH SCF calculations with density fitting (including
+`wb97x-uks`, `wb97x-d`, `wb97x-v`, `cam-b3lyp`, and `wb97`) also admit complete
+RI-J/K for strict-FP64 energies and densities by default (`auto`), honoring
+`GENERATIVEQC_DF_RANGE_EXCHANGE=auto|df|direct`. Analytic forces for fitted
+host-range recipes remain scoped to the `wb97x-rks` envelope above.
+
+## Radial exchange controls for ωB97M-V, range PBE, and CUDA host-range RSHs
 
 `GENERATIVEQC_DF_RANGE_EXCHANGE=direct` explicitly selects the mixed
 scheme: full-range DF J/K plus exact Direct LR. `auto`, `df` and `direct` are
@@ -88,8 +96,9 @@ accepted when the variable is set; unset is `auto`. Complete RI-J/K is a
 scientific approximation, not exact LR with a different execution schedule.
 Energy-only and energy-plus-force requests use the same preparation-time selection, including
 warm replay and geometry rebinding; requesting forces never changes the
-Hamiltonian. For an explicit `df` request, missing LR fitting capability or
-insufficient memory is an error, not permission to silently switch Hamiltonians.
+Hamiltonian. For an explicit `df` request, missing LR fitting capability, an
+unsupported method/backend combination, or insufficient memory is an error, not
+permission to silently switch Hamiltonians.
 Native snapshots authenticate the actual LR approximation, so derivatives never
 infer it from the current environment.
 
