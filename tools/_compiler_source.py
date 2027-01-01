@@ -68,14 +68,29 @@ def iter_compiler_sources(
     *,
     allow_installed: bool = True,
 ) -> list[tuple[str, Path]]:
-    """Return ``(logical_relative_path, resolved_path)`` pairs for a directory."""
-    resolved_dir = resolve_compiler_source(
-        root, folder, allow_installed=allow_installed
-    )
-    if not resolved_dir.is_dir():
-        return []
+    """Return ``(logical_relative_path, resolved_path)`` pairs for a directory.
+
+    When an extracted subpackage (``tensor``, ``array_api``, ``common``) has
+    both local QC-owned modules in the checkout and generic modules in the
+    installed ``generative_compiler`` package, merge both trees with local
+    checkout files taking precedence.
+    """
     prefix = Path(folder).as_posix().rstrip("/")
-    return [
-        (f"{prefix}/{path.relative_to(resolved_dir).as_posix()}", path)
-        for path in sorted(resolved_dir.glob(pattern))
-    ]
+    entries: dict[str, Path] = {}
+    if allow_installed and prefix.startswith(_EXTRACTED_PREFIX):
+        rest = prefix[len(_EXTRACTED_PREFIX) :]
+        head = rest.split("/", 1)[0]
+        if head in _EXTRACTED_TOPLEVEL:
+            pkg_root = compiler_package_root()
+            if pkg_root is not None:
+                installed_dir = pkg_root / rest
+                if installed_dir.is_dir():
+                    for path in sorted(installed_dir.glob(pattern)):
+                        rel = f"{prefix}/{path.relative_to(installed_dir).as_posix()}"
+                        entries[rel] = path
+    local_dir = root / Path(folder)
+    if local_dir.is_dir():
+        for path in sorted(local_dir.glob(pattern)):
+            rel = f"{prefix}/{path.relative_to(local_dir).as_posix()}"
+            entries[rel] = path
+    return sorted(entries.items())

@@ -481,7 +481,6 @@ def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
     """Prove the SAME TensorIR dynamic compiler compiles DFT SCF, dynamic-grid XC+AD, and MLIPs."""
     from generative_compiler.array_api import namespace as xp
     from generative_compiler.array_api import trace as trace_array_api
-    from generative_compiler.array_api.scf import density_program
     from generative_compiler.tensor import (
         Index,
         IndexSpace,
@@ -489,6 +488,7 @@ def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
         compile_dynamic_program,
         transpose_program,
     )
+    from generativeqc_compiler.array_api.scf import density_program
 
     # 1. DFT SCF density contraction (traced via array_api.scf) -> BOTH CUDA & CPU backends!
     scf_prog = density_program(batch_size=2, nbf=8, spin_count=1, orbital_count=4)

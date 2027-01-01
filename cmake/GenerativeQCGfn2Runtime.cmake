@@ -136,7 +136,7 @@ function(generativeqc_add_gfn2_runtime target)
         "${GENERATIVE_COMPILER_DIR}/common/provenance.py"
         "${GENERATIVE_COMPILER_DIR}/tensor/ad_program.py"
         "${GENERATIVE_COMPILER_DIR}/tensor/scalar_cpp.py"
-        "${GENERATIVE_COMPILER_DIR}/tensor/scf.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/tensor/scf.py"
         "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram.py"
         "${GENERATIVE_COMPILER_DIR}/tensor/weighted_gram_emit.py"
         "${GENERATIVE_COMPILER_DIR}/tensor/native_lowering.py"

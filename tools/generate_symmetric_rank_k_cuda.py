@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT / "python"))
 import generativeqc_compiler  # noqa: F401
 from generative_compiler.common.provenance import canonical_hash, file_hash
 from generative_compiler.tensor.scalar_cpp import emit_scalar_cpp
-from generative_compiler.tensor.scf import density_program, weighted_density_program
 from generative_compiler.tensor.symmetric_rank_k import (
     emit_symmetric_rank_k_old_output_binding,
     emit_symmetric_rank_k_portfolio,
@@ -24,6 +23,7 @@ from generative_compiler.tensor.symmetric_rank_k import (
     symmetric_rank_k_scalar_update_program,
 )
 from generative_compiler.tensor.weighted_gram_emit import emit_scalar_stages
+from generativeqc_compiler.tensor.scf import density_program, weighted_density_program
 
 from tools.generate_build_identity import _inventory, _source_identity
 

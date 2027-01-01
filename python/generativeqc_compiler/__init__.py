@@ -33,10 +33,15 @@ if TYPE_CHECKING:
     import types
     from collections.abc import Sequence
 
-_DELEGATED_SUBPACKAGES = ("tensor", "array_api")
-_LOCAL_COMMON_MODULES = frozenset(
-    {"d3_data", "f12_spin", "nonlocal_correlation", "paths", "structure"}
-)
+_LOCAL_SUBPACKAGE_MODULES: dict[str, frozenset[str]] = {
+    "common": frozenset(
+        {"d3_data", "f12_spin", "nonlocal_correlation", "paths", "structure"}
+    ),
+    "tensor": frozenset(
+        {"df_coulomb", "df_coulomb_metric", "scf", "scf_cuda", "structured_scf"}
+    ),
+    "array_api": frozenset({"scf"}),
+}
 
 
 def _discover_pure_compiler_roots() -> tuple[str, ...]:
@@ -186,11 +191,11 @@ class _GenerativeCompilerAliasFinder(importlib.abc.MetaPathFinder):
             return None
         rest = fullname[len(prefix) :]
         head, _, tail = rest.partition(".")
-        if head in _DELEGATED_SUBPACKAGES:
-            target_name = f"generative_compiler.{rest}"
-        elif head == "common" and tail:
+        if head in _LOCAL_SUBPACKAGE_MODULES:
+            if not tail:
+                return None
             first_leaf = tail.split(".", 1)[0]
-            if first_leaf in _LOCAL_COMMON_MODULES:
+            if first_leaf in _LOCAL_SUBPACKAGE_MODULES[head]:
                 return None
             target_name = f"generative_compiler.{rest}"
         else:
@@ -221,8 +226,8 @@ def _install_alias_finder() -> None:
 
 
 def __getattr__(name: str) -> object:
-    """Resolve delegated compiler subpackages (`tensor`, `array_api`) lazily."""
-    if name in _DELEGATED_SUBPACKAGES:
+    """Resolve compiler subpackages (`tensor`, `array_api`) lazily."""
+    if name in ("tensor", "array_api"):
         return importlib.import_module(f"generativeqc_compiler.{name}")
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
