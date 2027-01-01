@@ -50,6 +50,11 @@ SINGLE_FILE_TARGETS: dict[str, tuple[str, str, str]] = {
         "emit_basis_transform_cuda",
         "",
     ),
+    "chg_dispersion": (
+        "generativeqc_compiler.geometry.chg_dispersion",
+        "emit_chg_dispersion_header",
+        "",
+    ),
     "cosx_contractions": (
         "generativeqc_compiler.dft.cosx_contraction",
         "emit_cosx_contractions",

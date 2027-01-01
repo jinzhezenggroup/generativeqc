@@ -224,7 +224,7 @@ def _admit(plan: Any) -> tuple[bool, bool, str, str]:
         canonical = resolve_method("WB97X-D", spin=plan.method.spin)
         if plan.method.semantic_payload() != canonical.semantic_payload():
             return False, False, "", "CHG requires the original ωB97X-D graph"
-        return True, False, HOST_RANGE_DOMAIN, ""
+        return True, True, HOST_RANGE_DOMAIN, ""
     record = _match_curated(plan)
     if record is not None:
         if (

@@ -1,0 +1,7 @@
+{
+  "path": "src/dft/dispersion/chg_cuda.cu",
+  "role": "runtime",
+  "subsystem": "d3_dispersion",
+  "reason": "Bounded CUDA stream/buffer lifecycle and status-gated launch wrapper invoking compiler-generated CHG kernels from generated_chg_dispersion.hpp.",
+  "regions": []
+}

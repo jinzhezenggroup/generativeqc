@@ -112,7 +112,7 @@ class NativeMethodirProjectionTests(unittest.TestCase):
             with self.subTest(spin=spin):
                 row = table[f"wb97x-d-{suffix}"]
                 self.assertTrue(row.cpu)
-                self.assertFalse(row.cuda)
+                self.assertTrue(row.cuda)
                 self.assertEqual(row.dispersion[0], 4)
                 graph = decode_named_ks_graph(
                     row.graph.encode("ascii"), identifier=row.source, spin=spin

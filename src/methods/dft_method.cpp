@@ -21,7 +21,6 @@
 #include "dft/cuda_hessian_semilocal_model.hpp"
 #include "dft/cuda_ks_final_validation_policy.hpp"
 #include "dft/cuda_spd_force_policy.hpp"
-#include "dft/dispersion/chg_pair.hpp"
 #include "dft/dispersion/d3_runtime.hpp"
 #include "dft/dispersion/d4_runtime.hpp"
 #include "dft/dispersion/gcp_r2scan3c.hpp"
@@ -30,9 +29,11 @@
 #include "dft/host_range_program.hpp"
 #include "dft/r2scan_cuda_selection.hpp"
 #include "dft/r2scan_rvv10_model.hpp"
+#include "generated_chg_dispersion.hpp"
 #include "generated_native_range_force.hpp"
 #if GENERATIVEQC_HAS_CUDA
 #include "dft/cosx_scf.hpp"
+#include "dft/dispersion/chg_cuda.hpp"
 #include "dft/dispersion/gcp_cuda.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "scf/gradient/hf_gradient.hpp"
@@ -954,6 +955,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
     if (execution_plan_.d4_correction || execution_plan_.dispersion.kind == 3) prepare_d4(device);
     if (execution_plan_.dispersion.kind == 1 || execution_plan_.dispersion.kind == 2)
       prepare_d3(device);
+    if (execution_plan_.dispersion.kind == 4) prepare_chg(device);
 #if GENERATIVEQC_HAS_CUDA
     if (backend_ == GENERATIVEQC_BACKEND_CUDA) {
       const auto& metadata = dft::semilocal_family_metadata(execution_plan_.semilocal_family);
@@ -3741,10 +3743,24 @@ class KsPreparedState final : public KsSingleOwnerPort {
 
   /** Add the CHG geometry correction after the stationary electronic force. */
   void apply_chg(Result& result) const {
-    namespace chg = dft::dispersion::chg;
+    namespace chg = generativeqc::generated::dispersion::chg;
     DispersionResult correction{0.0, 0.0, {}, {}, "chg-wb97x-d-v1"};
     const bool want_gradient = !result.forces.empty();
     if (want_gradient) correction.gradient.resize(result.forces.size());
+#if GENERATIVEQC_HAS_CUDA
+    if (chg_cuda_) {
+      std::vector<double> coordinates;
+      coordinates.reserve(3 * system_.atoms.size());
+      for (const auto& atom : system_.atoms)
+        coordinates.insert(coordinates.end(), atom.position.begin(), atom.position.end());
+      chg_cuda_->execute(coordinates, correction.two_body_energy, correction.gradient);
+      result.energy += correction.two_body_energy;
+      for (std::size_t index = 0; index < result.forces.size(); ++index)
+        result.forces[index] -= correction.gradient[index];
+      result.dispersion = std::move(correction);
+      return;
+    }
+#endif
     for (std::size_t first = 0; first < system_.atoms.size(); ++first) {
       const auto& a = system_.atoms[first];
       for (std::size_t second = 0; second < first; ++second) {
@@ -3756,14 +3772,20 @@ class KsPreparedState final : public KsSingleOwnerPort {
         if (!std::isfinite(distance) || distance <= 0)
           throw MethodError(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
                             "CHG dispersion requires finite, distinct atom positions");
-        const auto value = chg::pair(a.atomic_number, b.atomic_number, distance, want_gradient);
-        correction.two_body_energy += value.energy;
-        if (!want_gradient) continue;
-        const std::array displacement{dx, dy, dz};
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-          const double gradient = value.radial_gradient * (displacement[axis] / distance);
-          correction.gradient[3 * first + axis] += gradient;
-          correction.gradient[3 * second + axis] -= gradient;
+        if (want_gradient) {
+          double pair_out[2]{};
+          chg::pair<true>(a.atomic_number, b.atomic_number, distance, pair_out);
+          correction.two_body_energy += pair_out[0];
+          const std::array displacement{dx, dy, dz};
+          for (std::size_t axis = 0; axis < 3; ++axis) {
+            const double gradient = pair_out[1] * displacement[axis];
+            correction.gradient[3 * first + axis] += gradient;
+            correction.gradient[3 * second + axis] -= gradient;
+          }
+        } else {
+          double pair_out[1]{};
+          chg::pair<false>(a.atomic_number, b.atomic_number, distance, pair_out);
+          correction.two_body_energy += pair_out[0];
         }
       }
     }
@@ -4223,6 +4245,25 @@ class KsPreparedState final : public KsSingleOwnerPort {
     if (!d3_) throw MethodError(status, detail.empty() ? "native D3 preparation failed" : detail);
   }
 
+  void prepare_chg(int device) {
+    if (backend_ != GENERATIVEQC_BACKEND_CUDA || system_.atoms.empty()) return;
+#if GENERATIVEQC_HAS_CUDA
+    std::vector<std::int32_t> numbers;
+    numbers.reserve(system_.atoms.size());
+    for (const auto& atom : system_.atoms) numbers.push_back(atom.atomic_number);
+    const std::size_t host_bytes = 3 * system_.atoms.size() * sizeof(double);
+    if (execution_plan_.dispersion_maximum_bytes < host_bytes)
+      throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                        "CHG gradient exceeds its equal-share correction budget");
+    const std::size_t device_cap = execution_plan_.dispersion_maximum_bytes - host_bytes;
+    chg_cuda_ = std::make_unique<dft::dispersion::ChgCudaPlan>(device, numbers, device_cap);
+#else
+    (void)device;
+    throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                      "CUDA CHG dispersion requires a CUDA-enabled library");
+#endif
+  }
+
   Capabilities capabilities_;
   core::System system_;
   NativeKsExecutionPlan execution_plan_;
@@ -4257,6 +4298,7 @@ class KsPreparedState final : public KsSingleOwnerPort {
   std::vector<double> cpu_external_total_density_;
   std::unique_ptr<dft::dispersion::D4Plan> d4_;
 #if GENERATIVEQC_HAS_CUDA
+  std::unique_ptr<dft::dispersion::ChgCudaPlan> chg_cuda_;
   std::unique_ptr<dft::dispersion::GcpCudaPlan> gcp_cuda_;
 #endif
   std::unique_ptr<dft::dispersion::D3Plan> d3_;
@@ -5824,18 +5866,35 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
                         "named dispersion requires strict FP64");
     execution_plan.dispersion = *dispersion;
     if (dispersion->kind == 4) {
-      if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE)
-        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED, "CHG requires the host KS backend");
+      namespace chg = generativeqc::generated::dispersion::chg;
+      if (context.requested_backend != GENERATIVEQC_BACKEND_CPU_REFERENCE &&
+          context.requested_backend != GENERATIVEQC_BACKEND_CUDA)
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "CHG dispersion requires the CPU or CUDA KS backend");
+#if !GENERATIVEQC_HAS_CUDA
+      if (context.requested_backend == GENERATIVEQC_BACKEND_CUDA)
+        throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
+                          "CUDA CHG dispersion requires a CUDA-enabled library");
+#endif
       for (const auto& system : systems) {
-        if (!std::ranges::all_of(system.atoms, [](const auto& atom) {
-              return dft::dispersion::chg::supports(atom.atomic_number);
-            }))
+        const std::size_t per_system_cap = dispersion_bytes / systems.size();
+        if (!std::ranges::all_of(
+                system.atoms, [](const auto& atom) { return chg::supports(atom.atomic_number); }))
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                             "CHG dispersion has element parameters only for H through Xe");
-        // The constexpr pair kernel needs no resident tables or pair list.
-        if (system.atoms.size() > dispersion_bytes / systems.size() / (3 * sizeof(double)))
+        if (system.atoms.size() > per_system_cap / (3 * sizeof(double)))
           throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                             "CHG gradient exceeds its equal-share correction budget");
+#if GENERATIVEQC_HAS_CUDA
+        if (context.requested_backend == GENERATIVEQC_BACKEND_CUDA && !system.atoms.empty()) {
+          const std::size_t host_bytes = 3 * system.atoms.size() * sizeof(double);
+          const std::size_t device_bytes =
+              dft::dispersion::ChgCudaPlan::numeric_bytes(system.atoms.size());
+          if (device_bytes > per_system_cap - host_bytes)
+            throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
+                              "CUDA CHG dispersion exceeds its equal-share correction budget");
+        }
+#endif
       }
     } else {
       using namespace dft::dispersion;
