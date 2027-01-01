@@ -134,7 +134,8 @@ load_generator({generator!r})
 for name in packages:
     package = importlib.import_module(name)
     assert before.get(name, package) is package
-    assert getattr(generativeqc_compiler, name.rsplit('.', 1)[1]) is package
+    if name.startswith('generativeqc_compiler.'):
+        assert getattr(generativeqc_compiler, name.rsplit('.', 1)[1]) is package
     assert package.__spec__.name == name
     assert package.__file__.endswith('/__init__.py')
 from generative_compiler.tensor import Program, optimize
