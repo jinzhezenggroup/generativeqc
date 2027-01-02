@@ -5761,7 +5761,7 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (!auxiliary || !supported_basis(systems.front(), 64) || !supported_basis(*auxiliary, 128) ||
         !((grid.version == 1 && grid.radial_points <= 32 && grid.angular_polar <= 16 &&
            grid.angular_azimuth <= 32) ||
-          (grid.version == 4 && grid.radial_points <= 3)) ||
+          (grid.version == 4 && grid.angular_polar == 0 && grid.radial_points <= 3)) ||
         grid.partition_iterations != 3)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "COSX-v1 requires all-electron s/p bases within AO and XC grid limits");
@@ -6238,10 +6238,10 @@ class PeriodicPbePreparedCalculation final : public PreparedCalculation {
         cuda_functional_code_ = auto_entry.functional_code;
         exact_exchange_fraction_ = exx_frac;
       }
-      if (ks.grid_version != 4u) {
+      if (ks.grid_version != 4u || ks.angular_polar != 0u) {
         throw MethodError(
             GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-            "periodic Gaussian DFT currently requires grid_version == 4 (Treutler-Becke)");
+            "periodic Gaussian DFT currently requires pruned grid_version == 4 (Treutler-Becke)");
       }
       dft::GridSpec parsed_grid = dft::default_grid_spec();
       parsed_grid.version = ks.grid_version;

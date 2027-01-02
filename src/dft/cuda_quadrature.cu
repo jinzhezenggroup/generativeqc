@@ -123,7 +123,7 @@ MolecularGrid MolecularGrid::from_cuda(const core::System& system, GridSpec spec
     atom_offsets.push_back(atom_offsets.back() + count);
     if (treutler) {
       if (!element_rules.contains(z)) {
-        const auto rule = treutler_atomic_rule(z, spec.radial_points);
+        const auto rule = treutler_atomic_rule(z, spec);
         element_rules.emplace(z, std::pair{atomic_rules.size() / 4, rule.size()});
         for (const auto& row : rule)
           atomic_rules.insert(atomic_rules.end(), row.begin(), row.end());

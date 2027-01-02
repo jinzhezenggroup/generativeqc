@@ -268,7 +268,6 @@ ignore = ["ANN401", "S101", "S603", "S607"]
 # Scope known-safe historical uses instead of disabling these checks repository-wide.
 ".github/scripts/run_cumetal_cuda_pytests.py" = ["S108", "S314"]
 "benchmarks/shell_class_histogram.py" = ["S608"]
-"python/generativeqc_compiler/tensor/optimize.py" = ["S105"]
 "tests/**/*.py" = ["S108", "S311", "S314", "S324"]
 "tools/**/*.py" = ["S108"]
 "tools/generativeqc_validation/retention.py" = ["S314"]

@@ -6,8 +6,7 @@ modules) now lives in the external ``generative-compiler`` package. Several
 repository governance scripts, AOT source-identity hashes, and validation
 ledgers still refer to those modules by their logical
 ``python/generativeqc_compiler/...`` paths. This helper checks the local
-checkout first (preserving synthetic ``tmp_path`` test trees and QC-owned
-modules such as ``python/generativeqc_compiler/tensor/scf.py``), falls back to
+checkout first (preserving synthetic ``tmp_path`` test trees), falls back to
 the installed ``generative_compiler`` package, and automatically follows thin
 ``tensor/*.py`` compatibility shims to their canonical defining source files.
 """
@@ -225,11 +224,11 @@ def iter_compiler_sources(
 ) -> list[tuple[str, Path]]:
     """Return ``(logical_relative_path, resolved_path)`` pairs for a directory.
 
-    For ``python/generativeqc_compiler/tensor``, merges both QC-owned local
-    modules and all canonical layered modules in ``generative_compiler``
-    (``tensor``, ``ir``, ``ad``, ``opt``, ``low_ir``, ``backends``), following
-    compatibility shims and deduplicating by resolved path so provenance hashes
-    always reflect real implementations.
+    For ``python/generativeqc_compiler/tensor``, walks all canonical layered
+    modules in ``generative_compiler`` (``tensor``, ``ir``, ``ad``, ``opt``,
+    ``low_ir``, ``backends``) along with any synthetic local files in test
+    trees, following compatibility shims and deduplicating by resolved path so
+    provenance hashes always reflect real implementations.
     """
     prefix = Path(folder).as_posix().rstrip("/")
     seen_real: set[Path] = set()

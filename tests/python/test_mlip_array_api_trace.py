@@ -10,20 +10,20 @@ from pathlib import Path
 import numpy as np
 import pytest
 from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.mlip.array_api_trace import (
+    ArrayApiTracer,
+    build_energy_and_forces_program,
+)
+from generative_compiler.mlip.wasm_export import (
+    _build_molecular_bridge_cpp,
+    _write_weight_shards,
+)
 from generative_compiler.tensor import execute
 from generative_compiler.tensor.cpu_resident_dynamic_emit import (
     pack_cpu_resident_dynamic_bundle,
 )
 from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-from generativeqc.mlip.array_api_trace import (
-    ArrayApiTracer,
-    build_energy_and_forces_program,
-)
 from generativeqc.mlip.frontends.deepmd import LoadedDpa4Model
-from generativeqc.mlip.wasm_export import (
-    _build_molecular_bridge_cpp,
-    _write_weight_shards,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = cuda_target_info("sm_80")
@@ -685,7 +685,7 @@ def test_cubic_spline_1d_accepts_float_lower_and_inv_step() -> None:
 
 def test_auto_tabulate_1d_radial_subgraph_and_static_weight_folding() -> None:
     """Compiler passes fold static weight subgraphs and tabulate pure 1D radial MLPs."""
-    from generativeqc.mlip.spec import EdgeGraphInputs, trace_edge_mlip
+    from generative_compiler.mlip.spec import EdgeGraphInputs, trace_edge_mlip
 
     rng = np.random.default_rng(19)
     w_rad1 = rng.normal(0.0, 0.3, (1, 8)).astype(np.float64)
@@ -754,9 +754,9 @@ def test_auto_tabulate_1d_radial_subgraph_and_static_weight_folding() -> None:
 
 def test_trace_dense_nlist_mlip_and_cuda_bridge_emission() -> None:
     """trace_dense_nlist_mlip produces exact coord_grad forces and emits dense-nlist CUDA bridge."""
+    from generative_compiler.mlip.cuda_export import _build_mlip_cuda_bridge
+    from generative_compiler.mlip.spec import DenseNlistInputs, trace_dense_nlist_mlip
     from generative_compiler.tensor import compile_dynamic_program
-    from generativeqc.mlip.cuda_export import _build_mlip_cuda_bridge
-    from generativeqc.mlip.spec import DenseNlistInputs, trace_dense_nlist_mlip
 
     def dense_pair_energy(d: DenseNlistInputs) -> tuple[object, object]:
         xp = d.xp

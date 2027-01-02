@@ -11,74 +11,16 @@
 
 #include "f12/generated_smooth_local_triples_cpu.hpp"
 #include "f12/generated_smooth_local_triples_cuda.cuh"
+#include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/smooth_dlpno_triples.hpp"
 
 namespace generativeqc::local_cc {
 namespace {
 
-void check_cuda(cudaError_t status, const char* context) {
-  if (status != cudaSuccess) {
-    throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
-  }
-}
-
-template <typename T>
-class DeviceBuffer {
- public:
-  DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) : count_(count) {
-    if (count_ > 0) {
-      check_cuda(cudaMalloc(&ptr_, count_ * sizeof(T)), "cudaMalloc");
-    }
-  }
-  ~DeviceBuffer() noexcept {
-    if (ptr_ != nullptr) {
-      (void)cudaFree(ptr_);
-    }
-  }
-  DeviceBuffer(const DeviceBuffer&) = delete;
-  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  DeviceBuffer(DeviceBuffer&& other) noexcept
-      : ptr_(std::exchange(other.ptr_, nullptr)), count_(std::exchange(other.count_, 0)) {}
-  DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
-    if (this != &other) {
-      if (ptr_ != nullptr) {
-        (void)cudaFree(ptr_);
-      }
-      ptr_ = std::exchange(other.ptr_, nullptr);
-      count_ = std::exchange(other.count_, 0);
-    }
-    return *this;
-  }
-  T* data() noexcept { return ptr_; }
-  const T* data() const noexcept { return ptr_; }
-  std::size_t size() const noexcept { return count_; }
-
- private:
-  T* ptr_{nullptr};
-  std::size_t count_{0};
-};
-
-DeviceBuffer<double> upload(const std::vector<double>& host, cudaStream_t stream) {
-  DeviceBuffer<double> dev(host.size());
-  if (!host.empty()) {
-    check_cuda(cudaMemcpyAsync(dev.data(), host.data(), host.size() * sizeof(double),
-                               cudaMemcpyHostToDevice, stream),
-               "cudaMemcpyAsync H2D");
-  }
-  return dev;
-}
-
-std::vector<double> download(const double* dev, std::size_t count, cudaStream_t stream) {
-  std::vector<double> host(count, 0.0);
-  if (count > 0) {
-    check_cuda(
-        cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost, stream),
-        "cudaMemcpyAsync D2H");
-    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
-  }
-  return host;
-}
+using f12::detail::cc_cuda::CcDeviceBuffer;
+using f12::detail::cc_cuda::check_cuda;
+using f12::detail::cc_cuda::download_sync;
+using f12::detail::cc_cuda::upload_span;
 
 double max_abs_diff(const double* a, const std::vector<double>& b) {
   double worst = 0.0;
@@ -140,16 +82,16 @@ double verify_smooth_local_triples_cuda_kernels_device(cublasHandle_t handle, cu
   });
 
   std::vector<double> cpu_arena(cpu_sz, 0.0);
-  DeviceBuffer<double> gpu_arena(gpu_sz);
-  DeviceBuffer<int> nonfinite_flag(1);
+  CcDeviceBuffer<double> gpu_arena(gpu_sz);
+  CcDeviceBuffer<int> nonfinite_flag(1);
   check_cuda(cudaMemsetAsync(nonfinite_flag.data(), 0, sizeof(int), stream), "cudaMemsetAsync");
 
-  const auto d_q = upload(q, stream);
-  const auto d_x = upload(x, stream);
-  const auto d_by = upload(bar_y, stream);
-  const auto d_t = upload(t, stream);
-  const auto d_v = upload(v, stream);
-  const auto d_be = upload(bar_e, stream);
+  const auto d_q = upload_span(q, stream);
+  const auto d_x = upload_span(x, stream);
+  const auto d_by = upload_span(bar_y, stream);
+  const auto d_t = upload_span(t, stream);
+  const auto d_v = upload_span(v, stream);
+  const auto d_be = upload_span(bar_e, stream);
 
   double max_err = 0.0;
 
@@ -161,7 +103,7 @@ double verify_smooth_local_triples_cuda_kernels_device(cublasHandle_t handle, cu
     cuda_aot::smooth_triples_apply_q_Inputs gi{d_q.data(), d_x.data()};
     const auto go = cuda_aot::run_smooth_triples_apply_q_cuda(
         n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.y, download(go.y, vvv, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.y, download_sync(go.y, vvv, stream)));
   }
 
   // 2. Apply Q VJP.
@@ -172,8 +114,8 @@ double verify_smooth_local_triples_cuda_kernels_device(cublasHandle_t handle, cu
     cuda_aot::smooth_triples_apply_q_vjp_Inputs gi{d_by.data(), d_q.data(), d_x.data()};
     const auto go = cuda_aot::run_smooth_triples_apply_q_vjp_cuda(
         n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.bar_q, download(go.bar_q, vv, stream)));
-    max_err = std::max(max_err, max_abs_diff(co.bar_x, download(go.bar_x, vvv, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.bar_q, download_sync(go.bar_q, vv, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.bar_x, download_sync(go.bar_x, vvv, stream)));
   }
 
   // 3. Spin-adapted energy primal.
@@ -184,7 +126,7 @@ double verify_smooth_local_triples_cuda_kernels_device(cublasHandle_t handle, cu
     cuda_aot::smooth_triples_spin_energy_Inputs gi{d_t.data(), d_v.data()};
     const auto go = cuda_aot::run_smooth_triples_spin_energy_cuda(
         n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.energy, download(go.energy, 1, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.energy, download_sync(go.energy, 1, stream)));
   }
 
   // 4. Spin-adapted energy VJP.
@@ -195,8 +137,8 @@ double verify_smooth_local_triples_cuda_kernels_device(cublasHandle_t handle, cu
     cuda_aot::smooth_triples_spin_energy_vjp_Inputs gi{d_be.data(), d_t.data(), d_v.data()};
     const auto go = cuda_aot::run_smooth_triples_spin_energy_vjp_cuda(
         n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.bar_t, download(go.bar_t, vvv, stream)));
-    max_err = std::max(max_err, max_abs_diff(co.bar_v, download(go.bar_v, vvv, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.bar_t, download_sync(go.bar_t, vvv, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.bar_v, download_sync(go.bar_v, vvv, stream)));
   }
 
   int host_flag = 0;

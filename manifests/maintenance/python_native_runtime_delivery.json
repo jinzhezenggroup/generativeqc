@@ -1656,7 +1656,7 @@
       "call_paths": [
         {
           "caller": "python/generativeqc_compiler/method/stationary_hvp.py",
-          "callee": "python/generativeqc_compiler/tensor/__init__.py",
+          "callee": "src/integrals/hvp_assembly_runtime.cu",
           "python_role": "compiler-ad",
           "scope": "Explicit stationary derivative planning generates bounded TensorIR source contracts; it neither executes CPKS nor publishes molecular Hessian capability."
         }
@@ -1677,7 +1677,6 @@
       "remaining_acceptance": [],
       "source_anchors": [
         "python/generativeqc_compiler/method/stationary_hvp.py",
-        "python/generativeqc_compiler/tensor/__init__.py",
         "src/integrals/hvp_assembly_runtime.cu"
       ],
       "tests": [

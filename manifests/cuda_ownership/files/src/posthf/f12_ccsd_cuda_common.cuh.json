@@ -1,6 +1,6 @@
 {
   "path": "src/posthf/f12_ccsd_cuda_common.cuh",
-  "reason": "Shared CUDA device-buffer RAII, CudaContractionContext/CudaDenseOperations orchestration, and stream-synchronized finite checks for generated F12 CCSD/(T)/(T+) AOT headers; no handwritten scientific residuals or adjoints.",
+  "reason": "Shared CUDA device-buffer RAII, stream-sync/transfer helpers, row-major GEMM wrappers, internal-linkage utility cast/sub/reduce/transpose kernels, and stream-synchronized finite checks for Post-HF F12/CCSD/Smooth-DLPNO CUDA runtimes; no handwritten scientific residuals or adjoints.",
   "regions": [],
   "role": "runtime",
   "subsystem": "runtime"

@@ -54,6 +54,12 @@ std::size_t grid_points_per_atom(const GridSpec& spec);
 inline constexpr std::uint32_t kDefaultTreutlerLevel = 3;
 inline constexpr std::uint32_t kTightTreutlerLevel = 4;
 
+/** True when a version-4 Treutler/Lebedev descriptor selects explicit unpruned
+ * (radial_points, angular_polar) counts rather than an NWChem-pruned level. */
+inline bool is_unpruned_treutler_grid(const GridSpec& spec) noexcept {
+  return spec.version == 4 && spec.angular_polar > 0;
+}
+
 /** Version-4 level-3 default with pinned Bragg partition radii. */
 GridSpec default_grid_spec();
 /** Actual element-dependent size; never pads one element to another's grid. */
@@ -61,6 +67,10 @@ std::size_t grid_atom_point_count(const GridSpec& spec, unsigned atomic_number);
 std::size_t grid_point_count(const core::System& system, const GridSpec& spec);
 /** Element-local xyz offsets and pre-partition measures. No molecular work. */
 std::vector<std::array<double, 4>> treutler_atomic_rule(unsigned atomic_number, unsigned level);
+/** Element-local xyz offsets and pre-partition measures for any version-4 spec
+ * (NWChem-pruned level or unpruned (radial_points, angular_polar)). */
+std::vector<std::array<double, 4>> treutler_atomic_rule(unsigned atomic_number,
+                                                        const GridSpec& spec);
 /** The bounded radius adjustment entering the shared Becke primal/derivative. */
 double grid_radius_adjustment(const GridSpec& spec, unsigned first, unsigned second);
 

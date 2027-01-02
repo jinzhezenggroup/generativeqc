@@ -12,6 +12,12 @@ if typing.TYPE_CHECKING:
 
 import numpy as np
 from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.mlip.array_api_trace import (
+    ArrayApiTracer,
+    build_energy_and_forces_program,
+    build_hvp_program,
+    tabulate_1d_subprogram,
+)
 from generative_compiler.tensor import (
     Index,
     IndexSpace,
@@ -34,12 +40,6 @@ from generative_compiler.tensor.cuda_resident_dynamic_emit import (
     pack_cuda_resident_dynamic_bundle,
 )
 from generative_compiler.tensor.webgpu_emit import pack_webgpu_dynamic_bundle
-from generativeqc.mlip.array_api_trace import (
-    ArrayApiTracer,
-    build_energy_and_forces_program,
-    build_hvp_program,
-    tabulate_1d_subprogram,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = cuda_target_info("sm_80")
@@ -488,6 +488,7 @@ def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
     """Prove the SAME TensorIR dynamic compiler compiles DFT SCF, dynamic-grid XC+AD, and MLIPs."""
     from generative_compiler.array_api import namespace as xp
     from generative_compiler.array_api import trace as trace_array_api
+    from generative_compiler.array_api.scf import density_program
     from generative_compiler.tensor import (
         Index,
         IndexSpace,
@@ -495,7 +496,6 @@ def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
         compile_dynamic_program,
         transpose_program,
     )
-    from generativeqc_compiler.array_api.scf import density_program
 
     # 1. DFT SCF density contraction (traced via array_api.scf) -> BOTH CUDA & CPU backends!
     scf_prog = density_program(batch_size=2, nbf=8, spin_count=1, orbital_count=4)
@@ -543,9 +543,9 @@ def test_unified_dynamic_compiler_handles_dft_scf_and_xc_ad() -> None:
 
 def test_trace_edge_mlip_generic_non_csr_cuda_and_webgpu_facade() -> None:
     """Verify pure-Array-API custom MLIP traces & lowers via generic CUDA scatter_add + bridge."""
+    from generative_compiler.mlip.cuda_export import _build_mlip_cuda_bridge
+    from generative_compiler.mlip.spec import EdgeGraphInputs, trace_edge_mlip
     from generative_compiler.tensor import compile_dynamic_program, execute
-    from generativeqc.mlip.cuda_export import _build_mlip_cuda_bridge
-    from generativeqc.mlip.spec import EdgeGraphInputs, trace_edge_mlip
 
     rng = np.random.default_rng(7)
     w1_np = (rng.normal(scale=0.25, size=(4, 16))).astype(np.float32)
@@ -679,6 +679,10 @@ def test_trace_edge_mlip_generic_non_csr_cuda_and_webgpu_facade() -> None:
 
 def test_coderabbit_compiler_edge_cases_and_guards() -> None:
     """Regression tests for CodeRabbit review findings across dynamic CUDA/CPU/WebGPU emitters."""
+    from generative_compiler.mlip.array_api_trace import (
+        ArrayApiTracer,
+        build_edge_energy_and_grad_program,
+    )
     from generative_compiler.tensor import (
         Index,
         IndexSpace,
@@ -699,10 +703,6 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
         match_fused_fp32_mlp_chain,
     )
     from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
-    from generativeqc.mlip.array_api_trace import (
-        ArrayApiTracer,
-        build_edge_energy_and_grad_program,
-    )
 
     # 1. Constant/linear edge_grad must stay anchored to dynamic symbol "E".
     tr_lin = ArrayApiTracer(weight_min_elements=1)
@@ -1021,12 +1021,14 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
 
 def test_shared_cuda_dag_schedule_and_universal_dynamic_passes() -> None:
     """Verify shared DFT+MLIP 4-stream DAG scheduler and universal dynamic compiler passes."""
+    from generative_compiler.mlip.array_api_trace import (
+        build_edge_energy_and_grad_program,
+    )
     from generative_compiler.tensor import compile_dynamic_program
     from generative_compiler.tensor.cuda_dag_schedule import (
         DagOp,
         schedule_cuda_dag_lanes,
     )
-    from generativeqc.mlip.array_api_trace import build_edge_energy_and_grad_program
 
     # 1. Shared 4-stream CUDA DAG scheduler: parallel diamond branches + barrier serialization.
     ops = [
@@ -1219,8 +1221,8 @@ def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard(
 
     # 5. MLIP CUDA bridge pack_x4_kernel must populate d_dst_type_i32/i64 for all [0, nlocal)
     # even when view->inum == 0 or inum < nlocal.
-    from generativeqc.mlip.cuda_export import _build_mlip_cuda_bridge
-    from generativeqc.mlip.spec import trace_edge_mlip
+    from generative_compiler.mlip.cuda_export import _build_mlip_cuda_bridge
+    from generative_compiler.mlip.spec import trace_edge_mlip
 
     bias_np = np.array([1.25, -0.75], dtype=np.float32)
 

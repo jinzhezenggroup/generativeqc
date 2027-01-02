@@ -15,6 +15,7 @@
 #include "f12/generated_f12_focal_combine_cuda.cuh"
 #include "f12/generated_f12_tplus_cuda.cuh"
 #include "posthf/f12_cabs_singles_refine.hpp"
+#include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/f12_device_nonfinite.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "runtime/cuda_device_scope.hpp"
@@ -23,88 +24,11 @@
 namespace generativeqc::f12 {
 namespace {
 
-void check_cuda(cudaError_t status, const char* context) {
-  if (status != cudaSuccess) {
-    throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
-  }
-}
-
-template <typename T>
-class DeviceBuffer {
- public:
-  DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) : count_(count) {
-    if (count_ == 0) {
-      return;
-    }
-    if (count_ > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
-      throw std::length_error("DeviceBuffer byte size overflow");
-    }
-    check_cuda(cudaMalloc(&ptr_, count_ * sizeof(T)), "cudaMalloc");
-  }
-  ~DeviceBuffer() noexcept {
-    if (ptr_ != nullptr) {
-      cudaFree(ptr_);
-    }
-  }
-  DeviceBuffer(const DeviceBuffer&) = delete;
-  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  DeviceBuffer(DeviceBuffer&& other) noexcept
-      : ptr_(std::exchange(other.ptr_, nullptr)), count_(std::exchange(other.count_, 0)) {}
-  DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
-    if (this != &other) {
-      if (ptr_ != nullptr) {
-        cudaFree(ptr_);
-      }
-      ptr_ = std::exchange(other.ptr_, nullptr);
-      count_ = std::exchange(other.count_, 0);
-    }
-    return *this;
-  }
-
-  T* data() noexcept { return ptr_; }
-  const T* data() const noexcept { return ptr_; }
-  std::size_t size() const noexcept { return count_; }
-
- private:
-  T* ptr_{nullptr};
-  std::size_t count_{0};
-};
-
-DeviceBuffer<double> upload_span(std::span<const double> host, cudaStream_t stream) {
-  DeviceBuffer<double> device(host.size());
-  if (!host.empty()) {
-    check_cuda(cudaMemcpyAsync(device.data(), host.data(), host.size() * sizeof(double),
-                               cudaMemcpyHostToDevice, stream),
-               "cudaMemcpyAsync H2D");
-  }
-  return device;
-}
-
-class StreamSyncOnExit {
- public:
-  explicit StreamSyncOnExit(cudaStream_t stream) noexcept : stream_(stream) {}
-  ~StreamSyncOnExit() noexcept {
-    if (armed_) {
-      (void)cudaStreamSynchronize(stream_);
-    }
-  }
-  StreamSyncOnExit(const StreamSyncOnExit&) = delete;
-  StreamSyncOnExit& operator=(const StreamSyncOnExit&) = delete;
-  void disarm() noexcept { armed_ = false; }
-
- private:
-  cudaStream_t stream_;
-  bool armed_{true};
-};
-
-void enqueue_download(std::vector<double>& host, const double* device_ptr, cudaStream_t stream) {
-  if (!host.empty()) {
-    check_cuda(cudaMemcpyAsync(host.data(), device_ptr, host.size() * sizeof(double),
-                               cudaMemcpyDeviceToHost, stream),
-               "cudaMemcpyAsync D2H");
-  }
-}
+using detail::cc_cuda::CcDeviceBuffer;
+using detail::cc_cuda::check_cuda;
+using detail::cc_cuda::download_into;
+using detail::cc_cuda::StreamSyncOnUnwind;
+using detail::cc_cuda::upload_span;
 
 std::size_t checked_mul(std::size_t a, std::size_t b, const char* context) {
   if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
@@ -138,7 +62,7 @@ void require_finite_inputs(std::span<const double> data, const char* name) {
   }
 }
 
-void audit_device_nonfinite(DeviceBuffer<int>& flag, cudaStream_t stream, const char* context) {
+void audit_device_nonfinite(CcDeviceBuffer<int>& flag, cudaStream_t stream, const char* context) {
   int host_flag = 0;
   check_cuda(cudaMemcpyAsync(&host_flag, flag.data(), sizeof(int), cudaMemcpyDeviceToHost, stream),
              "cudaMemcpyAsync nonfinite flag");
@@ -199,7 +123,7 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
 
   // Drain the stream on any exception before host H2D sources (`eig_occ`,
   // `eig_ext`, `bar_energy`) or D2H destination vectors leave scope.
-  StreamSyncOnExit host_drain(stream);
+  StreamSyncOnUnwind host_drain(stream);
 
   namespace aot = generativeqc::f12::cabs_cuda_generated;
   constexpr std::size_t kUnusedAux = 1;
@@ -208,8 +132,8 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   const std::size_t vjp_arena =
       compute_fock_vjp ? aot::cabs_singles_fock_vjp_arena_elements(n_occ, n_ext, kUnusedAux) : 0;
 
-  DeviceBuffer<double> d_arena(std::max({solve_arena, eval_arena, vjp_arena}));
-  DeviceBuffer<int> d_nonfinite(1);
+  CcDeviceBuffer<double> d_arena(std::max({solve_arena, eval_arena, vjp_arena}));
+  CcDeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   const auto d_fock = upload_span(fock, stream);
@@ -219,13 +143,13 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   const auto d_u_ext = upload_span(eig_ext.vectors, stream);
   // Keep `d_bar_energy` alive across `audit_device_nonfinite` so it is not freed
   // while the async Fock VJP kernel or its H2D upload is still executing.
-  DeviceBuffer<double> d_bar_energy;
+  CcDeviceBuffer<double> d_bar_energy;
   if (compute_fock_vjp) {
     d_bar_energy = upload_span(std::span<const double>(&bar_energy, 1), stream);
   }
-  DeviceBuffer<double> d_amplitudes(occ_ext);
+  CcDeviceBuffer<double> d_amplitudes(occ_ext);
   // Drain the stream before any DeviceBuffer is freed on an exception.
-  StreamSyncOnExit device_drain(stream);
+  StreamSyncOnUnwind device_drain(stream);
 
   aot::cabs_singles_solve_Inputs solve_in{};
   solve_in.eps_ext = d_eps_ext.data();
@@ -242,8 +166,8 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
                              cudaMemcpyDeviceToDevice, stream),
              "cudaMemcpyAsync amplitudes D2D");
 
-  enqueue_download(energy_vec, solve_out.energy, stream);
-  enqueue_download(result.amplitudes, d_amplitudes.data(), stream);
+  download_into(energy_vec, solve_out.energy, stream);
+  download_into(result.amplitudes, d_amplitudes.data(), stream);
   result.contraction_work = aot::cabs_singles_solve_contraction_work(n_occ, n_ext, kUnusedAux);
 
   aot::cabs_singles_eval_Inputs eval_in{};
@@ -252,7 +176,7 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
   const auto eval_out =
       aot::run_cabs_singles_eval_cuda(n_occ, n_ext, kUnusedAux, eval_in, d_arena.data(),
                                       d_arena.size(), handle, stream, d_nonfinite.data());
-  enqueue_download(result.residual, eval_out.residual, stream);
+  download_into(result.residual, eval_out.residual, stream);
   result.contraction_work += aot::cabs_singles_eval_contraction_work(n_occ, n_ext, kUnusedAux);
 
   // The initial residual is needed for the same refinement decision as on CPU.
@@ -273,15 +197,15 @@ CabsSinglesResult solve_cabs_singles_cuda(std::size_t n_occ, std::size_t n_ri,
     const auto vjp_out =
         aot::run_cabs_singles_fock_vjp_cuda(n_occ, n_ext, kUnusedAux, vjp_in, d_arena.data(),
                                             d_arena.size(), handle, stream, d_nonfinite.data());
-    enqueue_download(result.bar_fock, vjp_out.bar_fock, stream);
-    enqueue_download(result.bar_fock_sym, vjp_out.bar_fock_sym, stream);
+    download_into(result.bar_fock, vjp_out.bar_fock, stream);
+    download_into(result.bar_fock_sym, vjp_out.bar_fock_sym, stream);
     result.contraction_work +=
         aot::cabs_singles_fock_vjp_contraction_work(n_occ, n_ext, kUnusedAux);
     audit_device_nonfinite(d_nonfinite, stream, "solve_cabs_singles_cuda");
   }
 
-  device_drain.disarm();
-  host_drain.disarm();
+  device_drain.dismiss();
+  host_drain.dismiss();
   return result;
 }
 
@@ -308,17 +232,17 @@ CoulombFitResponseResult evaluate_coulomb_fit_response_cuda(std::size_t n_aux, s
   result.fit.assign(aux_pairs, 0.0);
   result.metric_bar.assign(aux_sq, 0.0);
   result.three_center_bar.assign(aux_pairs, 0.0);
-  StreamSyncOnExit host_drain(stream);
+  StreamSyncOnUnwind host_drain(stream);
 
   namespace aot = generativeqc::f12::coulomb_fit_cuda_aot;
-  DeviceBuffer<double> d_arena(aot::coulomb_fit_response_arena_elements(n_aux, n_pairs));
-  DeviceBuffer<int> d_nonfinite(1);
+  CcDeviceBuffer<double> d_arena(aot::coulomb_fit_response_arena_elements(n_aux, n_pairs));
+  CcDeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   const auto d_fit_bar = upload_span(fit_bar, stream);
   const auto d_whitener = upload_span(metric_whitener, stream);
   const auto d_three_center = upload_span(three_center, stream);
-  StreamSyncOnExit device_drain(stream);
+  StreamSyncOnUnwind device_drain(stream);
 
   aot::coulomb_fit_response_Inputs inputs{};
   inputs.fit_bar = d_fit_bar.data();
@@ -327,13 +251,13 @@ CoulombFitResponseResult evaluate_coulomb_fit_response_cuda(std::size_t n_aux, s
   const auto out = aot::run_coulomb_fit_response_cuda(
       n_aux, n_pairs, inputs, d_arena.data(), d_arena.size(), handle, stream, d_nonfinite.data());
 
-  enqueue_download(result.fit, out.fit, stream);
-  enqueue_download(result.metric_bar, out.metric_bar, stream);
-  enqueue_download(result.three_center_bar, out.three_center_bar, stream);
+  download_into(result.fit, out.fit, stream);
+  download_into(result.metric_bar, out.metric_bar, stream);
+  download_into(result.three_center_bar, out.three_center_bar, stream);
   result.contraction_work = aot::coulomb_fit_response_contraction_work(n_aux, n_pairs);
   audit_device_nonfinite(d_nonfinite, stream, "evaluate_coulomb_fit_response_cuda");
-  device_drain.disarm();
-  host_drain.disarm();
+  device_drain.dismiss();
+  host_drain.dismiss();
   return result;
 }
 
@@ -363,18 +287,18 @@ CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cuda(std::size_t n_obs, std::size_t 
 
   CcsdF12VTileResult result;
   result.v.assign(lr_size, 0.0);
-  StreamSyncOnExit host_drain(stream);
+  StreamSyncOnUnwind host_drain(stream);
 
   namespace aot = generativeqc::f12::cc_v_tile_cuda_generated;
-  DeviceBuffer<double> d_arena(aot::cc_f12_v_tile_arena_elements(n_obs, n_aux, n_left, n_right));
-  DeviceBuffer<int> d_nonfinite(1);
+  CcDeviceBuffer<double> d_arena(aot::cc_f12_v_tile_arena_elements(n_obs, n_aux, n_left, n_right));
+  CcDeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   const auto d_fit_left = upload_span(fit_left, stream);
   const auto d_geminal_coulomb = upload_span(geminal_coulomb, stream);
   const auto d_geminal_obs = upload_span(geminal_obs, stream);
   const auto d_raw_right = upload_span(raw_coulomb_right, stream);
-  StreamSyncOnExit device_drain(stream);
+  StreamSyncOnUnwind device_drain(stream);
 
   aot::cc_f12_v_tile_Inputs inputs{};
   inputs.fit_left = d_fit_left.data();
@@ -385,11 +309,11 @@ CcsdF12VTileResult evaluate_ccsd_f12_v_tile_cuda(std::size_t n_obs, std::size_t 
       aot::run_cc_f12_v_tile_cuda(n_obs, n_aux, n_left, n_right, inputs, d_arena.data(),
                                   d_arena.size(), handle, stream, d_nonfinite.data());
 
-  enqueue_download(result.v, out.v, stream);
+  download_into(result.v, out.v, stream);
   result.contraction_work = aot::cc_f12_v_tile_contraction_work(n_obs, n_aux, n_left, n_right);
   audit_device_nonfinite(d_nonfinite, stream, "evaluate_ccsd_f12_v_tile_cuda");
-  device_drain.disarm();
-  host_drain.disarm();
+  device_drain.dismiss();
+  host_drain.dismiss();
   return result;
 }
 
@@ -423,19 +347,19 @@ CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cuda(std::size_t n_obs, std::size
   result.bar_geminal_coulomb.assign(lr_size, 0.0);
   result.bar_geminal_obs.assign(obs_sq, 0.0);
   result.bar_raw_coulomb_right.assign(raw_right_size, 0.0);
-  StreamSyncOnExit host_drain(stream);
+  StreamSyncOnUnwind host_drain(stream);
 
   namespace aot = generativeqc::f12::cc_v_tile_cuda_generated;
-  DeviceBuffer<double> d_arena(
+  CcDeviceBuffer<double> d_arena(
       aot::cc_f12_v_tile_vjp_arena_elements(n_obs, n_aux, n_left, n_right));
-  DeviceBuffer<int> d_nonfinite(1);
+  CcDeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   const auto d_bar_v = upload_span(bar_v, stream);
   const auto d_fit_left = upload_span(fit_left, stream);
   const auto d_geminal_obs = upload_span(geminal_obs, stream);
   const auto d_raw_right = upload_span(raw_coulomb_right, stream);
-  StreamSyncOnExit device_drain(stream);
+  StreamSyncOnUnwind device_drain(stream);
 
   aot::cc_f12_v_tile_vjp_Inputs inputs{};
   inputs.bar_v = d_bar_v.data();
@@ -446,14 +370,14 @@ CcsdF12VTileVjpResult pullback_ccsd_f12_v_tile_cuda(std::size_t n_obs, std::size
       aot::run_cc_f12_v_tile_vjp_cuda(n_obs, n_aux, n_left, n_right, inputs, d_arena.data(),
                                       d_arena.size(), handle, stream, d_nonfinite.data());
 
-  enqueue_download(result.bar_fit_left, out.bar_fit_left, stream);
-  enqueue_download(result.bar_geminal_coulomb, out.bar_geminal_coulomb, stream);
-  enqueue_download(result.bar_geminal_obs, out.bar_geminal_obs, stream);
-  enqueue_download(result.bar_raw_coulomb_right, out.bar_raw_coulomb_right, stream);
+  download_into(result.bar_fit_left, out.bar_fit_left, stream);
+  download_into(result.bar_geminal_coulomb, out.bar_geminal_coulomb, stream);
+  download_into(result.bar_geminal_obs, out.bar_geminal_obs, stream);
+  download_into(result.bar_raw_coulomb_right, out.bar_raw_coulomb_right, stream);
   result.contraction_work = aot::cc_f12_v_tile_vjp_contraction_work(n_obs, n_aux, n_left, n_right);
   audit_device_nonfinite(d_nonfinite, stream, "pullback_ccsd_f12_v_tile_cuda");
-  device_drain.disarm();
-  host_drain.disarm();
+  device_drain.dismiss();
+  host_drain.dismiss();
   return result;
 }
 
@@ -512,9 +436,9 @@ TPlusResult evaluate_tplus_cuda(std::span<const double> mp2, std::span<const dou
   std::vector<double> mp2_cot(compute_cotangents ? n_active : 0, 0.0);
   std::vector<double> f12_cot(compute_cotangents ? n_active : 0, 0.0);
   std::vector<double> tri_cot(compute_cotangents ? n_active : 0, 0.0);
-  StreamSyncOnExit host_drain(stream);
+  StreamSyncOnUnwind host_drain(stream);
 
-  DeviceBuffer<int> d_nonfinite(1);
+  CcDeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   const auto d_mp2 = upload_span(active_mp2, stream);
@@ -522,25 +446,25 @@ TPlusResult evaluate_tplus_cuda(std::span<const double> mp2, std::span<const dou
   const auto d_triples = upload_span(active_triples, stream);
 
   if (!compute_cotangents) {
-    DeviceBuffer<double> d_arena(aot::tplus_energy_arena_elements(n_active));
-    StreamSyncOnExit device_drain(stream);
+    CcDeviceBuffer<double> d_arena(aot::tplus_energy_arena_elements(n_active));
+    StreamSyncOnUnwind device_drain(stream);
     aot::tplus_energy_Inputs inputs{};
     inputs.f12_increment = d_f12.data();
     inputs.mp2 = d_mp2.data();
     inputs.triples = d_triples.data();
     const auto out = aot::run_tplus_energy_cuda(n_active, inputs, d_arena.data(), d_arena.size(),
                                                 handle, stream, d_nonfinite.data());
-    enqueue_download(energy_vec, out.energy, stream);
+    download_into(energy_vec, out.energy, stream);
     audit_device_nonfinite(d_nonfinite, stream, "evaluate_tplus_cuda(energy)");
-    device_drain.disarm();
-    host_drain.disarm();
+    device_drain.dismiss();
+    host_drain.dismiss();
     result.energy = energy_vec[0];
     result.contraction_work = aot::tplus_energy_contraction_work(n_active);
     return result;
   }
 
-  DeviceBuffer<double> d_arena(aot::tplus_arena_elements(n_active));
-  StreamSyncOnExit device_drain(stream);
+  CcDeviceBuffer<double> d_arena(aot::tplus_arena_elements(n_active));
+  StreamSyncOnUnwind device_drain(stream);
   aot::tplus_Inputs inputs{};
   inputs.f12_increment = d_f12.data();
   inputs.mp2 = d_mp2.data();
@@ -548,13 +472,13 @@ TPlusResult evaluate_tplus_cuda(std::span<const double> mp2, std::span<const dou
   const auto out = aot::run_tplus_cuda(n_active, inputs, d_arena.data(), d_arena.size(), handle,
                                        stream, d_nonfinite.data());
 
-  enqueue_download(energy_vec, out.energy, stream);
-  enqueue_download(mp2_cot, out.mp2_cotangent, stream);
-  enqueue_download(f12_cot, out.f12_cotangent, stream);
-  enqueue_download(tri_cot, out.triples_cotangent, stream);
+  download_into(energy_vec, out.energy, stream);
+  download_into(mp2_cot, out.mp2_cotangent, stream);
+  download_into(f12_cot, out.f12_cotangent, stream);
+  download_into(tri_cot, out.triples_cotangent, stream);
   audit_device_nonfinite(d_nonfinite, stream, "evaluate_tplus_cuda");
-  device_drain.disarm();
-  host_drain.disarm();
+  device_drain.dismiss();
+  host_drain.dismiss();
 
   result.energy = energy_vec[0];
   for (std::size_t k = 0; k < n_active; ++k) {
@@ -588,17 +512,17 @@ FocalCombineResult combine_focal_components_cuda(std::span<const double> weights
   std::vector<double> energy_vec(1, 0.0);
   FocalCombineResult result;
   result.total_force.assign(n_coords, 0.0);
-  StreamSyncOnExit host_drain(stream);
+  StreamSyncOnUnwind host_drain(stream);
 
   namespace aot = generativeqc::method::f12_focal_cuda_aot;
-  DeviceBuffer<double> d_arena(aot::f12_focal_combine_arena_elements(n_components, n_coords));
-  DeviceBuffer<int> d_nonfinite(1);
+  CcDeviceBuffer<double> d_arena(aot::f12_focal_combine_arena_elements(n_components, n_coords));
+  CcDeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   const auto d_weights = upload_span(weights, stream);
   const auto d_energies = upload_span(component_energies, stream);
   const auto d_forces = upload_span(component_forces, stream);
-  StreamSyncOnExit device_drain(stream);
+  StreamSyncOnUnwind device_drain(stream);
 
   aot::f12_focal_combine_Inputs inputs{};
   inputs.component_energies = d_energies.data();
@@ -608,12 +532,12 @@ FocalCombineResult combine_focal_components_cuda(std::span<const double> weights
       aot::run_f12_focal_combine_cuda(n_components, n_coords, inputs, d_arena.data(),
                                       d_arena.size(), handle, stream, d_nonfinite.data());
 
-  enqueue_download(energy_vec, out.total_energy, stream);
-  enqueue_download(result.total_force, out.total_force, stream);
+  download_into(energy_vec, out.total_energy, stream);
+  download_into(result.total_force, out.total_force, stream);
   result.contraction_work = aot::f12_focal_combine_contraction_work(n_components, n_coords);
   audit_device_nonfinite(d_nonfinite, stream, "combine_focal_components_cuda");
-  device_drain.disarm();
-  host_drain.disarm();
+  device_drain.dismiss();
+  host_drain.dismiss();
   result.total_energy = energy_vec[0];
   return result;
 }

@@ -11,12 +11,15 @@
 #include <string>
 #include <vector>
 
+#include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/smooth_dlpno_sparse.hpp"
 #include "posthf/smooth_dlpno_sparse_cuda_kernels.hpp"
 #include "runtime/cuda_device_scope.hpp"
 #include "tensor/cuda_contraction.cuh"
 
 namespace generativeqc::local_cc {
+
+using f12::detail::cc_cuda::CcDeviceBuffer;
 
 /** Exception-unwind guard draining a CUDA stream before stack-local host DMA
  *  buffers or reusable context staging leave scope on error. Zero overhead on
@@ -31,72 +34,6 @@ struct UnwindStreamDrainGuard {
       (void)cudaStreamSynchronize(stream);
     }
   }
-};
-
-/** RAII reusable device buffer ensuring deterministic cudaFree cleanup on normal or error exit. */
-template <typename T>
-class DeviceBuffer {
- public:
-  DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) { ensure(count); }
-  ~DeviceBuffer() { release(); }
-  DeviceBuffer(const DeviceBuffer&) = delete;
-  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  DeviceBuffer(DeviceBuffer&& other) noexcept
-      : ptr_(other.ptr_), count_(other.count_), capacity_(other.capacity_) {
-    other.ptr_ = nullptr;
-    other.count_ = 0;
-    other.capacity_ = 0;
-  }
-  DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
-    if (this != &other) {
-      release();
-      ptr_ = other.ptr_;
-      count_ = other.count_;
-      capacity_ = other.capacity_;
-      other.ptr_ = nullptr;
-      other.count_ = 0;
-      other.capacity_ = 0;
-    }
-    return *this;
-  }
-
-  void ensure(std::size_t count) {
-    if (count <= capacity_) {
-      count_ = count;
-      return;
-    }
-    release();
-    if (count > 0) {
-      const std::size_t bytes = count * sizeof(T);
-      const cudaError_t err = cudaMalloc(&ptr_, bytes);
-      if (err != cudaSuccess) {
-        throw std::runtime_error(std::string("SparseDlpno CUDA error in cudaMalloc: ") +
-                                 cudaGetErrorString(err));
-      }
-      capacity_ = count;
-      count_ = count;
-    }
-  }
-
-  void release() noexcept {
-    if (ptr_ != nullptr) {
-      (void)cudaFree(ptr_);
-      ptr_ = nullptr;
-      capacity_ = 0;
-      count_ = 0;
-    }
-  }
-
-  T* data() noexcept { return ptr_; }
-  const T* data() const noexcept { return ptr_; }
-  std::size_t size() const noexcept { return count_; }
-  std::size_t capacity_bytes() const noexcept { return capacity_ * sizeof(T); }
-
- private:
-  T* ptr_{nullptr};
-  std::size_t count_{0};
-  std::size_t capacity_{0};
 };
 
 /** Reusable page-locked host staging buffer for high-bandwidth async H2D/D2H transfers across
@@ -171,19 +108,19 @@ class PinnedHostBuffer {
 struct SparseCudaContext {
   cudaStream_t stream{nullptr};
   tensor::CudaContractionContext contraction{};
-  DeviceBuffer<double> d_b;
-  DeviceBuffer<double> d_x;
-  DeviceBuffer<double> d_b_perm;
-  DeviceBuffer<double> d_x_perm;
-  DeviceBuffer<double> d_t;
-  DeviceBuffer<double> d_r;
-  DeviceBuffer<double> d_lhs;
-  DeviceBuffer<double> d_rhs;
-  DeviceBuffer<double> d_out;
-  DeviceBuffer<double> d_aot_in;
-  DeviceBuffer<double> d_aot_out;
-  DeviceBuffer<double> d_aot_arena;
-  DeviceBuffer<int> d_nonfinite;
+  CcDeviceBuffer<double> d_b;
+  CcDeviceBuffer<double> d_x;
+  CcDeviceBuffer<double> d_b_perm;
+  CcDeviceBuffer<double> d_x_perm;
+  CcDeviceBuffer<double> d_t;
+  CcDeviceBuffer<double> d_r;
+  CcDeviceBuffer<double> d_lhs;
+  CcDeviceBuffer<double> d_rhs;
+  CcDeviceBuffer<double> d_out;
+  CcDeviceBuffer<double> d_aot_in;
+  CcDeviceBuffer<double> d_aot_out;
+  CcDeviceBuffer<double> d_aot_arena;
+  CcDeviceBuffer<int> d_nonfinite;
 
   /** Persistent device-resident PP-ladder factors (`d_b` and `d_b_perm`) retained across
    *  CCSD/Lambda iterations to avoid redundant H2D transfers and transposes (#3621 §5). */
@@ -191,8 +128,8 @@ struct SparseCudaContext {
     std::size_t n_pairs{0};
     std::size_t r_pad{0};
     std::size_t m_pad{0};
-    DeviceBuffer<double> d_b;       // [n_pairs, m_pad, r_pad, r_pad]
-    DeviceBuffer<double> d_b_perm;  // [n_pairs, r_pad, m_pad, r_pad]
+    CcDeviceBuffer<double> d_b;       // [n_pairs, m_pad, r_pad, r_pad]
+    CcDeviceBuffer<double> d_b_perm;  // [n_pairs, r_pad, m_pad, r_pad]
     std::size_t bytes() const noexcept { return d_b.capacity_bytes() + d_b_perm.capacity_bytes(); }
   };
   std::vector<ResidentLadderBucket> resident_ladder;
@@ -200,7 +137,7 @@ struct SparseCudaContext {
 
   /** Persistent device-resident static exchange-ring E_kl[k][ls] table reused across all CC and
    *  Lambda iterations (#3621 §5). Stored as one contiguous flat buffer with per-key offsets. */
-  DeviceBuffer<double> d_exch_e;
+  CcDeviceBuffer<double> d_exch_e;
   std::vector<std::size_t> resident_exch_offsets;
   std::uint64_t resident_exch_generation{0};
   // Cached total element count for static exchange-ring tables (avoids rescanning resident_keys
@@ -516,8 +453,9 @@ std::size_t prepare_group_budget(SparseCudaContext* ctx, std::size_t budget_byte
  *  releasing oversized inactive or same-group buffers before growing if needed. Zero-sized
  *  requests (`n == 0`) do not allocate. */
 void ensure_three_within_budget(SparseCudaContext* ctx, WorkspaceGroup group,
-                                DeviceBuffer<double>& b0, std::size_t n0, DeviceBuffer<double>& b1,
-                                std::size_t n1, DeviceBuffer<double>& b2, std::size_t n2,
+                                CcDeviceBuffer<double>& b0, std::size_t n0,
+                                CcDeviceBuffer<double>& b1, std::size_t n1,
+                                CcDeviceBuffer<double>& b2, std::size_t n2,
                                 std::size_t budget_bytes, const char* label,
                                 bool allow_evict_resident_ladder = true,
                                 bool allow_evict_resident_exch = true) {

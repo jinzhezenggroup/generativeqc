@@ -8271,6 +8271,16 @@
         "values": "docs/reference/ks_grid.md#treutler-grid-values"
       }
     },
+    "generativeqc_compiler/dft/grid.py:GridSpec.treutler_unpruned": {
+      "kind": "function",
+      "profile": "transformation",
+      "facets": {
+        "behavior": "docstring",
+        "errors": "docs/reference/ks_grid.md#treutler-grid-errors",
+        "ownership": "docs/reference/ks_grid.md#treutler-grid-ownership",
+        "values": "docs/reference/ks_grid.md#treutler-grid-values"
+      }
+    },
     "generativeqc_compiler/method/dispersion.py:D3Spec": {
       "kind": "class",
       "profile": "record",
