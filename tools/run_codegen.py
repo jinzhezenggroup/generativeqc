@@ -59,10 +59,37 @@ def _source_path(module: object) -> Path | None:
     return path
 
 
+def _compiler_package_root() -> Path | None:
+    """Locate the installed ``generative_compiler`` package directory, if loaded."""
+    mod = sys.modules.get("generative_compiler")
+    if mod is not None:
+        src = _source_path(mod)
+        if src is not None:
+            return src.resolve().parent
+    spec = importlib.util.find_spec("generative_compiler")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(next(iter(spec.submodule_search_locations))).resolve()
+
+
+def _is_tracked_root(resolved: Path, roots: tuple[Path, ...]) -> bool:
+    for root in roots:
+        try:
+            resolved.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
 def _local_python_dependencies(source_root: Path) -> list[Path]:
-    """Collect Python modules actually loaded from the source checkout."""
+    """Collect Python modules actually loaded from the checkout or ``generative_compiler``."""
 
     root = source_root.resolve()
+    gc_root = _compiler_package_root()
+    tracked_roots: tuple[Path, ...] = (
+        (root, gc_root) if gc_root is not None and gc_root != root else (root,)
+    )
     dependencies: set[Path] = set()
     for module in tuple(sys.modules.values()):
         source = _source_path(module)
@@ -70,8 +97,9 @@ def _local_python_dependencies(source_root: Path) -> list[Path]:
             continue
         try:
             resolved = source.resolve()
-            resolved.relative_to(root)
-        except (OSError, ValueError):
+        except OSError:
+            continue
+        if not _is_tracked_root(resolved, tracked_roots):
             continue
         if resolved.suffix == ".py" and resolved.is_file():
             dependencies.add(resolved)
@@ -85,10 +113,12 @@ def _local_python_dependencies(source_root: Path) -> list[Path]:
             for extra in extras:
                 try:
                     extra_resolved = Path(extra).resolve()
-                    extra_resolved.relative_to(root)
-                except (OSError, TypeError, ValueError):
+                except (OSError, TypeError):
                     continue
-                if extra_resolved.is_file():
+                if (
+                    _is_tracked_root(extra_resolved, tracked_roots)
+                    and extra_resolved.is_file()
+                ):
                     dependencies.add(extra_resolved)
     return sorted(dependencies)
 
@@ -327,6 +357,14 @@ def _try_restore_from_cache(
             if not _is_under(candidate, source_root) or not candidate.is_file():
                 return None
             depfile_paths.append(candidate)
+        ext_depfile = manifest.get("external_depfile_dependencies", [])
+        if not isinstance(ext_depfile, list):
+            return None
+        for ext_path in ext_depfile:
+            candidate = Path(ext_path)
+            if not candidate.is_file():
+                return None
+            depfile_paths.append(candidate)
 
         for target, (blob, digest) in zip(targets, verified_blobs, strict=True):
             _write_target_atomically(target, blob, digest)
@@ -397,8 +435,17 @@ def _save_to_cache(
         output_records.append({"sha256": digest, "size": len(raw)})
         blobs_to_write.append((target, digest))
 
-    repo_dep_paths: set[Path] = set(depfile_dependencies)
+    repo_dep_paths: set[Path] = set()
     ext_dep_paths: set[Path] = set()
+    repo_depfile_paths: list[Path] = []
+    ext_depfile_paths: list[Path] = []
+    for dep in sorted(depfile_dependencies):
+        if _is_under(dep, source_root):
+            repo_dep_paths.add(dep)
+            repo_depfile_paths.append(dep)
+        elif dep.is_file():
+            ext_dep_paths.add(dep)
+            ext_depfile_paths.append(dep)
     for path in read_paths:
         if _is_bytecode_path(path) or path in target_set:
             continue
@@ -431,9 +478,9 @@ def _save_to_cache(
         "repo_dependencies": repo_records,
         "external_dependencies": ext_records,
         "depfile_dependencies": [
-            dep.relative_to(source_root).as_posix()
-            for dep in sorted(depfile_dependencies)
+            dep.relative_to(source_root).as_posix() for dep in repo_depfile_paths
         ],
+        "external_depfile_dependencies": [str(dep) for dep in ext_depfile_paths],
         "outputs": output_records,
     }
 

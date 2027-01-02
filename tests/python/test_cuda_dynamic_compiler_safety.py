@@ -95,11 +95,21 @@ def test_direct_swap_fp16_gemm_sizes_dynamic_fp16_scratch() -> None:
     src = bundle.cuda_source
     # Verify cuBLAS FP16 scratch is sized proportionally to sym_extents[0] (N * 256 * sizeof(__half)),
     # not only static N_out * K * sizeof(__half) (which would overflow whenever N > 64).
-    assert "ctx->fp16_scratch_offset = peak;" in src
+    assert (
+        "next_fp16_scratch_offset = peak;" in src
+        or "ctx->fp16_scratch_offset = peak;" in src
+    )
+    assert "ctx->fp16_scratch_offset =" in src
     assert (
         "static_cast<size_t>(ctx->sym_extents[0]) * static_cast<size_t>(256ULL)" in src
+        or (
+            "const size_t _ext_m = static_cast<size_t>(next_extents[0]);" in src
+            and "const size_t _fac_m = static_cast<size_t>(256ULL);" in src
+        )
     )
-    assert "std::max<size_t>(fp16_need," in src
+    assert (
+        "std::max<size_t>(fp16_need," in src or "fp16_need = std::max(fp16_need," in src
+    )
 
 
 def test_smem_inlined_transpose_read_emits_syncwarp() -> None:
@@ -136,7 +146,7 @@ def test_smem_inlined_transpose_read_emits_syncwarp() -> None:
     # Verify __syncwarp(node_mask) appears between the last HBM write reading `t`
     # (`dyn_off_2`) and `s2`'s reuse of `sm_node[0 + j]`.
     u1_write_pos = region_body.index("dyn_off_2)[")
-    s2_reuse_pos = region_body.index("sm_node[0 + j] = val_s;", u1_write_pos)
+    s2_reuse_pos = region_body.index("sm_node[0 + j] =", u1_write_pos)
     assert "__syncwarp(node_mask);" in region_body[u1_write_pos:s2_reuse_pos]
 
 

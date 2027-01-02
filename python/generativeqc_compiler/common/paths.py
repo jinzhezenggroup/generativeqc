@@ -81,7 +81,14 @@ def _family_entries(family: str) -> tuple[tuple[str, Path], ...]:
             pass
 
     roots: list[tuple[Path, str]] = []
-    if family in ("tensor", "array_api"):
+    if family == "tensor":
+        for layer in ("tensor", "ir", "ad", "opt", "low_ir", "backends"):
+            layer_dir = gc_package / layer
+            if layer_dir.is_dir():
+                roots.append((layer_dir, f"python/generative_compiler/{layer}"))
+        if (PACKAGE / "tensor").is_dir():
+            roots.append((PACKAGE / "tensor", "python/generativeqc_compiler/tensor"))
+    elif family == "array_api":
         roots.append((gc_package / family, f"python/generative_compiler/{family}"))
     elif family == "common":
         if PACKAGE == _ORIGINAL_PACKAGE:

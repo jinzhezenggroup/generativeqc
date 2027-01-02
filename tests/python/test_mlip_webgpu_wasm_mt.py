@@ -292,6 +292,8 @@ def test_multithreaded_native_runtime_parity_and_fd_forces(
     cpp_path = tmp_path / "mt_mpnn.cpp"
     cpp_path.write_text(bundle.cpp_source + "\n" + bridge_cpp, encoding="utf-8")
 
+    from generative_compiler.common.paths import asset_path as compiler_asset_path
+
     so = required_native_cxx.build_shared(
         [cpp_path],
         tmp_path / "mt_mpnn.so",
@@ -301,7 +303,7 @@ def test_multithreaded_native_runtime_parity_and_fd_forces(
             "-pthread",
             "-DGENERATIVEQC_CPU_RESIDENT_THREADS",
             "-I",
-            str(ROOT / "src" / "tensor"),
+            str(compiler_asset_path("src/tensor/cpu_resident_runtime.hpp").parent),
         ],
         link_args=["-pthread"],
     )
@@ -551,12 +553,14 @@ int main() {
     )
     import subprocess
 
+    from generative_compiler.common.paths import asset_path as compiler_asset_path
+
     subprocess.run(
         [
             compiler,
             "-std=c++20",
             "-O2",
-            f"-I{ROOT / 'src'}",
+            f"-I{compiler_asset_path('src/tensor/cpu_resident_runtime.hpp').parents[1]}",
             str(harness),
             "-o",
             str(binary),
@@ -717,6 +721,9 @@ def test_wasm_molecular_bridge_respects_manifest_dtypes(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     ef_so = tmp_path / "ef_bridge.so"
+    from generative_compiler.common.paths import asset_path as compiler_asset_path
+
+    tensor_inc = compiler_asset_path("src/tensor/cpu_resident_runtime.hpp").parent
     subprocess.run(
         [
             compiler,
@@ -724,7 +731,7 @@ def test_wasm_molecular_bridge_respects_manifest_dtypes(tmp_path: Path) -> None:
             "-std=c++17",
             "-shared",
             "-fPIC",
-            f"-I{ROOT / 'src' / 'tensor'}",
+            f"-I{tensor_inc}",
             str(ef_cpp),
             "-o",
             str(ef_so),
@@ -820,7 +827,7 @@ def test_wasm_molecular_bridge_respects_manifest_dtypes(tmp_path: Path) -> None:
             "-std=c++17",
             "-shared",
             "-fPIC",
-            f"-I{ROOT / 'src' / 'tensor'}",
+            f"-I{tensor_inc}",
             str(hvp_cpp),
             "-o",
             str(hvp_so),

@@ -34,8 +34,8 @@
     "generativeqc.PrecisionValidation": "generativeqc/precision_policy.py:PrecisionValidation",
     "generativeqc.PreparedBatch": "generativeqc/batch.py:PreparedBatch",
     "generativeqc.Primitive": "generativeqc/_api_types.py:Primitive",
-    "generativeqc.ResourceAllocationError": "generativeqc_compiler/common/resources.py:ResourceAllocationError",
-    "generativeqc.ResourceBudget": "generativeqc_compiler/common/resources.py:ResourceBudget",
+    "generativeqc.ResourceAllocationError": "generative_compiler:ResourceAllocationError",
+    "generativeqc.ResourceBudget": "generative_compiler:ResourceBudget",
     "generativeqc.Result": "generativeqc/_api_types.py:Result",
     "generativeqc.Shell": "generativeqc/_api_types.py:Shell",
     "generativeqc.analyze_harmonic_modes": "generativeqc/vibrations.py:analyze_harmonic_modes",
@@ -49,19 +49,19 @@
     "generativeqc.experimental.array_api.API_VERSION": "generativeqc/experimental/array_api.py:API_VERSION",
     "generativeqc.experimental.array_api.Array": "generativeqc/experimental/_array_api_eager.py:Array",
     "generativeqc.experimental.array_api.CompiledFunction": "generativeqc/experimental/array_api.py:CompiledFunction",
-    "generativeqc.experimental.array_api.DLPACK_INTEROP_VERSION": "generativeqc_compiler/array_api/interop.py:DLPACK_INTEROP_VERSION",
-    "generativeqc.experimental.array_api.DLPackDevice": "generativeqc_compiler/array_api/interop.py:DLPackDevice",
-    "generativeqc.experimental.array_api.DLPackImport": "generativeqc_compiler/array_api/interop.py:DLPackImport",
-    "generativeqc.experimental.array_api.DLPackInteropError": "generativeqc_compiler/array_api/interop.py:DLPackInteropError",
-    "generativeqc.experimental.array_api.ExactScalar": "generativeqc_compiler/array_api/array.py:ExactScalar",
-    "generativeqc.experimental.array_api.FRONTEND_VERSION": "generativeqc_compiler/array_api/capabilities.py:FRONTEND_VERSION",
-    "generativeqc.experimental.array_api.Index": "generativeqc_compiler/tensor/types.py:Index",
-    "generativeqc.experimental.array_api.IndexSpace": "generativeqc_compiler/tensor/types.py:IndexSpace",
+    "generativeqc.experimental.array_api.DLPACK_INTEROP_VERSION": "generative_compiler:DLPACK_INTEROP_VERSION",
+    "generativeqc.experimental.array_api.DLPackDevice": "generative_compiler:DLPackDevice",
+    "generativeqc.experimental.array_api.DLPackImport": "generative_compiler:DLPackImport",
+    "generativeqc.experimental.array_api.DLPackInteropError": "generative_compiler:DLPackInteropError",
+    "generativeqc.experimental.array_api.ExactScalar": "generative_compiler:ExactScalar",
+    "generativeqc.experimental.array_api.FRONTEND_VERSION": "generative_compiler:FRONTEND_VERSION",
+    "generativeqc.experimental.array_api.Index": "generative_compiler:Index",
+    "generativeqc.experimental.array_api.IndexSpace": "generative_compiler:IndexSpace",
     "generativeqc.experimental.array_api.MolecularModel": "generativeqc/experimental/_array_api_molecular.py:MolecularModel",
-    "generativeqc.experimental.array_api.Program": "generativeqc_compiler/tensor/program.py:Program",
-    "generativeqc.experimental.array_api.SUPPORTED_FUNCTIONS": "generativeqc_compiler/array_api/capabilities.py:SUPPORTED_FUNCTIONS",
-    "generativeqc.experimental.array_api.SymbolicArray": "generativeqc_compiler/array_api/array.py:SymbolicArray",
-    "generativeqc.experimental.array_api.TensorSpec": "generativeqc_compiler/tensor/types.py:TensorSpec",
+    "generativeqc.experimental.array_api.Program": "generative_compiler:Program",
+    "generativeqc.experimental.array_api.SUPPORTED_FUNCTIONS": "generative_compiler:SUPPORTED_FUNCTIONS",
+    "generativeqc.experimental.array_api.SymbolicArray": "generative_compiler:SymbolicArray",
+    "generativeqc.experimental.array_api.TensorSpec": "generative_compiler:TensorSpec",
     "generativeqc.experimental.array_api.__array_api_version__": "generativeqc/experimental/array_api.py:__array_api_version__",
     "generativeqc.experimental.array_api.__array_namespace_info__": "generativeqc/experimental/array_api.py:__array_namespace_info__",
     "generativeqc.experimental.array_api.abs": "generativeqc/experimental/array_api.py:abs",
@@ -108,7 +108,7 @@
     "generativeqc.experimental.array_api.cumulative_sum": "generativeqc/experimental/array_api.py:cumulative_sum",
     "generativeqc.experimental.array_api.diff": "generativeqc/experimental/array_api.py:diff",
     "generativeqc.experimental.array_api.divide": "generativeqc/experimental/array_api.py:divide",
-    "generativeqc.experimental.array_api.dlpack_device": "generativeqc_compiler/array_api/interop.py:dlpack_device",
+    "generativeqc.experimental.array_api.dlpack_device": "generative_compiler:dlpack_device",
     "generativeqc.experimental.array_api.e": "generativeqc/experimental/array_api.py:e",
     "generativeqc.experimental.array_api.einsum": "generativeqc/experimental/array_api.py:einsum",
     "generativeqc.experimental.array_api.empty": "generativeqc/experimental/array_api.py:empty",
@@ -134,9 +134,9 @@
     "generativeqc.experimental.array_api.hypot": "generativeqc/experimental/array_api.py:hypot",
     "generativeqc.experimental.array_api.iinfo": "generativeqc/experimental/array_api.py:iinfo",
     "generativeqc.experimental.array_api.imag": "generativeqc/experimental/array_api.py:imag",
-    "generativeqc.experimental.array_api.import_dlpack": "generativeqc_compiler/array_api/interop.py:import_dlpack",
+    "generativeqc.experimental.array_api.import_dlpack": "generative_compiler:import_dlpack",
     "generativeqc.experimental.array_api.inf": "generativeqc/experimental/array_api.py:inf",
-    "generativeqc.experimental.array_api.input_array": "generativeqc_compiler/array_api/trace.py:input_array",
+    "generativeqc.experimental.array_api.input_array": "generative_compiler:input_array",
     "generativeqc.experimental.array_api.int16": "generativeqc/experimental/array_api.py:int16",
     "generativeqc.experimental.array_api.int32": "generativeqc/experimental/array_api.py:int32",
     "generativeqc.experimental.array_api.int64": "generativeqc/experimental/array_api.py:int64",
@@ -214,7 +214,7 @@
     "generativeqc.experimental.array_api.tanh": "generativeqc/experimental/array_api.py:tanh",
     "generativeqc.experimental.array_api.tensordot": "generativeqc/experimental/array_api.py:tensordot",
     "generativeqc.experimental.array_api.tile": "generativeqc/experimental/array_api.py:tile",
-    "generativeqc.experimental.array_api.trace": "generativeqc_compiler/array_api/trace.py:trace",
+    "generativeqc.experimental.array_api.trace": "generative_compiler:trace",
     "generativeqc.experimental.array_api.tril": "generativeqc/experimental/array_api.py:tril",
     "generativeqc.experimental.array_api.triu": "generativeqc/experimental/array_api.py:triu",
     "generativeqc.experimental.array_api.trunc": "generativeqc/experimental/array_api.py:trunc",
@@ -260,44 +260,44 @@
     "generativeqc.extensions.tensor": "generativeqc/extensions/tensor.py:<module>",
     "generativeqc.extensions.tensor.API_VERSION": "generativeqc/extensions/tensor.py:API_VERSION",
     "generativeqc.extensions.tensor.CompiledTensorProgram": "generativeqc/extensions/tensor.py:CompiledTensorProgram",
-    "generativeqc.extensions.tensor.DenseLayout": "generativeqc_compiler/common/layout.py:DenseLayout",
-    "generativeqc.extensions.tensor.Index": "generativeqc_compiler/tensor/types.py:Index",
-    "generativeqc.extensions.tensor.IndexSpace": "generativeqc_compiler/tensor/types.py:IndexSpace",
-    "generativeqc.extensions.tensor.Node": "generativeqc_compiler/tensor/ir.py:Node",
-    "generativeqc.extensions.tensor.PRIMITIVE_VERSION": "generativeqc_compiler/tensor/program.py:PRIMITIVE_VERSION",
-    "generativeqc.extensions.tensor.PackedLayout": "generativeqc_compiler/tensor/packing.py:PackedLayout",
-    "generativeqc.extensions.tensor.Program": "generativeqc_compiler/tensor/program.py:Program",
-    "generativeqc.extensions.tensor.SCHEMA_VERSION": "generativeqc_compiler/tensor/program.py:VERSION",
-    "generativeqc.extensions.tensor.Symmetry": "generativeqc_compiler/tensor/types.py:Symmetry",
-    "generativeqc.extensions.tensor.TensorSpec": "generativeqc_compiler/tensor/types.py:TensorSpec",
-    "generativeqc.extensions.tensor.add": "generativeqc_compiler/tensor/ir.py:add",
-    "generativeqc.extensions.tensor.broadcast": "generativeqc_compiler/tensor/ir.py:broadcast",
-    "generativeqc.extensions.tensor.capabilities": "generativeqc_compiler/tensor/autodiff.py:capabilities",
+    "generativeqc.extensions.tensor.DenseLayout": "generative_compiler:DenseLayout",
+    "generativeqc.extensions.tensor.Index": "generative_compiler:Index",
+    "generativeqc.extensions.tensor.IndexSpace": "generative_compiler:IndexSpace",
+    "generativeqc.extensions.tensor.Node": "generative_compiler:Node",
+    "generativeqc.extensions.tensor.PRIMITIVE_VERSION": "generative_compiler:PRIMITIVE_VERSION",
+    "generativeqc.extensions.tensor.PackedLayout": "generative_compiler:PackedLayout",
+    "generativeqc.extensions.tensor.Program": "generative_compiler:Program",
+    "generativeqc.extensions.tensor.SCHEMA_VERSION": "generative_compiler:VERSION",
+    "generativeqc.extensions.tensor.Symmetry": "generative_compiler:Symmetry",
+    "generativeqc.extensions.tensor.TensorSpec": "generative_compiler:TensorSpec",
+    "generativeqc.extensions.tensor.add": "generative_compiler:add",
+    "generativeqc.extensions.tensor.broadcast": "generative_compiler:broadcast",
+    "generativeqc.extensions.tensor.capabilities": "generative_compiler:capabilities",
     "generativeqc.extensions.tensor.compile": "generativeqc/extensions/tensor.py:compile",
     "generativeqc.extensions.tensor.compile_capabilities": "generativeqc/extensions/tensor.py:compile_capabilities",
-    "generativeqc.extensions.tensor.constant": "generativeqc_compiler/tensor/ir.py:constant",
-    "generativeqc.extensions.tensor.divide": "generativeqc_compiler/tensor/ir.py:divide",
-    "generativeqc.extensions.tensor.dot_test": "generativeqc_compiler/tensor/autodiff.py:dot_test",
-    "generativeqc.extensions.tensor.einsum": "generativeqc_compiler/tensor/ir.py:einsum",
-    "generativeqc.extensions.tensor.execute": "generativeqc_compiler/tensor/interpreter.py:execute",
-    "generativeqc.extensions.tensor.exp": "generativeqc_compiler/tensor/ir.py:exp",
-    "generativeqc.extensions.tensor.gather": "generativeqc_compiler/tensor/ir.py:gather",
-    "generativeqc.extensions.tensor.input_tensor": "generativeqc_compiler/tensor/ir.py:input_tensor",
+    "generativeqc.extensions.tensor.constant": "generative_compiler:constant",
+    "generativeqc.extensions.tensor.divide": "generative_compiler:divide",
+    "generativeqc.extensions.tensor.dot_test": "generative_compiler:dot_test",
+    "generativeqc.extensions.tensor.einsum": "generative_compiler:einsum",
+    "generativeqc.extensions.tensor.execute": "generative_compiler:execute",
+    "generativeqc.extensions.tensor.exp": "generative_compiler:exp",
+    "generativeqc.extensions.tensor.gather": "generative_compiler:gather",
+    "generativeqc.extensions.tensor.input_tensor": "generative_compiler:input_tensor",
     "generativeqc.extensions.tensor.inspect": "generativeqc/extensions/tensor.py:inspect",
-    "generativeqc.extensions.tensor.jvp": "generativeqc_compiler/tensor/autodiff.py:jvp",
-    "generativeqc.extensions.tensor.linearize": "generativeqc_compiler/tensor/ad_program.py:linearize",
-    "generativeqc.extensions.tensor.log": "generativeqc_compiler/tensor/ir.py:log",
-    "generativeqc.extensions.tensor.multiply": "generativeqc_compiler/tensor/ir.py:multiply",
-    "generativeqc.extensions.tensor.optimize": "generativeqc_compiler/tensor/optimize.py:optimize",
-    "generativeqc.extensions.tensor.power": "generativeqc_compiler/tensor/ir.py:power",
-    "generativeqc.extensions.tensor.reduce_sum": "generativeqc_compiler/tensor/ir.py:reduce_sum",
-    "generativeqc.extensions.tensor.reshape": "generativeqc_compiler/tensor/ir.py:reshape",
-    "generativeqc.extensions.tensor.scaled_bilinear": "generativeqc_compiler/tensor/ir.py:scaled_bilinear",
-    "generativeqc.extensions.tensor.slice_tensor": "generativeqc_compiler/tensor/ir.py:slice_tensor",
-    "generativeqc.extensions.tensor.sqrt": "generativeqc_compiler/tensor/ir.py:sqrt",
-    "generativeqc.extensions.tensor.transpose": "generativeqc_compiler/tensor/ir.py:transpose",
-    "generativeqc.extensions.tensor.transpose_program": "generativeqc_compiler/tensor/ad_program.py:transpose_program",
-    "generativeqc.extensions.tensor.vjp": "generativeqc_compiler/tensor/autodiff.py:vjp",
+    "generativeqc.extensions.tensor.jvp": "generative_compiler:jvp",
+    "generativeqc.extensions.tensor.linearize": "generative_compiler:linearize",
+    "generativeqc.extensions.tensor.log": "generative_compiler:log",
+    "generativeqc.extensions.tensor.multiply": "generative_compiler:multiply",
+    "generativeqc.extensions.tensor.optimize": "generative_compiler:optimize",
+    "generativeqc.extensions.tensor.power": "generative_compiler:power",
+    "generativeqc.extensions.tensor.reduce_sum": "generative_compiler:reduce_sum",
+    "generativeqc.extensions.tensor.reshape": "generative_compiler:reshape",
+    "generativeqc.extensions.tensor.scaled_bilinear": "generative_compiler:scaled_bilinear",
+    "generativeqc.extensions.tensor.slice_tensor": "generative_compiler:slice_tensor",
+    "generativeqc.extensions.tensor.sqrt": "generative_compiler:sqrt",
+    "generativeqc.extensions.tensor.transpose": "generative_compiler:transpose",
+    "generativeqc.extensions.tensor.transpose_program": "generative_compiler:transpose_program",
+    "generativeqc.extensions.tensor.vjp": "generative_compiler:vjp",
     "generativeqc.extensions.xc": "generativeqc/extensions/xc.py:<module>",
     "generativeqc.extensions.xc.API_VERSION": "generativeqc/extensions/xc.py:API_VERSION",
     "generativeqc.extensions.xc.Coefficient": "generativeqc/extensions/xc.py:Coefficient",
@@ -358,12 +358,12 @@
     "generativeqc.phonons.cell_origin_fc_to_dynamical_matrix": "generativeqc/phonons.py:cell_origin_fc_to_dynamical_matrix",
     "generativeqc.phonons.compute_periodic_force_constants": "generativeqc/phonons.py:compute_periodic_force_constants",
     "generativeqc.phonons.compute_periodic_hvp": "generativeqc/phonons.py:compute_periodic_hvp",
-    "generativeqc.resources_planning.ResourceCandidate": "generativeqc_compiler/common/resources.py:ResourceCandidate",
-    "generativeqc.resources_planning.ResourceEstimate": "generativeqc_compiler/common/resources.py:ResourceEstimate",
-    "generativeqc.resources_planning.ResourceIdentity": "generativeqc_compiler/common/resources.py:ResourceIdentity",
-    "generativeqc.resources_planning.ResourcePlan": "generativeqc_compiler/common/resources.py:ResourcePlan",
-    "generativeqc.resources_planning.ResourceRequest": "generativeqc_compiler/common/resources.py:ResourceRequest",
-    "generativeqc.resources_planning.ResourceSession": "generativeqc_compiler/common/resources.py:ResourceSession",
+    "generativeqc.resources_planning.ResourceCandidate": "generative_compiler:ResourceCandidate",
+    "generativeqc.resources_planning.ResourceEstimate": "generative_compiler:ResourceEstimate",
+    "generativeqc.resources_planning.ResourceIdentity": "generative_compiler:ResourceIdentity",
+    "generativeqc.resources_planning.ResourcePlan": "generative_compiler:ResourcePlan",
+    "generativeqc.resources_planning.ResourceRequest": "generative_compiler:ResourceRequest",
+    "generativeqc.resources_planning.ResourceSession": "generative_compiler:ResourceSession",
     "generativeqc.resources_planning.plan_resources": "generativeqc/resources_planning.py:plan_resources",
     "generativeqc.response_operator.CPKSResponseOperator": "generativeqc/response_operator.py:CPKSResponseOperator",
     "generativeqc.response_operator.DenseMatrixResponseOperator": "generativeqc/response_operator.py:DenseMatrixResponseOperator",
@@ -7330,14 +7330,14 @@
         "backends": "docs/user/electronic_properties.md#python-electronic-backends"
       }
     },
-    "generativeqc_compiler/array_api/array.py:ExactScalar": {
+    "generative_compiler:ExactScalar": {
       "kind": "type",
       "profile": "type",
       "facets": {
         "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray": {
+    "generative_compiler:SymbolicArray": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7346,7 +7346,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.T": {
+    "generative_compiler:SymbolicArray.T": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7356,7 +7356,7 @@
         "ownership": "docs/reference/python_contracts.md#python-array-ownership"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__add__": {
+    "generative_compiler:SymbolicArray.__add__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7366,7 +7366,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__and__": {
+    "generative_compiler:SymbolicArray.__and__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7376,7 +7376,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__bool__": {
+    "generative_compiler:SymbolicArray.__bool__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7386,7 +7386,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__eq__": {
+    "generative_compiler:SymbolicArray.__eq__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7396,7 +7396,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__ge__": {
+    "generative_compiler:SymbolicArray.__ge__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7406,7 +7406,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__getitem__": {
+    "generative_compiler:SymbolicArray.__getitem__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7416,7 +7416,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__gt__": {
+    "generative_compiler:SymbolicArray.__gt__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7426,7 +7426,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__invert__": {
+    "generative_compiler:SymbolicArray.__invert__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7436,7 +7436,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__le__": {
+    "generative_compiler:SymbolicArray.__le__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7446,7 +7446,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__lt__": {
+    "generative_compiler:SymbolicArray.__lt__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7456,7 +7456,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__matmul__": {
+    "generative_compiler:SymbolicArray.__matmul__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7466,7 +7466,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__mul__": {
+    "generative_compiler:SymbolicArray.__mul__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7476,7 +7476,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__ne__": {
+    "generative_compiler:SymbolicArray.__ne__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7486,7 +7486,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__neg__": {
+    "generative_compiler:SymbolicArray.__neg__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7496,7 +7496,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__or__": {
+    "generative_compiler:SymbolicArray.__or__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7506,7 +7506,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__pos__": {
+    "generative_compiler:SymbolicArray.__pos__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7516,7 +7516,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__post_init__": {
+    "generative_compiler:SymbolicArray.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -7525,7 +7525,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__pow__": {
+    "generative_compiler:SymbolicArray.__pow__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7535,7 +7535,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__radd__": {
+    "generative_compiler:SymbolicArray.__radd__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7545,7 +7545,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rand__": {
+    "generative_compiler:SymbolicArray.__rand__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7555,7 +7555,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rmatmul__": {
+    "generative_compiler:SymbolicArray.__rmatmul__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7565,7 +7565,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rmul__": {
+    "generative_compiler:SymbolicArray.__rmul__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7575,7 +7575,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__ror__": {
+    "generative_compiler:SymbolicArray.__ror__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7585,7 +7585,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rsub__": {
+    "generative_compiler:SymbolicArray.__rsub__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7595,7 +7595,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__rtruediv__": {
+    "generative_compiler:SymbolicArray.__rtruediv__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7605,7 +7605,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__sub__": {
+    "generative_compiler:SymbolicArray.__sub__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7615,7 +7615,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.__truediv__": {
+    "generative_compiler:SymbolicArray.__truediv__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7625,14 +7625,14 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.dtype": {
+    "generative_compiler:SymbolicArray.dtype": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.mT": {
+    "generative_compiler:SymbolicArray.mT": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7642,49 +7642,49 @@
         "ownership": "docs/reference/python_contracts.md#python-array-ownership"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.ndim": {
+    "generative_compiler:SymbolicArray.ndim": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.shape": {
+    "generative_compiler:SymbolicArray.shape": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/array.py:SymbolicArray.size": {
+    "generative_compiler:SymbolicArray.size": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/capabilities.py:FRONTEND_VERSION": {
+    "generative_compiler:FRONTEND_VERSION": {
       "kind": "constant",
       "profile": "constant",
       "facets": {
         "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
       }
     },
-    "generativeqc_compiler/array_api/capabilities.py:SUPPORTED_FUNCTIONS": {
+    "generative_compiler:SUPPORTED_FUNCTIONS": {
       "kind": "constant",
       "profile": "constant",
       "facets": {
         "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
       }
     },
-    "generativeqc_compiler/array_api/interop.py:DLPACK_INTEROP_VERSION": {
+    "generative_compiler:DLPACK_INTEROP_VERSION": {
       "kind": "constant",
       "profile": "constant",
       "facets": {
         "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
       }
     },
-    "generativeqc_compiler/array_api/interop.py:DLPackDevice": {
+    "generative_compiler:DLPackDevice": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7693,14 +7693,14 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/interop.py:DLPackDevice.as_tuple": {
+    "generative_compiler:DLPackDevice.as_tuple": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/interop.py:DLPackImport": {
+    "generative_compiler:DLPackImport": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7709,21 +7709,21 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/interop.py:DLPackImport.zero_copy": {
+    "generative_compiler:DLPackImport.zero_copy": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/interop.py:DLPackInteropError": {
+    "generative_compiler:DLPackInteropError": {
       "kind": "class",
       "profile": "exception",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/array_api/interop.py:dlpack_device": {
+    "generative_compiler:dlpack_device": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7733,7 +7733,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/interop.py:import_dlpack": {
+    "generative_compiler:import_dlpack": {
       "kind": "function",
       "profile": "execution",
       "facets": {
@@ -7744,7 +7744,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/trace.py:input_array": {
+    "generative_compiler:input_array": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7754,7 +7754,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/array_api/trace.py:trace": {
+    "generative_compiler:trace": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7764,7 +7764,7 @@
         "values": "docs/reference/python_contracts.md#python-array-values"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout": {
+    "generative_compiler:DenseLayout": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7773,7 +7773,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.__post_init__": {
+    "generative_compiler:DenseLayout.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -7782,14 +7782,14 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.element_strides": {
+    "generative_compiler:DenseLayout.element_strides": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.equivalent": {
+    "generative_compiler:DenseLayout.equivalent": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7799,21 +7799,21 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.identity": {
+    "generative_compiler:DenseLayout.identity": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.is_c_contiguous": {
+    "generative_compiler:DenseLayout.is_c_contiguous": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.logical_index": {
+    "generative_compiler:DenseLayout.logical_index": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7823,7 +7823,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.physical_index": {
+    "generative_compiler:DenseLayout.physical_index": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7833,7 +7833,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.storage_bytes": {
+    "generative_compiler:DenseLayout.storage_bytes": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7843,21 +7843,21 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.storage_elements": {
+    "generative_compiler:DenseLayout.storage_elements": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.to_payload": {
+    "generative_compiler:DenseLayout.to_payload": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/layout.py:DenseLayout.transpose": {
+    "generative_compiler:DenseLayout.transpose": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -7867,14 +7867,14 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceAllocationError": {
+    "generative_compiler:ResourceAllocationError": {
       "kind": "class",
       "profile": "exception",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceAllocationError.__init__": {
+    "generative_compiler:ResourceAllocationError.__init__": {
       "kind": "function",
       "profile": "resource",
       "facets": {
@@ -7884,7 +7884,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceBudget": {
+    "generative_compiler:ResourceBudget": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7893,7 +7893,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceBudget.__post_init__": {
+    "generative_compiler:ResourceBudget.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -7902,7 +7902,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceBudget.limits": {
+    "generative_compiler:ResourceBudget.limits": {
       "kind": "function",
       "profile": "resource",
       "facets": {
@@ -7912,14 +7912,14 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceBudget.to_dict": {
+    "generative_compiler:ResourceBudget.to_dict": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceCandidate": {
+    "generative_compiler:ResourceCandidate": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7928,7 +7928,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceCandidate.__post_init__": {
+    "generative_compiler:ResourceCandidate.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -7937,7 +7937,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceEstimate": {
+    "generative_compiler:ResourceEstimate": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7946,7 +7946,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceEstimate.__post_init__": {
+    "generative_compiler:ResourceEstimate.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -7955,7 +7955,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceIdentity": {
+    "generative_compiler:ResourceIdentity": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7964,7 +7964,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceIdentity.__post_init__": {
+    "generative_compiler:ResourceIdentity.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -7973,14 +7973,14 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceIdentity.identity": {
+    "generative_compiler:ResourceIdentity.identity": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan": {
+    "generative_compiler:ResourcePlan": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -7989,7 +7989,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan.__post_init__": {
+    "generative_compiler:ResourcePlan.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -7998,14 +7998,14 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan.estimates": {
+    "generative_compiler:ResourcePlan.estimates": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan.from_dict": {
+    "generative_compiler:ResourcePlan.from_dict": {
       "kind": "function",
       "profile": "resource",
       "facets": {
@@ -8015,21 +8015,21 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan.identity": {
+    "generative_compiler:ResourcePlan.identity": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan.peak_bytes": {
+    "generative_compiler:ResourcePlan.peak_bytes": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan.require_feasible": {
+    "generative_compiler:ResourcePlan.require_feasible": {
       "kind": "function",
       "profile": "resource",
       "facets": {
@@ -8039,21 +8039,21 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan.resident_bytes": {
+    "generative_compiler:ResourcePlan.resident_bytes": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourcePlan.to_dict": {
+    "generative_compiler:ResourcePlan.to_dict": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceRequest": {
+    "generative_compiler:ResourceRequest": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -8062,7 +8062,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceRequest.__post_init__": {
+    "generative_compiler:ResourceRequest.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -8071,7 +8071,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceSession": {
+    "generative_compiler:ResourceSession": {
       "kind": "class",
       "profile": "execution",
       "facets": {
@@ -8082,7 +8082,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceSession.__enter__": {
+    "generative_compiler:ResourceSession.__enter__": {
       "kind": "function",
       "profile": "lifecycle",
       "facets": {
@@ -8091,7 +8091,7 @@
         "ownership": "docs/reference/python_contracts.md#python-resources-ownership"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceSession.__exit__": {
+    "generative_compiler:ResourceSession.__exit__": {
       "kind": "function",
       "profile": "lifecycle",
       "facets": {
@@ -8100,7 +8100,7 @@
         "ownership": "docs/reference/python_contracts.md#python-resources-ownership"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceSession.__init__": {
+    "generative_compiler:ResourceSession.__init__": {
       "kind": "function",
       "profile": "execution",
       "facets": {
@@ -8111,7 +8111,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceSession.advance": {
+    "generative_compiler:ResourceSession.advance": {
       "kind": "function",
       "profile": "execution",
       "facets": {
@@ -8122,7 +8122,7 @@
         "values": "docs/reference/python_contracts.md#python-resources-values"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceSession.close": {
+    "generative_compiler:ResourceSession.close": {
       "kind": "function",
       "profile": "lifecycle",
       "facets": {
@@ -8131,7 +8131,7 @@
         "ownership": "docs/reference/python_contracts.md#python-resources-ownership"
       }
     },
-    "generativeqc_compiler/common/resources.py:ResourceSession.provider": {
+    "generative_compiler:ResourceSession.provider": {
       "kind": "function",
       "profile": "execution",
       "facets": {
@@ -8501,7 +8501,7 @@
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/ad_program.py:linearize": {
+    "generative_compiler:linearize": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8511,7 +8511,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ad_program.py:transpose_program": {
+    "generative_compiler:transpose_program": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8521,7 +8521,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/autodiff.py:capabilities": {
+    "generative_compiler:capabilities": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8531,7 +8531,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/autodiff.py:dot_test": {
+    "generative_compiler:dot_test": {
       "kind": "function",
       "profile": "execution",
       "facets": {
@@ -8542,7 +8542,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/autodiff.py:jvp": {
+    "generative_compiler:jvp": {
       "kind": "function",
       "profile": "execution",
       "facets": {
@@ -8553,7 +8553,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/autodiff.py:vjp": {
+    "generative_compiler:vjp": {
       "kind": "function",
       "profile": "execution",
       "facets": {
@@ -8564,7 +8564,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/interpreter.py:execute": {
+    "generative_compiler:execute": {
       "kind": "function",
       "profile": "execution",
       "facets": {
@@ -8575,7 +8575,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:Node": {
+    "generative_compiler:Node": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -8584,7 +8584,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:Node.__post_init__": {
+    "generative_compiler:Node.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -8593,14 +8593,14 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:Node.attrs": {
+    "generative_compiler:Node.attrs": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:add": {
+    "generative_compiler:add": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8610,7 +8610,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:broadcast": {
+    "generative_compiler:broadcast": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8620,7 +8620,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:constant": {
+    "generative_compiler:constant": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8630,7 +8630,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:divide": {
+    "generative_compiler:divide": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8640,7 +8640,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:einsum": {
+    "generative_compiler:einsum": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8650,7 +8650,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:exp": {
+    "generative_compiler:exp": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8660,7 +8660,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:gather": {
+    "generative_compiler:gather": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8670,7 +8670,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:input_tensor": {
+    "generative_compiler:input_tensor": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8680,7 +8680,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:log": {
+    "generative_compiler:log": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8690,7 +8690,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:multiply": {
+    "generative_compiler:multiply": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8700,7 +8700,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:power": {
+    "generative_compiler:power": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8710,7 +8710,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:reduce_sum": {
+    "generative_compiler:reduce_sum": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8720,7 +8720,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:reshape": {
+    "generative_compiler:reshape": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8730,7 +8730,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:scaled_bilinear": {
+    "generative_compiler:scaled_bilinear": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8740,7 +8740,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:slice_tensor": {
+    "generative_compiler:slice_tensor": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8750,7 +8750,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:sqrt": {
+    "generative_compiler:sqrt": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8760,7 +8760,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/ir.py:transpose": {
+    "generative_compiler:transpose": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8770,7 +8770,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/optimize.py:optimize": {
+    "generative_compiler:optimize": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8780,7 +8780,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout": {
+    "generative_compiler:PackedLayout": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -8789,7 +8789,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.__init__": {
+    "generative_compiler:PackedLayout.__init__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8799,7 +8799,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.from_payload": {
+    "generative_compiler:PackedLayout.from_payload": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8809,7 +8809,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.from_spec": {
+    "generative_compiler:PackedLayout.from_spec": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8819,7 +8819,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.inner_product": {
+    "generative_compiler:PackedLayout.inner_product": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8829,7 +8829,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.pack": {
+    "generative_compiler:PackedLayout.pack": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8839,7 +8839,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.pack_transpose": {
+    "generative_compiler:PackedLayout.pack_transpose": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8849,21 +8849,21 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.size": {
+    "generative_compiler:PackedLayout.size": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.to_payload": {
+    "generative_compiler:PackedLayout.to_payload": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.unpack": {
+    "generative_compiler:PackedLayout.unpack": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8873,7 +8873,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/packing.py:PackedLayout.unpack_transpose": {
+    "generative_compiler:PackedLayout.unpack_transpose": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8883,14 +8883,14 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/program.py:PRIMITIVE_VERSION": {
+    "generative_compiler:PRIMITIVE_VERSION": {
       "kind": "constant",
       "profile": "constant",
       "facets": {
         "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program": {
+    "generative_compiler:Program": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -8899,7 +8899,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.__init__": {
+    "generative_compiler:Program.__init__": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8909,21 +8909,21 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.debug_names": {
+    "generative_compiler:Program.debug_names": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.dependency_order": {
+    "generative_compiler:Program.dependency_order": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.dumps": {
+    "generative_compiler:Program.dumps": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8933,7 +8933,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.from_payload": {
+    "generative_compiler:Program.from_payload": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8943,14 +8943,14 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.live_nodes": {
+    "generative_compiler:Program.live_nodes": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.loads": {
+    "generative_compiler:Program.loads": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8960,7 +8960,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.logical_hash": {
+    "generative_compiler:Program.logical_hash": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -8970,35 +8970,35 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.nodes": {
+    "generative_compiler:Program.nodes": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.provenance": {
+    "generative_compiler:Program.provenance": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/program.py:Program.to_payload": {
+    "generative_compiler:Program.to_payload": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/program.py:VERSION": {
+    "generative_compiler:VERSION": {
       "kind": "constant",
       "profile": "constant",
       "facets": {
         "behavior": "docs/reference/python_contracts.md#python-constants-behavior"
       }
     },
-    "generativeqc_compiler/tensor/types.py:Index": {
+    "generative_compiler:Index": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -9007,7 +9007,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:Index.__post_init__": {
+    "generative_compiler:Index.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -9016,7 +9016,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:Index.coordinate": {
+    "generative_compiler:Index.coordinate": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -9026,21 +9026,21 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:Index.domain": {
+    "generative_compiler:Index.domain": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/types.py:Index.extent": {
+    "generative_compiler:Index.extent": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/types.py:IndexSpace": {
+    "generative_compiler:IndexSpace": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -9049,7 +9049,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:IndexSpace.__post_init__": {
+    "generative_compiler:IndexSpace.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -9058,7 +9058,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:Symmetry": {
+    "generative_compiler:Symmetry": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -9067,7 +9067,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:Symmetry.__post_init__": {
+    "generative_compiler:Symmetry.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -9076,7 +9076,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec": {
+    "generative_compiler:TensorSpec": {
       "kind": "class",
       "profile": "record",
       "facets": {
@@ -9085,7 +9085,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec.__post_init__": {
+    "generative_compiler:TensorSpec.__post_init__": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -9094,21 +9094,21 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec.is_complex": {
+    "generative_compiler:TensorSpec.is_complex": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec.itemsize": {
+    "generative_compiler:TensorSpec.itemsize": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec.real_dtype": {
+    "generative_compiler:TensorSpec.real_dtype": {
       "kind": "function",
       "profile": "validation",
       "facets": {
@@ -9117,7 +9117,7 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec.result": {
+    "generative_compiler:TensorSpec.result": {
       "kind": "function",
       "profile": "transformation",
       "facets": {
@@ -9127,21 +9127,21 @@
         "values": "docs/reference/python_contracts.md#python-tensor-values"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec.shape": {
+    "generative_compiler:TensorSpec.shape": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec.signature": {
+    "generative_compiler:TensorSpec.signature": {
       "kind": "function",
       "profile": "accessor",
       "facets": {
         "behavior": "docstring"
       }
     },
-    "generativeqc_compiler/tensor/types.py:TensorSpec.size": {
+    "generative_compiler:TensorSpec.size": {
       "kind": "function",
       "profile": "accessor",
       "facets": {

@@ -162,10 +162,17 @@ def test_array_api_mlip_bridge_forces_and_charge_spin_states(
     cpp_path = tmp_path / f"toy_mlip_{weight_storage_dtype}.cpp"
     cpp_path.write_text(bundle.cpp_source + "\n" + bridge_cpp, encoding="utf-8")
 
+    from generative_compiler.common.paths import asset_path as compiler_asset_path
+
     so = required_native_cxx.build_shared(
         [cpp_path],
         tmp_path / f"toy_mlip_{weight_storage_dtype}.so",
-        compile_args=["-std=c++17", "-O2", "-I", str(ROOT / "src" / "tensor")],
+        compile_args=[
+            "-std=c++17",
+            "-O2",
+            "-I",
+            str(compiler_asset_path("src/tensor/cpu_resident_runtime.hpp").parent),
+        ],
     )
     lib = ctypes.CDLL(str(so))
     lib.mlip_create.restype = ctypes.c_void_p
@@ -432,10 +439,17 @@ def test_dynamic_mean_forward_and_reverse_ad_at_runtime_extent(
     )
     cpp_path = tmp_path / "dyn_mean.cpp"
     cpp_path.write_text(bundle.cpp_source, encoding="utf-8")
+    from generative_compiler.common.paths import asset_path as compiler_asset_path
+
     so = required_native_cxx.build_shared(
         [cpp_path],
         tmp_path / "dyn_mean.so",
-        compile_args=["-std=c++17", "-O2", "-I", str(ROOT / "src" / "tensor")],
+        compile_args=[
+            "-std=c++17",
+            "-O2",
+            "-I",
+            str(compiler_asset_path("src/tensor/cpu_resident_runtime.hpp").parent),
+        ],
     )
     lib = ctypes.CDLL(str(so))
     lib.dmean_model_create.restype = ctypes.c_void_p

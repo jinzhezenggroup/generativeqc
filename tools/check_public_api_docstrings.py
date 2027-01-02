@@ -75,7 +75,13 @@ def _external_compiler_root() -> Path | None:
 
 
 def _logical_source_path(path: Path, source_root: Path) -> str:
-    """Format a declaration path relative to ``source_root`` or standalone compiler."""
+    """Format a declaration path relative to ``source_root`` or external compiler.
+
+    Declarations owned by the standalone ``generative-compiler`` package are
+    keyed by package name (``generative_compiler``) rather than internal file
+    layout so upstream internal refactoring never breaks QC API contracts while
+    every re-exported symbol and docstring remains strictly audited.
+    """
     try:
         return path.relative_to(source_root).as_posix()
     except ValueError:
@@ -83,7 +89,7 @@ def _logical_source_path(path: Path, source_root: Path) -> str:
         if compiler_root is not None:
             resolved = path.resolve()
             if resolved.is_relative_to(compiler_root):
-                return f"generativeqc_compiler/{resolved.relative_to(compiler_root).as_posix()}"
+                return "generative_compiler"
         raise
 
 
