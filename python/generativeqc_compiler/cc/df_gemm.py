@@ -12,7 +12,7 @@ from string import ascii_letters
 
 from generative_compiler.tensor import Node, Program, einsum, optimize
 from generative_compiler.tensor.cuda_gemm import GemmContract, gemm_contract
-from generative_compiler.tensor.ir import _infer, transpose
+from generative_compiler.tensor.ir import infer_node_spec, transpose
 
 
 def _unwrap_transpose(
@@ -126,7 +126,7 @@ def pack_df_contractions(program: Program, *, allow_batch: bool = False) -> Prog
             else Node(
                 node.op,
                 inputs,
-                _infer(node.op, inputs, node.attrs, node.spec),
+                infer_node_spec(node.op, inputs, node.attrs, node.spec),
                 node.attributes,
             )
         )

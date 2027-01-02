@@ -11,7 +11,10 @@ import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.native_call import checked_native_call
 from generative_compiler.common.native_runtime import compile_runtime
-from generative_compiler.tensor.cuda_execute import _PREPARATION_LOCK, _Metrics
+from generative_compiler.tensor.cuda_execute import (
+    CUDA_PREPARATION_LOCK,
+    CudaRuntimeMetrics,
+)
 from generativeqc.profiles import file_hash
 
 from .reference import immutable
@@ -90,7 +93,7 @@ class CudaTransform:
         ]
         lib.posthf_cuda_metrics_v1.argtypes = [
             ct.c_void_p,
-            ct.POINTER(_Metrics),
+            ct.POINTER(CudaRuntimeMetrics),
             ct.c_char_p,
             ct.c_size_t,
         ]
@@ -103,7 +106,7 @@ class CudaTransform:
             ct.c_size_t,
         ]
         packed = np.concatenate([c.ravel() for c in coefficients])
-        with _PREPARATION_LOCK:
+        with CUDA_PREPARATION_LOCK:
             self._call(
                 "posthf_cuda_create_v1",
                 device_id,
@@ -166,7 +169,7 @@ class CudaTransform:
         """Measured owned allocations and synchronized section timings."""
         with self._lock:
             self._check_open()
-            record = _Metrics()
+            record = CudaRuntimeMetrics()
             self._call("posthf_cuda_metrics_v1", self._handle, ct.byref(record))
             versions = (ct.c_int * 3)()
             self._call("posthf_cuda_versions_v1", self._handle, versions)
@@ -178,7 +181,7 @@ class CudaTransform:
             }
 
     def close(self) -> None:
-        with self._lock, _PREPARATION_LOCK:
+        with self._lock, CUDA_PREPARATION_LOCK:
             if self._handle:
                 self._library.posthf_cuda_destroy_v1(self._handle)
                 self._handle = ct.c_void_p()

@@ -9,7 +9,10 @@ from pathlib import Path
 import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.arrays import immutable
-from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK, _Metrics
+from generative_compiler.common.cuda_runtime import (
+    CUDA_PREPARATION_LOCK,
+    CudaRuntimeMetrics,
+)
 from generative_compiler.common.native_call import checked_native_call
 from generative_compiler.common.native_runtime import compile_runtime
 from generative_compiler.common.provenance import canonical_hash, file_hash
@@ -160,10 +163,10 @@ class _NativePrefix:
         ]
         lib.posthf_cholesky_metrics_v1.argtypes = [
             ct.c_void_p,
-            ct.POINTER(_Metrics),
+            ct.POINTER(CudaRuntimeMetrics),
             *error,
         ]
-        with _PREPARATION_LOCK:
+        with CUDA_PREPARATION_LOCK:
             self.call(
                 "posthf_cholesky_create_v1",
                 device_id,
@@ -218,12 +221,12 @@ class _NativePrefix:
         return result
 
     def metrics(self) -> typing.Any:
-        value = _Metrics()
+        value = CudaRuntimeMetrics()
         self.call("posthf_cholesky_metrics_v1", self._handle, ct.byref(value))
         return {name: getattr(value, name) for name, _ in value._fields_}
 
     def close(self) -> None:
-        with _PREPARATION_LOCK:
+        with CUDA_PREPARATION_LOCK:
             if self._handle:
                 self._library.posthf_cholesky_destroy_v1(self._handle)
                 self._handle = ct.c_void_p()

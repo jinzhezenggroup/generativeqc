@@ -31,7 +31,7 @@ from generative_compiler.tensor import (
     transpose,
     transpose_program,
 )
-from generative_compiler.tensor.ad_program import _rebuild
+from generative_compiler.tensor.ad_program import substitute_program
 
 from generativeqc_compiler.cc.uccsd_equations import build_program
 from generativeqc_compiler.cc.uccsd_layout import BLOCK_NAMES, UCCSDLayout
@@ -297,7 +297,7 @@ def build_lagrangian_programs(
         if binding.spec.shape != node.spec.shape:
             raise ValueError("UCCSD physical binding populations disagree")
         replacements[node] = reshape(binding, node.spec.indices)
-    bound = _rebuild(cc, replacements)
+    bound = substitute_program(cc, replacements)
     primal = Program(
         {
             **bound.outputs,

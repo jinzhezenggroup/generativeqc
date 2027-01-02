@@ -10,7 +10,7 @@ from pathlib import Path
 import generativeqc_compiler  # noqa: F401
 import numpy as np
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK
+from generative_compiler.common.cuda_runtime import CUDA_PREPARATION_LOCK
 from generative_compiler.common.native_runtime import compile_runtime
 from generative_compiler.common.provenance import file_hash
 from generativeqc_compiler.common.paths import asset_path
@@ -160,7 +160,7 @@ class CudaHVPAccumulator:
             ct.POINTER(_Diagnostics),
             *tail,
         ]
-        with _PREPARATION_LOCK:
+        with CUDA_PREPARATION_LOCK:
             self._call(
                 "create",
                 device_id,
@@ -301,7 +301,7 @@ class CudaHVPAccumulator:
             return {name: int(getattr(record, name)) for name, _ in record._fields_}
 
     def close(self) -> None:
-        with self._lock, _PREPARATION_LOCK:
+        with self._lock, CUDA_PREPARATION_LOCK:
             if self._handle:
                 self._library.generativeqc_hvp_assembly_destroy_v1(self._handle)
                 self._handle = ct.c_void_p()
@@ -376,7 +376,7 @@ class CudaHessianAccumulator:
             ct.POINTER(_MatrixDiagnostics),
             *tail,
         ]
-        with _PREPARATION_LOCK:
+        with CUDA_PREPARATION_LOCK:
             self._call(
                 "create",
                 device_id,
@@ -441,7 +441,7 @@ class CudaHessianAccumulator:
             return {name: int(getattr(record, name)) for name, _ in record._fields_}
 
     def close(self) -> None:
-        with self._lock, _PREPARATION_LOCK:
+        with self._lock, CUDA_PREPARATION_LOCK:
             if self._handle:
                 self._library.generativeqc_hessian_assembly_destroy_v1(self._handle)
                 self._handle = ct.c_void_p()

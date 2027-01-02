@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from generative_compiler.tensor.ad_program import _rebuild, linearize
+from generative_compiler.tensor.ad_program import linearize, substitute_program
 from generative_compiler.tensor.ir import (
     Node,
     add,
@@ -83,7 +83,7 @@ def build_ks_cpks_maps(
             for node in density_jvp.nodes
             if node.op == "input" and node.attrs["name"] == "d_occupied"
         )
-        return _rebuild(density_jvp, {tangent: motion})
+        return substitute_program(density_jvp, {tangent: motion})
 
     metric = einsum(
         "up,pi->ui",
@@ -134,7 +134,7 @@ def build_ks_cpks_maps(
         for node in weights_jvp.nodes
         if node.op == "input" and node.attrs["name"].startswith("d_")
     }
-    weights_motion = _rebuild(weights_jvp, replacements)
+    weights_motion = substitute_program(weights_jvp, replacements)
     metric_density = density_motion(metric)
     final_density = density_motion(moving)
     rhs = add(

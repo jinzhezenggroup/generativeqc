@@ -22,7 +22,10 @@ from generative_compiler.tensor import (
     transpose,
     transpose_program,
 )
-from generative_compiler.tensor.ad_program import _derivative_input, _rebuild
+from generative_compiler.tensor.ad_program import (
+    derivative_input,
+    substitute_program,
+)
 
 
 def fitted_coulomb_energy(charge: Node, fitted_charge: Node) -> Node:
@@ -318,7 +321,7 @@ def df_second_programs(
                 "accepted_dressed", left_fitted.spec.indices
             )
         replacements.update(pair_replacements or {})
-        return _rebuild(program, replacements)
+        return substitute_program(program, replacements)
 
     energies = {}
     fock_terms = {}
@@ -422,7 +425,7 @@ def df_second_programs(
                 # legs contract dD B D once and reflect the sum.
                 half_dressed_motion = add(
                     _left_dressed(density, fitted_direction),
-                    _left_dressed(_derivative_input(density, "d_density"), fitted),
+                    _left_dressed(derivative_input(density, "d_density"), fitted),
                     coefficients=(1, 2),
                 )
                 raw_motion = _symmetric_pair(

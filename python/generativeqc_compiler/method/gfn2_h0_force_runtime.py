@@ -8,7 +8,10 @@ arithmetic so value and force endpoints share the same mathematical owner.
 
 from __future__ import annotations
 
-from generative_compiler.tensor.ad_program import _rebuild, transpose_program
+from generative_compiler.tensor.ad_program import (
+    substitute_program,
+    transpose_program,
+)
 from generative_compiler.tensor.ir import (
     Node,
     add,
@@ -194,7 +197,7 @@ def build_gfn2_h0_ao_update_program() -> Program:
     block_weight = _input("block_weight")
     primal = Program({"energy": multiply(density, multiply(overlap, factor))})
     derivative = transpose_program(primal, ("energy",), inputs=("overlap", "factor"))
-    bound = _rebuild(
+    bound = substitute_program(
         derivative.program,
         {
             node: _one()

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generative_compiler.common.cuda_runtime import _Metrics
+from generative_compiler.common.cuda_runtime import CudaRuntimeMetrics
 from generative_compiler.common.cuda_target import cuda_target_info
 from generative_compiler.tensor import (
     Index,
@@ -101,7 +101,7 @@ def test_resident_artifact_keeps_the_ordinary_abi(
     ]
     lib.tensor_probe.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
     error = ctypes.create_string_buffer(256)
-    metrics = _Metrics()
+    metrics = CudaRuntimeMetrics()
     owner = ctypes.c_void_p()
     assert lib.tensor_create(device, ctypes.byref(owner), error, len(error)) == 0
     assert lib.host_selected_device() == 0
@@ -235,7 +235,7 @@ def _assert_resident_abi(plan: typing.Any, lib: ctypes.CDLL) -> None:
     assert lib.resident_plan_identity().decode() == plan.identity + ":resident-abi-v1"
     assert lib.resident_abi() == 1
     error = ctypes.create_string_buffer(256)
-    metrics = _Metrics()
+    metrics = CudaRuntimeMetrics()
     result = ctypes.byref(metrics)
     capacity = plan.allocation_bytes
     owner = lib.host_owner(capacity, capacity - ALIGNMENT)
@@ -316,7 +316,7 @@ def test_resident_selection_failure_does_not_touch_owner(
     plan, lib = resident_host
     owner = lib.host_owner(plan.allocation_bytes, plan.allocation_bytes - ALIGNMENT)
     lib.host_owner_device(owner, 2)
-    error, metrics = ctypes.create_string_buffer(256), _Metrics()
+    error, metrics = ctypes.create_string_buffer(256), CudaRuntimeMetrics()
     before = lib.host_synchronizations(), lib.host_work_sequence()
     lib.host_fail_device(2)
     try:
@@ -414,7 +414,7 @@ def _assert_resident_spans(plan: typing.Any, lib: ctypes.CDLL) -> None:
                 assert ctypes.string_at(arena, capacity) == expected
 
         # Only the reserved status int may change during this kernel-free run.
-        metrics = _Metrics()
+        metrics = CudaRuntimeMetrics()
         assert (
             lib.resident_run(owner, 0, ctypes.byref(metrics), error, len(error)) == 0
         ), error.value
@@ -1070,7 +1070,7 @@ int generativeqc_resident_post_run(void* owner, int profile, Metrics* metrics, c
     profile = ctypes.c_int.in_dll(lib, "hook_profile")
     owner = lib.host_owner(plan.allocation_bytes, plan.allocation_bytes - ALIGNMENT)
     error = ctypes.create_string_buffer(256)
-    metrics = _Metrics()
+    metrics = CudaRuntimeMetrics()
     try:
         for code in (0, 37, -5, 19, 0):
             status.value = code
@@ -1270,7 +1270,7 @@ def test_resident_source_emits_graph_entry_point_and_runs_on_host_fixture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Resident ABI exposes resident_run_graph alongside resident_run."""
-    from generative_compiler.common.capture import _GraphMetrics
+    from generative_compiler.common.capture import GraphCaptureMetrics
 
     plan = plan_cuda(_transfer_program("two"), TARGET, max_bytes=1 << 26)
     source = resident_source(plan)
@@ -1294,8 +1294,8 @@ def test_resident_source_emits_graph_entry_point_and_runs_on_host_fixture(
     lib.resident_run_graph.argtypes = [
         ctypes.c_void_p,
         ctypes.c_int,
-        ctypes.POINTER(_Metrics),
-        ctypes.POINTER(_GraphMetrics),
+        ctypes.POINTER(CudaRuntimeMetrics),
+        ctypes.POINTER(GraphCaptureMetrics),
         ctypes.c_char_p,
         ctypes.c_size_t,
         ctypes.c_char_p,
@@ -1304,8 +1304,8 @@ def test_resident_source_emits_graph_entry_point_and_runs_on_host_fixture(
     lib.resident_run_graph.restype = ctypes.c_int
     error = ctypes.create_string_buffer(256)
     reason = ctypes.create_string_buffer(256)
-    metrics = _Metrics()
-    graph = _GraphMetrics()
+    metrics = CudaRuntimeMetrics()
+    graph = GraphCaptureMetrics()
     owner = ctypes.c_void_p()
     assert lib.tensor_create(0, ctypes.byref(owner), error, len(error)) == 0
     try:

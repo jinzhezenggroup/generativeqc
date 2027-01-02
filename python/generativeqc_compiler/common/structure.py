@@ -125,6 +125,85 @@ SCALAR_CLIENTS = {
 _COMPILER_PREFIXES = ("generativeqc_compiler.", "generative_compiler.")
 
 
+def _is_private_identifier(name: str) -> bool:
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
+def audit_external_compiler_public_api(
+    roots: typing.Iterable[Path],
+    *,
+    base_dir: Path | None = None,
+) -> list[str]:
+    """Reject private imports and private attribute accesses on ``generative_compiler``.
+
+    Downstream code in ``generativeqc`` must consume only public APIs exported
+    by ``generative_compiler``. If a needed capability is private upstream,
+    promote it cleanly in ``generative_compiler`` rather than reaching across
+    the package boundary.
+    """
+    errors: list[str] = []
+    for root in roots:
+        if not root.exists():
+            continue
+        files = [root] if root.is_file() else sorted(root.rglob("*.py"))
+        for path in files:
+            rel = (
+                path.relative_to(base_dir).as_posix()
+                if base_dir is not None and path.is_relative_to(base_dir)
+                else path.as_posix()
+            )
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            gc_aliases: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "generative_compiler" or alias.name.startswith(
+                            "generative_compiler."
+                        ):
+                            gc_aliases.add(alias.asname or alias.name.split(".")[0])
+                            if any(
+                                _is_private_identifier(part)
+                                for part in alias.name.split(".")
+                            ):
+                                errors.append(
+                                    f"{rel}:{node.lineno}: private generative_compiler module import {alias.name!r}"
+                                )
+                elif (
+                    isinstance(node, ast.ImportFrom)
+                    and node.level == 0
+                    and node.module is not None
+                    and (
+                        node.module == "generative_compiler"
+                        or node.module.startswith("generative_compiler.")
+                    )
+                ):
+                    if any(
+                        _is_private_identifier(part) for part in node.module.split(".")
+                    ):
+                        errors.append(
+                            f"{rel}:{node.lineno}: private generative_compiler module import {node.module!r}"
+                        )
+                    for alias in node.names:
+                        if _is_private_identifier(alias.name):
+                            errors.append(
+                                f"{rel}:{node.lineno}: private generative_compiler symbol import {node.module}.{alias.name}"
+                            )
+                        elif alias.name != "*":
+                            gc_aliases.add(alias.asname or alias.name)
+            if gc_aliases:
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, ast.Attribute)
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id in gc_aliases
+                        and _is_private_identifier(node.attr)
+                    ):
+                        errors.append(
+                            f"{rel}:{node.lineno}: private generative_compiler attribute access {node.value.id}.{node.attr}"
+                        )
+    return errors
+
+
 def audit_structure(package: Path = PACKAGE) -> dict:
     """Report forbidden import edges and module sizes without importing code.
 

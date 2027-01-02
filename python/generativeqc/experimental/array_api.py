@@ -33,6 +33,7 @@ from generative_compiler.array_api import (
     capabilities as _compiler_capabilities,
 )
 from generative_compiler.array_api import namespace as _namespace
+from generative_compiler.array_api import validation as _validation
 from generative_compiler.array_api.trace import active_capture as _active_capture
 from generative_compiler.tensor import (
     Index,
@@ -1040,7 +1041,7 @@ def stop_gradient(x: object) -> typing.Any:
 
 def _generic_spec(array: np.ndarray, *, differentiable: builtins.bool) -> TensorSpec:
     return TensorSpec(
-        _namespace._generic_indices(tuple(int(extent) for extent in array.shape)),
+        _validation.generic_indices(tuple(int(extent) for extent in array.shape)),
         dtype=array.dtype.name,
         role="parameter" if differentiable else "input",
         differentiable=differentiable,

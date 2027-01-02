@@ -3,7 +3,10 @@
 import ctypes
 import typing
 
-from generative_compiler.common.resources import ResourceAllocationError, _account
+from generative_compiler.common.resources import (
+    ResourceAllocationError,
+    account_resource_lifetimes,
+)
 
 
 def _copy_plan_payload(value: typing.Any) -> typing.Any:
@@ -274,7 +277,9 @@ class NativeDeviceLedger:
                 for estimate in estimates
                 if estimate.accounting != "runtime_allowance"
             )
-            self.limit = _account(admitted)[0].get(f"device:{self.device}", 0)
+            self.limit = account_resource_lifetimes(admitted)[0].get(
+                f"device:{self.device}", 0
+            )
             library.generativeqc_resource_ledger_create_v1.argtypes = [
                 ctypes.c_size_t,
                 ctypes.c_int,
@@ -317,7 +322,7 @@ class NativeDeviceLedger:
             if len(devices) != 1:
                 raise ValueError("native D4 capacity requires one visible device")
             device = devices.pop()
-            cap = _account(estimates)[0][f"device:{device}"]
+            cap = account_resource_lifetimes(estimates)[0][f"device:{device}"]
             rows = (_native.DeviceResourceBuffer * 1)(
                 _native.DeviceResourceBuffer(cap, 4, device, 0, 0, 0)
             )

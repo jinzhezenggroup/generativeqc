@@ -88,12 +88,12 @@ def _combine(primal: Program, derivative: Program) -> Program:
         # Fixed-mask derivatives freeze real feeds as non-differentiable execution
         # data. Rebuild the primal against those same canonical inputs before
         # combining; restoring their AD flags would reopen higher-order AD.
-        from generative_compiler.tensor.ad_program import _rebuild
+        from generative_compiler.tensor.ad_program import substitute_program
 
         inputs = {
             node.attrs["name"]: node for node in derivative.nodes if node.op == "input"
         }
-        primal = _rebuild(
+        primal = substitute_program(
             primal,
             {
                 node: inputs[node.attrs["name"]]

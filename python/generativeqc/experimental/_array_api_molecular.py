@@ -22,11 +22,20 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from generative_compiler.array_api import SymbolicArray, input_array
 from generative_compiler.array_api import namespace as symbolic
+from generative_compiler.array_api.validation import generic_indices
 from generative_compiler.common.provenance import canonical_hash
 from generative_compiler.tensor import Program, TensorSpec
 from typing_extensions import Self
 
 from . import _array_api_eager as eager
+
+
+def _is_generic_array(value: SymbolicArray) -> bool:
+    """Return True when every axis of ``value`` uses canonical generic index spaces."""
+    return tuple(index.space for index in value.node.spec.indices) == tuple(
+        index.space for index in generic_indices(value.shape)
+    )
+
 
 if TYPE_CHECKING:
     from generativeqc_compiler.method import MethodIR
@@ -630,7 +639,7 @@ class _MolecularCapture:
             raise ValueError(
                 "molecular coordinates must have shape (number of nuclei, 3)"
             )
-        if not symbolic._is_generic_array(coordinates):
+        if not _is_generic_array(coordinates):
             indices = coordinates.node.spec.indices
             if tuple(index.space.kind for index in indices) != (
                 "atom",
@@ -650,7 +659,7 @@ class _MolecularCapture:
                 not isinstance(value, SymbolicArray)
                 or value.dtype != "float64"
                 or len(value.shape) != 1
-                or not symbolic._is_generic_array(value)
+                or not _is_generic_array(value)
             ):
                 raise ValueError(
                     f"{name} must be a generic rank-one float64 captured array"
@@ -796,7 +805,7 @@ class _MolecularRuntime:
         rebuilder; no runtime-owned primitive or derivative rule is added.
         """
         from generative_compiler.tensor import constant
-        from generative_compiler.tensor.ad_program import _rebuild
+        from generative_compiler.tensor.ad_program import substitute_program
 
         if not self.sources:
             return program
@@ -819,7 +828,7 @@ class _MolecularRuntime:
                     (0,) * node.spec.size,
                     replace(node.spec, role="constant", differentiable=False),
                 )
-        bound = _rebuild(program, replacements) if replacements else program
+        bound = substitute_program(program, replacements) if replacements else program
         self.bound_programs[program.logical_hash] = bound
         return bound
 
