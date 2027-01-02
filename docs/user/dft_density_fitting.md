@@ -67,6 +67,7 @@ continue to differentiate the same auxiliary basis and Coulomb metric used by
 the energy, including auxiliary-center and metric response. This interface does not change
 the selected functional or grid.
 
+(cuda-wb97x-rks)=
 ## CUDA WB97X RKS and host-range RSH density fitting
 
 `PrecisionCalculator(method="wb97x-rks", device="cuda", density_fitting="cuda",
