@@ -43,6 +43,7 @@ def reservation_probe(
         check=True,
     )
     method = (ROOT / "src/methods/dft_method.cpp").read_text()
+    admission = (ROOT / "src/methods/dft_method_admission.cpp").read_text()
     preparation = (ROOT / "src/methods/dft_method_preparation.cpp").read_text()
     prepared = (ROOT / "src/scf/fock_prepared.cpp").read_text()
     public = (ROOT / "src/scf/fock_prepared.hpp").read_text()
@@ -253,6 +254,9 @@ unsigned ks_direct_derivative_order(const scf::ResolvedFockBuild&, generativeqc_
 std::size_t ks_provider_bytes(const core::System&, generativeqc_backend, unsigned) {
   assert(false); return 0;
 }
+"""
+    unit += definition(admission, "unsigned ks_fitted_primary_derivative_order(")
+    unit += r"""
 scf::Capture method_prepare(core::System system_, NativeKsExecutionPlan execution_plan,
     const scf::ResolvedFockBuild& strategy) {
   const auto& execution_plan_ = execution_plan;

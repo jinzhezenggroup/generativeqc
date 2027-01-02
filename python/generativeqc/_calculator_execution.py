@@ -316,31 +316,22 @@ class _CalculatorExecutionMixin:
             else None
         )
         self._cuda_libxc_recipe = libxc_point is not None
-        wb97x_rks = (
-            libxc_point is not None
-            and libxc_point.plan.method.identifier == "WB97X"
-            and self._ks_options.method_ir.spin == "unpolarized"
-            and self._dispersion_method_ir is None
-        )
-        wb97x_df = (
-            wb97x_rks
-            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
-            and self._auxiliary_basis is not None
-        )
+        from ._ks_capabilities import basis_is_ecp_free, classify_cuda_host_range
+
         auxiliary_basis = getattr(self, "_auxiliary_basis", None)
-        auxiliary_ecp_free = auxiliary_basis is not None and not (
-            isinstance(auxiliary_basis, BasisSet)
-            and any(element.ecp_core_electrons for element in auxiliary_basis.elements)
+        auxiliary_ecp_free = basis_is_ecp_free(auxiliary_basis)
+        host_range_policy = classify_cuda_host_range(
+            libxc_point=libxc_point,
+            spin=self._ks_options.method_ir.spin
+            if self._ks_options is not None
+            else "",
+            is_cuda_df=density_fitting_mode == _native.DENSITY_FITTING_CUDA,
+            has_dispersion=self._dispersion_method_ir is not None,
+            has_explicit_auxiliary=auxiliary_basis is not None,
+            auxiliary_ecp_free=auxiliary_ecp_free,
         )
-        # All CUDA host-range catalog recipes share the same native DF full-range
-        # + erf-LR (or mixed DF + Direct LR) stationary force consumer across both
-        # spins, both basis representations, and all-electron shells through f.
-        host_range_df = (
-            libxc_point is not None
-            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
-            and (not wb97x_rks or auxiliary_basis is not None)
-            and (auxiliary_basis is None or auxiliary_ecp_free)
-        )
+        wb97x_df = host_range_policy.is_wb97x_df
+        host_range_df = host_range_policy.is_host_range_df
         automatic_cuda_df = (
             self._automatic_libxc_name is not None
             and self._device_name == "cuda"

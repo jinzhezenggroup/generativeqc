@@ -87,6 +87,7 @@ function(generativeqc_add_dft_sources target)
   target_sources(${target} PRIVATE
     src/dft/ks_final_state.cpp
     src/methods/dft_method.cpp
+    src/methods/dft_method_admission.cpp
     src/methods/dft_method_preparation.cpp
     src/methods/dft_method_final_state_adapter.cpp
     src/methods/dft_method_derivative_adapter.cpp)
