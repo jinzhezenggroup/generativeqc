@@ -463,23 +463,20 @@ const dft::CudaStationaryBinding* native_cuda_stationary_binding(
   const bool automatic_f_direct = all_electron && automatic_point &&
                                   options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE;
   const auto point_angular_limit = (automatic_fitted || automatic_f_direct) ? 3U : 2U;
-  // Direct all-electron host-range catalog recipes (e.g. WB97X RKS/UKS,
-  // WB97X-V, CAM-B3LYP, WB97, B97M-V) share the exact same through-f Direct
-  // RSH/full-range integral derivatives and AO/partition pullback across both
-  // spins and representations. Density-fitted WB97X remains scoped to
-  // spherical uncorrected WB97X RKS through d shells.
+  // Direct and explicit CUDA DF all-electron host-range catalog recipes (e.g.
+  // WB97X RKS/UKS, WB97X-D/D3/V, CAM-B3LYP, WB97, LC-QTP, B97M-V) share the
+  // same through-f integral derivatives and AO/partition pullback across both
+  // spins and representations.
   const bool wb97x_rks = ks_is_wb97x_rks(execution_plan);
-  const bool spherical_wb97x_rks = wb97x_rks && representation == core::kSphericalBasis;
-  const bool fitted_wb97x_rks = options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
-                                (spherical_wb97x_rks || (wb97x_rks && !atoms && !aos));
-  const auto catalog_angular_limit =
-      options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_NONE
-          ? 3U
-          : (spherical_wb97x_rks ? 2U : 1U);
+  const bool fitted_wb97x_rks =
+      wb97x_rks && options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA;
+  const bool host_range_fitted = catalog_recipe != nullptr &&
+                                 options.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA;
+  const auto catalog_angular_limit = 3U;
   const bool requires_all_electron = catalog_recipe != nullptr || execution_plan.user_point;
   if ((execution_plan.automatic_program || catalog_recipe) &&
       ((requires_all_electron && !all_electron) ||
-       (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !fitted_wb97x_rks &&
+       (options.density_fitting_mode != GENERATIVEQC_DENSITY_FITTING_NONE && !host_range_fitted &&
         !automatic_fitted) ||
        maximum_angular > (catalog_recipe ? catalog_angular_limit : point_angular_limit) ||
        (options.precision_mode != GENERATIVEQC_PRECISION_FP64 &&
@@ -892,15 +889,14 @@ class KsPreparedState final : public KsSingleOwnerPort {
                               (execution_plan_.automatic_program &&
                                backend == GENERATIVEQC_BACKEND_CUDA &&
                                !execution_plan_.density_fitted_range_exchange &&
-                               !ks_is_wb97x_rks(execution_plan_) &&
-                               (dft::generated::host_range_point(execution_plan_.functional) !=
-                                    nullptr ||
-                                !(execution_plan_.user_point
-                                      ? static_cast<bool>(execution_plan_.user_stationary)
-                                      : dft::automatic_stationary_derivative_order(
-                                            ks_xc_functional_code(execution_plan_),
-                                            ks_scf_domain_version(execution_plan_),
-                                            execution_plan_.spin_channels) != 0)))
+                               dft::generated::host_range_point(execution_plan_.functional) ==
+                                   nullptr &&
+                               !(execution_plan_.user_point
+                                     ? static_cast<bool>(execution_plan_.user_stationary)
+                                     : dft::automatic_stationary_derivative_order(
+                                           ks_xc_functional_code(execution_plan_),
+                                           ks_scf_domain_version(execution_plan_),
+                                           execution_plan_.spin_channels) != 0))
                           ? 0U
                           : 1U,
                       ks_fitted_projection_reservation(system_, execution_plan_,
@@ -3238,11 +3234,12 @@ class KsPreparedState final : public KsSingleOwnerPort {
 
   const dft::CudaStationaryBinding* admitted_cuda_stationary_binding() const noexcept {
     if (backend_ != GENERATIVEQC_BACKEND_CUDA) return {};
-    if (ks_is_wb97x_rks(execution_plan_) &&
+    if (dft::generated::host_range_point(execution_plan_.functional) != nullptr &&
         options_.density_fitting_mode == GENERATIVEQC_DENSITY_FITTING_CUDA &&
-        (!fock_.density_fitting_response_valid() || !range_correction_ ||
-         (execution_plan_.density_fitted_range_exchange &&
-          !range_correction_->density_fitting_response_valid())))
+        (!fock_.density_fitting_response_valid() ||
+         (execution_plan_.range_exchange &&
+          (!range_correction_ || (execution_plan_.density_fitted_range_exchange &&
+                                  !range_correction_->density_fitting_response_valid())))))
       return {};
     if (execution_plan_.automatic_program &&
         !dft::generated::host_range_point(execution_plan_.functional) &&
@@ -5960,17 +5957,17 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
     if (grid.partition_iterations != 3)
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                         "CUDA WB97X RKS fitting requires Becke partition order 3");
-    const auto spherical = [&](const core::System& system, unsigned maximum_angular) {
-      return system.basis_representation == core::kSphericalBasis && !has_ecp(system) &&
-             std::ranges::all_of(system.shells, [=](const auto& shell) {
-               return shell.angular_momentum <= maximum_angular;
-             });
+    const auto all_electron_within = [&](const core::System& system, unsigned maximum_angular) {
+      return !has_ecp(system) && std::ranges::all_of(system.shells, [=](const auto& shell) {
+        return shell.angular_momentum <= maximum_angular;
+      });
     };
-    if (!auxiliary || !spherical(*auxiliary, 4) ||
-        !std::ranges::all_of(systems, [&](const auto& system) { return spherical(system, 2); }))
+    if (!auxiliary || !all_electron_within(*auxiliary, 4) ||
+        !std::ranges::all_of(systems,
+                             [&](const auto& system) { return all_electron_within(system, 3); }))
       throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
-                        "CUDA WB97X RKS fitting requires all-electron spherical orbital shells "
-                        "through d and an explicit spherical auxiliary through g");
+                        "CUDA WB97X RKS fitting requires all-electron orbital shells "
+                        "through f and an explicit all-electron auxiliary through g");
   }
   if (execution_plan.user_point && std::any_of(systems.begin(), systems.end(), has_ecp))
     throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,

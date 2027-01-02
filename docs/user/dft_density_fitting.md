@@ -67,29 +67,26 @@ continue to differentiate the same auxiliary basis and Coulomb metric used by
 the energy, including auxiliary-center and metric response. This interface does not change
 the selected functional or grid.
 
-## CUDA WB97X RKS
+## CUDA WB97X RKS and host-range RSH density fitting
 
 `PrecisionCalculator(method="wb97x-rks", device="cuda", density_fitting="cuda",
-basis_representation="spherical", basis=orbital, auxiliary_basis=jkfit)` uses
-complete RI-J/K for strict-FP64 energies and analytic forces. Supply an
-all-electron spherical orbital basis through d, such as 6-31G(d), and an explicit
-all-electron spherical auxiliary basis through g, such as def2-universal-JKFIT
-for H, C, N and O. The force differentiates both radial fits, including the
-three-center integrals, metric and auxiliary-center motion, together with the
-one-electron, Pulay and moving-grid terms. Both metrics must admit first-order
-response at the selected cutoff. This fitted CUDA `wb97x-rks` recipe always
-starts with automatic complete RI-J/K (with initial metric-response refusal
-fallback to exact LR) and does not consult `GENERATIVEQC_DF_RANGE_EXCHANGE`.
-Use `density_fitting="none"` with the orbital basis alone for exact Direct J/K.
+basis=orbital, auxiliary_basis=jkfit)` and other CUDA host-range RSH recipes
+(`wb97x-uks`, `wb97x-d`, `wb97x-d3`, `wb97x-v`, `cam-b3lyp`, `wb97`, `lc-qtp`,
+and `b97m-v`) share the same native CUDA DF stationary force consumer across
+both RKS and UKS, spherical and Cartesian basis representations, all-electron
+orbital shells through `f`, and explicit all-electron auxiliary bases through
+`g`. The analytic force differentiates both radial fits (three-center
+integrals, metric, and auxiliary-center motion) or mixed DF full-range plus
+Direct LR exchange, together with one-electron, Pulay, moving-grid, and VV10
+nonlocal terms.
 
-### CUDA host-range RSH SCF (including WB97X UKS)
-
-Other CUDA host-range RSH SCF calculations with density fitting (including
-`wb97x-uks`, `wb97x-d`, `wb97x-d3`, `wb97x-v`, `cam-b3lyp`, and `wb97`) also
-admit complete RI-J/K for strict-FP64 energies and densities by default
-(`auto`), honoring `GENERATIVEQC_DF_RANGE_EXCHANGE=auto|df|direct`. Analytic
-forces for fitted host-range recipes remain scoped to the `wb97x-rks` envelope
-above.
+- Fitted CUDA `wb97x-rks` always starts with automatic complete RI-J/K (with
+  initial metric-response refusal fallback to exact LR) and does not consult
+  `GENERATIVEQC_DF_RANGE_EXCHANGE`.
+- Other CUDA host-range RSH recipes default to automatic complete RI-J/K
+  (`auto`) and honor `GENERATIVEQC_DF_RANGE_EXCHANGE=auto|df|direct` for both
+  energies and analytic forces.
+- Use `density_fitting="none"` with the orbital basis alone for exact Direct J/K.
 
 ## Radial exchange controls for ωB97M-V, range PBE, and CUDA host-range RSHs (excluding fitted CUDA WB97X RKS)
 

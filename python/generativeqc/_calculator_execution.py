@@ -316,15 +316,14 @@ class _CalculatorExecutionMixin:
             else None
         )
         self._cuda_libxc_recipe = libxc_point is not None
-        wb97x_rks_spherical = (
+        wb97x_rks = (
             libxc_point is not None
             and libxc_point.plan.method.identifier == "WB97X"
             and self._ks_options.method_ir.spin == "unpolarized"
-            and self._representation_name == "spherical"
             and self._dispersion_method_ir is None
         )
         wb97x_df = (
-            wb97x_rks_spherical
+            wb97x_rks
             and density_fitting_mode == _native.DENSITY_FITTING_CUDA
             and self._auxiliary_basis is not None
         )
@@ -332,6 +331,15 @@ class _CalculatorExecutionMixin:
         auxiliary_ecp_free = auxiliary_basis is not None and not (
             isinstance(auxiliary_basis, BasisSet)
             and any(element.ecp_core_electrons for element in auxiliary_basis.elements)
+        )
+        # All CUDA host-range catalog recipes share the same native DF full-range
+        # + erf-LR (or mixed DF + Direct LR) stationary force consumer across both
+        # spins, both basis representations, and all-electron shells through f.
+        host_range_df = (
+            libxc_point is not None
+            and density_fitting_mode == _native.DENSITY_FITTING_CUDA
+            and (not wb97x_rks or auxiliary_basis is not None)
+            and (auxiliary_basis is None or auxiliary_ecp_free)
         )
         automatic_cuda_df = (
             self._automatic_libxc_name is not None
@@ -353,19 +361,12 @@ class _CalculatorExecutionMixin:
             )
             and (
                 density_fitting_mode == _native.DENSITY_FITTING_NONE
-                or wb97x_df
+                or host_range_df
                 or automatic_cuda_df
             )
             and self._ks_options.xc_schedule == "device_fused"
             and (
-                (
-                    not basis_has_ecp
-                    and (
-                        cuda_range_only_force_basis_eligible(self._basis)
-                        if wb97x_df
-                        else cuda_nonlocal_force_basis_eligible(self._basis)
-                    )
-                )
+                (not basis_has_ecp and cuda_nonlocal_force_basis_eligible(self._basis))
                 or (
                     self._automatic_libxc_name is not None
                     and not self._cuda_libxc_recipe
@@ -392,7 +393,7 @@ class _CalculatorExecutionMixin:
                     self._density_fitting_memory_budget_bytes,
                     self._density_fitting_relative_threshold,
                 )
-                if (wb97x_df or automatic_cuda_df)
+                if (host_range_df or automatic_cuda_df)
                 else None,
             )
         automatic_cpu_direct_force = (
@@ -652,7 +653,7 @@ class _CalculatorExecutionMixin:
                         or cuda_nonlocal_force
                     )
                 )
-                or ((wb97x_df or automatic_cuda_df) and automatic_cuda_force)
+                or ((host_range_df or automatic_cuda_df) and automatic_cuda_force)
                 or automatic_cpu_df_force
                 or density_fitted_force
                 or (
