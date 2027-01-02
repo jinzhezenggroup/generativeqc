@@ -11,7 +11,6 @@ import pytest
 from generative_compiler.tensor.ir import add, einsum, input_tensor, multiply
 from generative_compiler.tensor.program import Program
 from generative_compiler.tensor.scf import (
-    density_program,
     weighted_density_input_specs,
     weighted_density_program,
 )
