@@ -184,10 +184,24 @@ double owner_partition_with_scratch(const double* point, const core::System& sys
 
 void validate_grid_spec(const GridSpec& spec) {
   if (spec.version == 4) {
-    if (spec.radial_points > 9 || spec.angular_polar || spec.angular_azimuth ||
-        !spec.partition_iterations || spec.partition_iterations > 5 ||
+    if (spec.angular_azimuth || !spec.partition_iterations || spec.partition_iterations > 5 ||
         !std::isfinite(spec.coincident_tolerance) || spec.coincident_tolerance < 0)
       throw std::invalid_argument("unsupported Treutler/Lebedev grid prescription");
+    if (spec.angular_polar == 0) {
+      if (spec.radial_points > 9)
+        throw std::invalid_argument("unsupported Treutler/Lebedev grid prescription");
+    } else {
+      namespace rule = ::generativeqc::generated::atomic_grid;
+      // Generated native Lebedev tables (atomic_grid_native.py) emit rules through
+      // 1454 points; reject higher orders upfront so validation, point counting,
+      // and native CPU/CUDA grid construction agree.
+      constexpr std::uint32_t kMaxNativeLebedevPoints = 1454;
+      if (!spec.radial_points || spec.radial_points > maximum_legendre_order ||
+          spec.angular_polar > kMaxNativeLebedevPoints ||
+          std::ranges::find(rule::angular_counts, spec.angular_polar) ==
+              std::end(rule::angular_counts))
+        throw std::invalid_argument("unsupported Treutler/Lebedev grid prescription");
+    }
     for (double radius : spec.element_radii)
       if (!std::isfinite(radius) || radius < 0)
         throw std::invalid_argument("invalid Treutler partition radius");
@@ -248,26 +262,47 @@ double grid_radius_adjustment(const GridSpec& spec, unsigned first, unsigned sec
 
 namespace {
 template <class Consumer>
-void treutler_shells(unsigned z, unsigned level, Consumer consume) {
+void treutler_shells(unsigned z, unsigned radial, unsigned angular_fixed, bool pruned,
+                     Consumer consume) {
   namespace rule = ::generativeqc::generated::atomic_grid;
-  const auto [radial, maximum] = rule::counts(z, level);
   const auto step = std::numbers::pi / (radial + 1);
   for (unsigned rank = radial; rank; --rank) {
     const double angle = rank * step;
     const auto transformed = rule::radial_transform(std::cos(angle), rule::xi[z]);
     const auto radius = transformed[0];
     const auto dr = step * std::sin(angle) * transformed[1];
-    consume(radius, dr, rule::pruned_count(z, radius, maximum));
+    consume(radius, dr, pruned ? rule::pruned_count(z, radius, angular_fixed) : angular_fixed);
   }
+}
+
+template <class Consumer>
+void treutler_shells(unsigned z, unsigned level, Consumer consume) {
+  namespace rule = ::generativeqc::generated::atomic_grid;
+  const auto [radial, maximum] = rule::counts(z, level);
+  treutler_shells(z, radial, maximum, true, consume);
+}
+
+template <class Consumer>
+void treutler_shells(unsigned z, const GridSpec& spec, Consumer consume) {
+  if (is_unpruned_treutler_grid(spec)) {
+    treutler_shells(z, static_cast<unsigned>(spec.radial_points),
+                    static_cast<unsigned>(spec.angular_polar), false, consume);
+    return;
+  }
+  treutler_shells(z, static_cast<unsigned>(spec.radial_points), consume);
 }
 }  // namespace
 
 std::size_t grid_atom_point_count(const GridSpec& spec, unsigned z) {
   if (spec.version != 4) return grid_points_per_atom(spec);
   validate_grid_spec(spec);
+  if (is_unpruned_treutler_grid(spec)) {
+    if (z < 1 || z > 103)
+      throw std::invalid_argument("Treutler parameters are available only for H-Lr");
+    return multiply(spec.radial_points, spec.angular_polar);
+  }
   std::size_t count = 0;
-  treutler_shells(z, spec.radial_points,
-                  [&](double, double, unsigned angular) { count += angular; });
+  treutler_shells(z, spec, [&](double, double, unsigned angular) { count += angular; });
   return count;
 }
 
@@ -282,18 +317,29 @@ std::size_t grid_point_count(const core::System& system, const GridSpec& spec) {
   return count;
 }
 
-std::vector<std::array<double, 4>> treutler_atomic_rule(unsigned z, unsigned level) {
+std::vector<std::array<double, 4>> treutler_atomic_rule(unsigned z, const GridSpec& spec) {
+  validate_grid_spec(spec);
+  if (spec.version != 4)
+    throw std::invalid_argument("treutler_atomic_rule requires a version-4 grid");
+  if (z < 1 || z > 103)
+    throw std::invalid_argument("Treutler parameters are available only for H-Lr");
   std::vector<std::array<double, 4>> result;
-  std::size_t count = 0;
-  treutler_shells(z, level, [&](double, double, unsigned angular) { count += angular; });
-  result.reserve(count);
-  treutler_shells(z, level, [&](double radius, double dr, unsigned angular) {
+  result.reserve(grid_atom_point_count(spec, z));
+  treutler_shells(z, spec, [&](double radius, double dr, unsigned angular) {
     const double measure = 4.0 * std::numbers::pi * radius * radius * dr;
     for (const auto& direction : ::generativeqc::generated::atomic_grid::angular(angular))
       result.push_back({radius * direction.x, radius * direction.y, radius * direction.z,
                         measure * direction.weight});
   });
   return result;
+}
+
+std::vector<std::array<double, 4>> treutler_atomic_rule(unsigned z, unsigned level) {
+  GridSpec spec = default_grid_spec();
+  spec.radial_points = level;
+  spec.angular_polar = 0;
+  spec.angular_azimuth = 0;
+  return treutler_atomic_rule(z, spec);
 }
 
 std::pair<std::vector<double>, std::vector<double>> MolecularGrid::legendre_rule(
@@ -332,8 +378,7 @@ MolecularGrid::MolecularGrid(const core::System& system, GridSpec spec)
     for (std::size_t owner = 0; owner < atoms; ++owner) {
       const auto& atom = system_.atoms[owner];
       if (!rules.contains(atom.atomic_number))
-        rules.emplace(atom.atomic_number,
-                      treutler_atomic_rule(atom.atomic_number, spec_.radial_points));
+        rules.emplace(atom.atomic_number, treutler_atomic_rule(atom.atomic_number, spec_));
       for (const auto& row : rules.at(atom.atomic_number)) {
         points_[3 * cursor] = atom.position[0] + row[0];
         points_[3 * cursor + 1] = atom.position[1] + row[1];
@@ -427,8 +472,7 @@ std::vector<double> MolecularGrid::atomic_weights() const {
     std::map<unsigned, std::vector<std::array<double, 4>>> rules;
     for (const auto& atom : system_.atoms) {
       if (!rules.contains(atom.atomic_number))
-        rules.emplace(atom.atomic_number,
-                      treutler_atomic_rule(atom.atomic_number, spec_.radial_points));
+        rules.emplace(atom.atomic_number, treutler_atomic_rule(atom.atomic_number, spec_));
       for (const auto& point : rules.at(atom.atomic_number)) result.push_back(point[3]);
     }
     return result;

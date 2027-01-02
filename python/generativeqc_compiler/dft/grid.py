@@ -115,12 +115,13 @@ class GridSpec:
     """Versioned, fully specified quadrature; all lengths are in Bohr.
 
     Version 4 is the default production molecular KS grid: Treutler/Ahlrichs
-    radial rules, Lebedev angular rules, NWChem pruning, and Treutler's
-    Bragg-radius partition adjustment. Use ``GridSpec.treutler(level=3)`` to
-    construct it. In Version 4 the legacy wire field ``radial_points`` carries
-    the grid level (0--9), and both angular fields are zero; actual
-    radial/angular counts depend on the element and are never inferred from
-    those wire fields.
+    radial rules, Lebedev angular rules, and Treutler's Bragg-radius partition
+    adjustment. Use ``GridSpec.treutler(level=3)`` for NWChem-pruned levels
+    0--9 (where ``radial_points`` carries the level and both angular fields are
+    zero) or ``GridSpec.treutler_unpruned(radial_points=75, angular_points=302)``
+    for an unpruned ``(nr, na)`` Treutler/Lebedev grid (where ``radial_points``
+    is ``nr`` in 1--512, ``angular_polar`` is a pinned native Lebedev point count
+    ``na`` up to 1454, and ``angular_azimuth`` is zero).
 
     Explicit legacy tensor-product versions remain supported:
     Version 1 is the equal-radius 1-Bohr reference contract.
@@ -152,24 +153,29 @@ class GridSpec:
         """Validate the supported grid prescription and normalize unique element radii."""
         checked_int(self.version, "grid version", high=4)
         if self.version == 4:
-            checked_int(self.radial_points, "Treutler grid level", low=0, high=9)
-            checked_int(self.angular_polar, "Treutler polar field", low=0, high=0)
             checked_int(self.angular_azimuth, "Treutler azimuth field", low=0, high=0)
-            if (self.angular_polar, self.angular_azimuth) != (0, 0) or (
+            if (
                 self.radial_rule,
                 self.angular_rule,
                 self.partition,
-                self.pruning,
                 self.units,
                 self.ordering,
             ) != (
                 "treutler-ahlrichs",
                 "lebedev",
                 "becke-treutler",
-                "nwchem",
                 "Bohr",
                 "atom-radial-lebedev",
             ):
+                raise ValueError("unsupported Treutler/Lebedev grid prescription")
+            if self.pruning == "nwchem":
+                checked_int(self.radial_points, "Treutler grid level", low=0, high=9)
+                checked_int(self.angular_polar, "Treutler polar field", low=0, high=0)
+            elif self.pruning == "none":
+                from .treutler import validate_unpruned_counts
+
+                validate_unpruned_counts(self.radial_points, self.angular_polar)
+            else:
                 raise ValueError("unsupported Treutler/Lebedev grid prescription")
             checked_int(self.partition_iterations, "partition iterations", high=5)
             if (
@@ -243,14 +249,55 @@ class GridSpec:
             element_radii=tuple(enumerate(data["bragg_radii_bohr"][1:104], start=1)),
         )
 
+    @classmethod
+    def treutler_unpruned(
+        cls, radial_points: int = 75, angular_points: int = 302
+    ) -> GridSpec:
+        """Construct an unpruned Treutler/Ahlrichs + Lebedev version-4 grid.
+
+        Uses uniform ``radial_points`` radial shells and ``angular_points``
+        Lebedev angular nodes per shell across all atoms (H--Lr) with pinned
+        Bragg partition radii and no radial/angular pruning (for example
+        ``(75, 302)`` matching PySCF/GPU4PySCF ``prune=None, atom_grid=(75, 302)``).
+        """
+        from .treutler import tables, validate_unpruned_counts
+
+        validate_unpruned_counts(radial_points, angular_points)
+        data = tables()
+        return cls(
+            version=4,
+            radial_points=radial_points,
+            angular_polar=angular_points,
+            angular_azimuth=0,
+            radial_rule="treutler-ahlrichs",
+            angular_rule="lebedev",
+            partition="becke-treutler",
+            pruning="none",
+            ordering="atom-radial-lebedev",
+            element_radii=tuple(enumerate(data["bragg_radii_bohr"][1:104], start=1)),
+        )
+
     @property
     def level(self) -> int | None:
-        """Return the Treutler level, or None for explicit legacy tensor grids."""
-        return self.radial_points if self.version == 4 else None
+        """Return the NWChem-pruned Treutler level, or None for unpruned/legacy grids."""
+        return (
+            self.radial_points
+            if self.version == 4 and self.pruning == "nwchem"
+            else None
+        )
 
     def point_count(self, atomic_numbers: typing.Iterable[int]) -> int:
         """Count actual points without assuming equal-sized atomic quadratures."""
         if self.version == 4:
+            if self.pruning == "none":
+                from .treutler import atomic_point_count_unpruned
+
+                return sum(
+                    atomic_point_count_unpruned(
+                        z, self.radial_points, self.angular_polar
+                    )
+                    for z in atomic_numbers
+                )
             from .treutler import atomic_point_count
 
             return sum(
@@ -528,10 +575,23 @@ def grid_policy_provenance(spec: GridSpec) -> dict[str, typing.Any]:
     if spec.version == 4:
         from .treutler import table_identity, tables
 
+        unpruned = spec.pruning == "none"
         return {
             "policy_version": 4,
-            "contract": "treutler-lebedev-nwchem/v1",
+            "contract": (
+                "treutler-lebedev-unpruned/v1"
+                if unpruned
+                else "treutler-lebedev-nwchem/v1"
+            ),
             "level": spec.level,
+            **(
+                {
+                    "radial_points": spec.radial_points,
+                    "angular_points": spec.angular_polar,
+                }
+                if unpruned
+                else {}
+            ),
             "upstream": tables()["upstream"],
             "source_sha256": dict(tables()["source_sha256"]),
             "quadrature_table_identity": table_identity(),
@@ -685,10 +745,18 @@ class MolecularGrid:
                 )
             resolved = tuple(radii[a.atomic_number] for a in atoms)
         if self.spec.version == 4:
-            from .treutler import atomic_rule
+            from .treutler import atomic_rule, atomic_rule_unpruned
 
             rules = {
-                a.atomic_number: atomic_rule(a.atomic_number, self.spec.radial_points)
+                a.atomic_number: (
+                    atomic_rule_unpruned(
+                        a.atomic_number,
+                        self.spec.radial_points,
+                        self.spec.angular_polar,
+                    )
+                    if self.spec.pruning == "none"
+                    else atomic_rule(a.atomic_number, self.spec.radial_points)
+                )
                 for a in atoms
             }
             offsets = np.cumsum([0, *(len(rules[a.atomic_number]) for a in atoms)])

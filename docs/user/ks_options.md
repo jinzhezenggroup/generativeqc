@@ -41,10 +41,12 @@ print(result.energy, result.forces)
 The standard XC grid uses Treutler/Ahlrichs radial quadrature, Lebedev angular
 quadrature and NWChem pruning at level 3, with a radius-adjusted Becke partition.
 `grid_accuracy="tight"` selects level 4 for XC. Pass `GridSpec.treutler(level=...)`
-to select another level explicitly. Use `spec.point_count(atomic_numbers)` to
-get the total size of an element-dependent grid. See the [grid descriptor
-reference](../reference/ks_grid.md) for supported levels, elements,
-descriptor helpers, and [legacy pruning](../reference/ks_grid.md#angular-pruning).
+to select another pruned level explicitly, or
+`GridSpec.treutler_unpruned(radial_points=75, angular_points=302)` for an
+unpruned Treutler/Lebedev `(nr, na)` grid on CPU or CUDA. Use
+`spec.point_count(atomic_numbers)` to get the total size of an element-dependent
+grid. See the [grid descriptor reference](../reference/ks_grid.md) for supported
+levels, elements, descriptor helpers, and [legacy pruning](../reference/ks_grid.md#angular-pruning).
 
 For VV10 and rVV10, an omitted nonlocal grid stays at level 3 when you tighten
 or explicitly change the Treutler XC grid. Set `nonlocal_grid` to choose it
