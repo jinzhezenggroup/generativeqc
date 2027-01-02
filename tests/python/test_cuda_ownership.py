@@ -184,6 +184,14 @@ def test_generated_build_output_is_separate_and_not_counted_twice(
         {**ledger["generated_families"][0], "name": "collision"}
     )
     with pytest.raises(ValueError, match="multiple families"):
+        ownership_report(tmp_path, ledger)
+    with pytest.raises(ValueError, match="multiple families"):
+        ownership_report(tmp_path, ledger, tmp_path / "build")
+    # Also verify colliding glob/literal patterns that differ syntactically
+    # still fail closed when materialized under a build tree.
+    ledger["generated_families"][-1]["outputs"] = ["generated/*.cuh"]
+    ledger["generated_families"][0]["outputs"] = ["generated/kernel.cuh"]
+    with pytest.raises(ValueError, match="multiple families"):
         ownership_report(tmp_path, ledger, tmp_path / "build")
 
 

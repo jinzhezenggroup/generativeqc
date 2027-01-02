@@ -262,7 +262,7 @@ def ownership_report(
                 "sha256": hashlib.sha256(source.encode()).hexdigest(),
             }
         )
-    generated, seen = [], {}
+    generated, seen, seen_patterns = [], {}, {}
     names = [family["name"] for family in ledger["generated_families"]]
     if len(set(names)) != len(names):
         raise ValueError("duplicate generated family name")
@@ -275,6 +275,15 @@ def ownership_report(
             ).exists()
         ):
             raise ValueError(f"generated family {family['name']} has stale owner path")
+        # Reject duplicate output patterns across generated families even
+        # without a materialized build directory so `--check` catches ledger
+        # ownership collisions before `--build` audits run.
+        for pattern in family["outputs"]:
+            if pattern in seen_patterns and seen_patterns[pattern] != family["name"]:
+                raise ValueError(
+                    f"generated output pattern claimed by multiple families: {pattern}"
+                )
+            seen_patterns[pattern] = family["name"]
         found = []
         if build is not None:
             for pattern in family["outputs"]:
