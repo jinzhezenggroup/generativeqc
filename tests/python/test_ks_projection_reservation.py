@@ -44,6 +44,7 @@ def reservation_probe(
     )
     method = (ROOT / "src/methods/dft_method.cpp").read_text()
     admission = (ROOT / "src/methods/dft_method_admission.cpp").read_text()
+    capacity = (ROOT / "src/methods/dft_method_capacity.cpp").read_text()
     preparation = (ROOT / "src/methods/dft_method_preparation.cpp").read_text()
     prepared = (ROOT / "src/scf/fock_prepared.cpp").read_text()
     public = (ROOT / "src/scf/fock_prepared.hpp").read_text()
@@ -241,11 +242,11 @@ int ks_xc_functional_code(const NativeKsExecutionPlan& plan) noexcept { return p
 unsigned ks_scf_domain_version(const NativeKsExecutionPlan&) noexcept { return 1U; }
 """
     unit += definition(
-        method,
+        capacity,
         "scf::FockOccupiedProjectionReservation ks_fitted_projection_reservation(",
     )
     unit += definition(preparation, "std::size_t ks_fitted_radial_budget(")
-    unit += definition(method, "std::size_t ks_fitted_provider_budget(")
+    unit += definition(capacity, "std::size_t ks_fitted_provider_budget(")
     unit += r"""
 unsigned ks_direct_derivative_order(const scf::ResolvedFockBuild&, generativeqc_backend,
                                     const NativeKsExecutionPlan&) {

@@ -23,7 +23,7 @@ def test_fp64_resources_follow_selected_force_precision(
     capacities are deterministic stand-ins: this is a lifecycle/admission test,
     not a numerical CUDA qualification or a measured device-memory peak.
     """
-    production = (ROOT / "src/methods/dft_method.cpp").read_text()
+    production = (ROOT / "src/methods/dft_method_capacity.cpp").read_text()
     reservation = cpp_function_definition(production, "ks_device_capacity_reservation")
     source = tmp_path / "precision_resources.cpp"
     source.write_text(PREFIX + reservation + DRIVER)

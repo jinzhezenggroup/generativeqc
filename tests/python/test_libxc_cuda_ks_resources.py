@@ -34,7 +34,7 @@ def derivative_reservation(
     """Compile the real factory policy, not a duplicated Python decision."""
     root = Path(__file__).resolve().parents[2]
     definition = _definition(
-        (root / "src/methods/dft_method.cpp").read_text(),
+        (root / "src/methods/dft_method_capacity.cpp").read_text(),
         "unsigned ks_direct_derivative_order(",
     )
     folder = tmp_path_factory.mktemp("automatic-ks-derivative-policy")
