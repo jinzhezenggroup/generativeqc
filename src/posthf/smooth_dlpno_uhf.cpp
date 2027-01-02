@@ -15,6 +15,7 @@
 #include "f12/generated_smooth_uhf_pno_cpu.hpp"
 #include "integrals/density_fitting_metric.hpp"
 #include "integrals/s_integrals.hpp"
+#include "posthf/df_hf_gradient_helpers.hpp"
 #include "posthf/smooth_dlpno_internal.hpp"
 #include "tensor/cpu_linalg.hpp"
 
@@ -379,162 +380,36 @@ SmoothDfUhfRef solve_df_uhf_ref(const core::System& obs_system, const core::Syst
   return ref;
 }
 
-// Exact Daleckii-Krein pullback for the truncated spectral metric inverse J^+ = sum_{k kept}
-// (1 / lambda_k) u_k u_k^T: given cotangent bar_j_inv (dE = Tr(bar_j_inv * d(J^+))), returns
-// symmetric bar_J (dE = Tr(bar_J * dJ)) including all retained-discarded subspace couplings.
-std::vector<double> pullback_truncated_uhf_metric_inverse(const SmoothDfUhfRef& ref,
-                                                          const std::vector<double>& bar_j_inv,
-                                                          const tensor::CpuLinalgPlan& plan) {
-  const std::size_t naux = ref.naux;
-  std::vector<double> bar_sym(naux * naux, 0.0);
-  for (std::size_t p = 0; p < naux; ++p) {
-    for (std::size_t q = 0; q < naux; ++q) {
-      bar_sym[p * naux + q] = 0.5 * (bar_j_inv[p * naux + q] + bar_j_inv[q * naux + p]);
-    }
-  }
-  std::vector<double> tmp(naux * naux, 0.0), g_eig(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, naux, naux, bar_sym.data(), ref.j_eig.vectors.data(), tmp.data(),
-                   1.0, 0.0, plan);
-  tensor::cpu_gemm('T', 'N', naux, naux, naux, ref.j_eig.vectors.data(), tmp.data(), g_eig.data(),
-                   1.0, 0.0, plan);
-  for (std::size_t p = 0; p < naux; ++p) {
-    const double lp = ref.j_eig.values[p];
-    const bool kp = (lp > ref.j_cut);
-    for (std::size_t q = 0; q < naux; ++q) {
-      const double lq = ref.j_eig.values[q];
-      const bool kq = (lq > ref.j_cut);
-      double mult = 0.0;
-      if (kp && kq) {
-        mult = -1.0 / (lp * lq);
-      } else if (kp && !kq) {
-        mult = 1.0 / (lp * (lp - lq));
-      } else if (!kp && kq) {
-        mult = 1.0 / (lq * (lq - lp));
-      }
-      g_eig[p * naux + q] *= mult;
-    }
-  }
-  std::vector<double> bar_j(naux * naux, 0.0);
-  tensor::cpu_gemm('N', 'N', naux, naux, naux, ref.j_eig.vectors.data(), g_eig.data(), tmp.data(),
-                   1.0, 0.0, plan);
-  tensor::cpu_gemm('N', 'T', naux, naux, naux, tmp.data(), ref.j_eig.vectors.data(), bar_j.data(),
-                   1.0, 0.0, plan);
-  return bar_j;
+posthf::detail::DfHfIntegralContext make_uhf_df_gradient_context(const SmoothDfUhfRef& ref) {
+  return posthf::detail::DfHfIntegralContext{
+      .nbf = ref.nbf,
+      .n_mo = ref.n_mo,
+      .naux = ref.naux,
+      .one_e = &ref.one_e,
+      .df = &ref.df,
+      .j_inv = &ref.j_inv,
+      .j_eig = &ref.j_eig,
+      .j_is_kept = posthf::detail::make_metric_kept_mask(ref.naux, ref.j_eig, ref.j_cut),
+      .j_truncated = !ref.j_eig.values.empty() && (ref.j_eig.values.front() <= ref.j_cut),
+  };
 }
 
 std::vector<double> compute_df_uhf_forces(const SmoothDfUhfRef& ref,
                                           const tensor::CpuLinalgPlan& plan) {
-  const std::size_t nbf = ref.nbf;
-  const std::size_t nbf_sq = nbf * nbf;
-  const std::size_t n_mo = ref.n_mo;
-  const std::size_t naux = ref.naux;
-  const std::size_t ncoord = ref.one_e.nuclear_repulsion_derivative.size();
-
-  std::vector<double> p_tot(nbf_sq, 0.0), w_ao(nbf_sq, 0.0);
-  for (std::size_t k = 0; k < nbf_sq; ++k) p_tot[k] = ref.p_a[k] + ref.p_b[k];
-
-  auto add_w = [&](const std::vector<double>& c, const std::vector<double>& eps, std::size_t n_o) {
-    if (n_o == 0) return;
-    std::vector<double> co(nbf * n_o, 0.0), coe(nbf * n_o, 0.0);
-    for (std::size_t mu = 0; mu < nbf; ++mu) {
-      for (std::size_t i = 0; i < n_o; ++i) {
-        const double v = c[mu * n_mo + i];
-        co[mu * n_o + i] = v;
-        coe[mu * n_o + i] = v * eps[i];
-      }
-    }
-    tensor::cpu_gemm('N', 'T', nbf, nbf, n_o, coe.data(), co.data(), w_ao.data(), 1.0, 1.0, plan);
-  };
-  add_w(ref.c_a, ref.eps_a, ref.n_occ_a);
-  add_w(ref.c_b, ref.eps_b, ref.n_occ_b);
-
-  // Coulomb & exchange 2-index and 3-index DF gradient weights:
-  // E_2e = 0.5 * sum_P (t_P)^2 - 0.5 * sum_{P,i in a} (X_a[P,i])^2 - 0.5 * sum_{P,i in b}
-  // (X_b[P,i])^2 where t = J^{-1} v, v_Q = (P_tot | Q).
-  std::vector<double> v_aux(naux, 0.0), t_aux(naux, 0.0);
-  tensor::cpu_gemv('T', nbf_sq, naux, ref.df.three_center.data(), p_tot.data(), v_aux.data(), 1.0,
-                   0.0, plan);
-  tensor::cpu_gemv('N', naux, naux, ref.j_inv.data(), v_aux.data(), t_aux.data(), 1.0, 0.0, plan);
-
-  const bool j_truncated = !ref.j_eig.values.empty() && (ref.j_eig.values.front() <= ref.j_cut);
-  std::vector<double> w_3c(nbf_sq * naux, 0.0), w_2c(naux * naux, 0.0);
-  std::vector<double> bar_j_inv(j_truncated ? (naux * naux) : 0, 0.0);
-  for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
-    for (std::size_t q = 0; q < naux; ++q) {
-      w_3c[mn * naux + q] = p_tot[mn] * t_aux[q];
-    }
-  }
-  if (j_truncated) {
-    for (std::size_t p = 0; p < naux; ++p) {
-      for (std::size_t q = 0; q < naux; ++q) {
-        bar_j_inv[p * naux + q] = 0.5 * v_aux[p] * v_aux[q];
-      }
-    }
-  } else {
-    for (std::size_t p = 0; p < naux; ++p) {
-      for (std::size_t q = 0; q < naux; ++q) {
-        w_2c[p * naux + q] = -0.5 * t_aux[p] * t_aux[q];
-      }
-    }
-  }
-
-  auto add_exch_df = [&](const std::vector<double>& c, std::size_t n_o) {
-    if (n_o == 0) return;
-    const std::size_t oo = n_o * n_o;
-    std::vector<double> co(nbf * n_o, 0.0);
-    for (std::size_t mu = 0; mu < nbf; ++mu) {
-      for (std::size_t i = 0; i < n_o; ++i) co[mu * n_o + i] = c[mu * n_mo + i];
-    }
-    std::vector<double> m_oo(naux * oo, 0.0), tmp(nbf * n_o, 0.0);
-    for (std::size_t q = 0; q < naux; ++q) {
-      std::vector<double> slice(nbf_sq, 0.0);
-      for (std::size_t mn = 0; mn < nbf_sq; ++mn) slice[mn] = ref.df.three_center[mn * naux + q];
-      tensor::cpu_gemm('N', 'N', nbf, n_o, nbf, slice.data(), co.data(), tmp.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemm('T', 'N', n_o, n_o, nbf, co.data(), tmp.data(), m_oo.data() + q * oo, 1.0,
-                       0.0, plan);
-    }
-    std::vector<double> y_oo(naux * oo, 0.0);
-    tensor::cpu_gemm('N', 'N', naux, oo, naux, ref.j_inv.data(), m_oo.data(), y_oo.data(), 1.0, 0.0,
-                     plan);
-    if (j_truncated) {
-      tensor::cpu_gemm('N', 'T', naux, naux, oo, m_oo.data(), m_oo.data(), bar_j_inv.data(), -0.5,
-                       1.0, plan);
-    } else {
-      tensor::cpu_gemm('N', 'T', naux, naux, oo, y_oo.data(), y_oo.data(), w_2c.data(), 0.5, 1.0,
-                       plan);
-    }
-    std::vector<double> y_ao(nbf_sq, 0.0);
-    for (std::size_t q = 0; q < naux; ++q) {
-      tensor::cpu_gemm('N', 'N', nbf, n_o, n_o, co.data(), y_oo.data() + q * oo, tmp.data(), 1.0,
-                       0.0, plan);
-      tensor::cpu_gemm('N', 'T', nbf, nbf, n_o, tmp.data(), co.data(), y_ao.data(), 1.0, 0.0, plan);
-      for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
-        w_3c[mn * naux + q] -= y_ao[mn];
-      }
-    }
-  };
-  add_exch_df(ref.c_a, ref.n_occ_a);
-  add_exch_df(ref.c_b, ref.n_occ_b);
-  if (j_truncated) {
-    w_2c = pullback_truncated_uhf_metric_inverse(ref, bar_j_inv, plan);
-  }
-
-  std::vector<double> forces(ncoord, 0.0);
-  for (std::size_t coord = 0; coord < ncoord; ++coord) {
-    double g = ref.one_e.nuclear_repulsion_derivative[coord];
-    const double* dh = ref.one_e.hcore_derivative.data() + coord * nbf_sq;
-    const double* ds = ref.one_e.overlap_derivative.data() + coord * nbf_sq;
-    for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
-      g += p_tot[mn] * dh[mn] - w_ao[mn] * ds[mn];
-    }
-    const double* d3c = ref.df.three_center_derivative.data() + coord * nbf_sq * naux;
-    for (std::size_t k = 0; k < nbf_sq * naux; ++k) g += w_3c[k] * d3c[k];
-    const double* d2c = ref.df.metric_derivative.data() + coord * naux * naux;
-    for (std::size_t k = 0; k < naux * naux; ++k) g += w_2c[k] * d2c[k];
-    forces[coord] = -g;
-  }
-  return forces;
+  const auto ctx = make_uhf_df_gradient_context(ref);
+  const std::array<posthf::detail::DfHfForceSpinChannel, 2> channels{{
+      {.c_mo = ref.c_a.data(),
+       .eps = ref.eps_a.data(),
+       .n_occ = ref.n_occ_a,
+       .spin_weight = 1.0,
+       .density_ao = ref.p_a.data()},
+      {.c_mo = ref.c_b.data(),
+       .eps = ref.eps_b.data(),
+       .n_occ = ref.n_occ_b,
+       .spin_weight = 1.0,
+       .density_ao = ref.p_b.data()},
+  }};
+  return posthf::detail::compute_df_hf_forces(ctx, channels, plan);
 }
 
 // Accumulate tr(P_a * dF_a^{(1)} + P_b * dF_b^{(1)}) where P_a, P_b are symmetric AO response
@@ -544,97 +419,20 @@ void accumulate_uhf_skeleton_fock_gradient(const SmoothDfUhfRef& ref,
                                            const std::vector<double>& p_ao_b,
                                            const tensor::CpuLinalgPlan& plan,
                                            std::vector<double>& grad_corr) {
-  const std::size_t nbf = ref.nbf;
-  const std::size_t nbf_sq = nbf * nbf;
-  const std::size_t naux = ref.naux;
-  const std::size_t ncoord = grad_corr.size();
-
-  std::vector<double> p_tot(nbf_sq, 0.0), d_tot(nbf_sq, 0.0);
-  for (std::size_t k = 0; k < nbf_sq; ++k) {
-    p_tot[k] = p_ao_a[k] + p_ao_b[k];
-    d_tot[k] = ref.p_a[k] + ref.p_b[k];
-  }
-
-  std::vector<double> vp(naux, 0.0), vd(naux, 0.0), tp(naux, 0.0), td(naux, 0.0);
-  tensor::cpu_gemv('T', nbf_sq, naux, ref.df.three_center.data(), p_tot.data(), vp.data(), 1.0, 0.0,
-                   plan);
-  tensor::cpu_gemv('T', nbf_sq, naux, ref.df.three_center.data(), d_tot.data(), vd.data(), 1.0, 0.0,
-                   plan);
-  tensor::cpu_gemv('N', naux, naux, ref.j_inv.data(), vp.data(), tp.data(), 1.0, 0.0, plan);
-  tensor::cpu_gemv('N', naux, naux, ref.j_inv.data(), vd.data(), td.data(), 1.0, 0.0, plan);
-
-  // Coulomb: tr(P_tot * dJ(D_tot)) = sum_Q (P_tot|Q)' td_Q + (D_tot|Q)' tp_Q + vp^T d(J^+) vd.
-  const bool j_truncated = !ref.j_eig.values.empty() && (ref.j_eig.values.front() <= ref.j_cut);
-  std::vector<double> w_3c(nbf_sq * naux, 0.0), w_2c(naux * naux, 0.0);
-  std::vector<double> bar_j_inv(j_truncated ? (naux * naux) : 0, 0.0);
-  for (std::size_t mn = 0; mn < nbf_sq; ++mn) {
-    for (std::size_t q = 0; q < naux; ++q) {
-      w_3c[mn * naux + q] = p_tot[mn] * td[q] + d_tot[mn] * tp[q];
-    }
-  }
-  if (j_truncated) {
-    for (std::size_t p = 0; p < naux; ++p) {
-      for (std::size_t q = 0; q < naux; ++q) {
-        bar_j_inv[p * naux + q] = vp[p] * vd[q];
-      }
-    }
-  } else {
-    for (std::size_t p = 0; p < naux; ++p) {
-      for (std::size_t q = 0; q < naux; ++q) {
-        w_2c[p * naux + q] = -tp[p] * td[q];
-      }
-    }
-  }
-
-  // Exchange: -sum_{sigma in a,b} tr(P_sigma * dK(D_sigma)).
-  auto add_exch = [&](const std::vector<double>& p_ao, const std::vector<double>& d_ao) {
-    std::vector<double> s_mn(nbf_sq, 0.0), tmp_p(nbf_sq, 0.0), tmp_d(nbf_sq, 0.0);
-    std::vector<double> mp(naux * nbf_sq, 0.0), md(naux * nbf_sq, 0.0);
-    for (std::size_t q = 0; q < naux; ++q) {
-      for (std::size_t mn = 0; mn < nbf_sq; ++mn) s_mn[mn] = ref.df.three_center[mn * naux + q];
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, p_ao.data(), s_mn.data(), tmp_p.data(), 1.0, 0.0,
-                       plan);
-      tensor::cpu_gemm('N', 'N', nbf, nbf, nbf, tmp_p.data(), d_ao.data(), mp.data() + q * nbf_sq,
-                       1.0, 0.0, plan);
-      std::copy(s_mn.begin(), s_mn.end(), md.data() + q * nbf_sq);
-    }
-    std::vector<double> yp(naux * nbf_sq, 0.0), yd(naux * nbf_sq, 0.0);
-    tensor::cpu_gemm('N', 'N', naux, nbf_sq, naux, ref.j_inv.data(), mp.data(), yp.data(), 1.0, 0.0,
-                     plan);
-    tensor::cpu_gemm('N', 'N', naux, nbf_sq, naux, ref.j_inv.data(), md.data(), yd.data(), 1.0, 0.0,
-                     plan);
-    if (j_truncated) {
-      tensor::cpu_gemm('N', 'T', naux, naux, nbf_sq, mp.data(), md.data(), bar_j_inv.data(), -1.0,
-                       1.0, plan);
-    } else {
-      tensor::cpu_gemm('N', 'T', naux, naux, nbf_sq, yp.data(), yd.data(), w_2c.data(), 1.0, 1.0,
-                       plan);
-    }
-    for (std::size_t q = 0; q < naux; ++q) {
-      const double* yq = yp.data() + q * nbf_sq;
-      for (std::size_t r = 0; r < nbf; ++r) {
-        for (std::size_t c = 0; c < nbf; ++c) {
-          w_3c[(r * nbf + c) * naux + q] -= (yq[r * nbf + c] + yq[c * nbf + r]);
-        }
-      }
-    }
-  };
-  add_exch(p_ao_a, ref.p_a);
-  add_exch(p_ao_b, ref.p_b);
-  if (j_truncated) {
-    w_2c = pullback_truncated_uhf_metric_inverse(ref, bar_j_inv, plan);
-  }
-
-  for (std::size_t coord = 0; coord < ncoord; ++coord) {
-    double g = 0.0;
-    const double* dh = ref.one_e.hcore_derivative.data() + coord * nbf_sq;
-    for (std::size_t mn = 0; mn < nbf_sq; ++mn) g += p_tot[mn] * dh[mn];
-    const double* d3c = ref.df.three_center_derivative.data() + coord * nbf_sq * naux;
-    for (std::size_t k = 0; k < nbf_sq * naux; ++k) g += w_3c[k] * d3c[k];
-    const double* d2c = ref.df.metric_derivative.data() + coord * naux * naux;
-    for (std::size_t k = 0; k < naux * naux; ++k) g += w_2c[k] * d2c[k];
-    grad_corr[coord] += g;
-  }
+  const auto ctx = make_uhf_df_gradient_context(ref);
+  const std::array<posthf::detail::DfHfSkeletonFockSpinChannel, 2> channels{{
+      {.c_mo = ref.c_a.data(),
+       .n_occ = ref.n_occ_a,
+       .response_ao = p_ao_a.data(),
+       .density_weight = 1.0,
+       .density_ao = ref.p_a.data()},
+      {.c_mo = ref.c_b.data(),
+       .n_occ = ref.n_occ_b,
+       .response_ao = p_ao_b.data(),
+       .density_weight = 1.0,
+       .density_ao = ref.p_b.data()},
+  }};
+  posthf::detail::accumulate_df_hf_skeleton_fock_gradient(ctx, channels, plan, grad_corr);
 }
 
 // Apply coupled UHF CPHF A-operator: (A Z)^sigma_{ai} = (eps_a - eps_i) Z^sigma_{ai} +
