@@ -348,8 +348,10 @@ inline std::vector<double> download_sync(const double* src, std::size_t count,
   return host;
 }
 
+#if defined(__CUDACC__)
 // ---------------------------------------------------------------------------
-// Shared Post-HF utility kernels.
+// Shared Post-HF utility kernels (NVCC-compiled translation units only; host
+// C++ cuBLAS callers include this header for CcDeviceBuffer / GEMM helpers).
 // Header-defined `__global__` kernels use `static` (internal) linkage so every
 // including `.cu` translation unit gets its own device symbol without ODR or
 // duplicate-symbol link errors.
@@ -567,6 +569,7 @@ inline void launch_axpy(double* dst, const double* src, std::size_t n, cudaStrea
   const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
   k_cc_axpy<<<blocks, kThreads, 0, stream>>>(dst, src, n);
 }
+#endif  // defined(__CUDACC__)
 
 inline void check_denom_3d_fast(double eo_sum, std::span<const double> ev0,
                                 std::span<const double> ev1, std::span<const double> ev2,
