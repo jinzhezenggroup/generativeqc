@@ -18,21 +18,6 @@ void check(cudaError_t status) {
     throw Error(GENERATIVEQC_STATUS_CUDA_ERROR, cudaGetErrorString(status));
 }
 
-// Drains an active CUDA stream before unwinding host locals or caller spans on exception.
-class StreamSyncGuard {
- public:
-  explicit StreamSyncGuard(cudaStream_t stream) noexcept : stream_(stream) {}
-  ~StreamSyncGuard() noexcept {
-    if (stream_ != nullptr) (void)cudaStreamSynchronize(stream_);
-  }
-  StreamSyncGuard(const StreamSyncGuard&) = delete;
-  StreamSyncGuard& operator=(const StreamSyncGuard&) = delete;
-  void dismiss() noexcept { stream_ = nullptr; }
-
- private:
-  cudaStream_t stream_{nullptr};
-};
-
 }  // namespace
 
 struct ChgCudaPlan::Impl {
@@ -74,15 +59,14 @@ ChgCudaPlan::ChgCudaPlan(int device, std::span<const std::int32_t> numbers,
   if (second_order) owner->direction.allocate(device, 3 * numbers.size(), stream);
   owner->radii.allocate(device, chg::kRadii.size(), stream);
   owner->c6.allocate(device, chg::kC6.size(), stream);
-  StreamSyncGuard sync_guard(stream);
+  runtime::CudaStreamDrainGuard sync_guard(stream, true);
   check(cudaMemcpyAsync(owner->numbers.get(), numbers.data(), numbers.size_bytes(),
                         cudaMemcpyHostToDevice, stream));
   check(cudaMemcpyAsync(owner->radii.get(), chg::kRadii.data(), sizeof(chg::kRadii),
                         cudaMemcpyHostToDevice, stream));
   check(cudaMemcpyAsync(owner->c6.get(), chg::kC6.data(), sizeof(chg::kC6), cudaMemcpyHostToDevice,
                         stream));
-  check(cudaStreamSynchronize(stream));
-  sync_guard.dismiss();
+  sync_guard.drain(check);
   impl_ = std::move(owner);
 }
 
@@ -98,10 +82,10 @@ void ChgCudaPlan::execute(std::span<const double> xyz, double& energy, std::span
                 "CHG dispersion requires finite, distinct atom positions");
   runtime::CudaDeviceScope guard(owner.device, check);
   const auto stream = owner.stream.get();
-  // Declare stack D2H targets before StreamSyncGuard so unwinding drains the stream first.
+  // Declare stack D2H targets before CudaStreamDrainGuard so unwinding drains the stream first.
   int status = 0;
   double candidate = 0.0;
-  StreamSyncGuard sync_guard(stream);
+  runtime::CudaStreamDrainGuard sync_guard(stream, true);
   check(cudaMemcpyAsync(owner.coordinates.get(), xyz.data(), xyz.size_bytes(),
                         cudaMemcpyHostToDevice, stream));
   chg::chg_pairs_kernel<<<(owner.atoms + 127) / 128, 128, 0, stream>>>(
@@ -115,23 +99,21 @@ void ChgCudaPlan::execute(std::span<const double> xyz, double& energy, std::span
                         stream));
   check(cudaMemcpyAsync(&candidate, owner.energies.get(), sizeof(candidate), cudaMemcpyDeviceToHost,
                         stream));
-  check(cudaStreamSynchronize(stream));
+  sync_guard.drain(check);
   if (status == 2) {
-    sync_guard.dismiss();
     throw Error(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                 "CHG dispersion has element parameters only for H through Xe");
   }
   if (status != 0) {
-    sync_guard.dismiss();
     throw Error(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
                 "CHG dispersion requires finite, distinct atom positions");
   }
   if (!gradient.empty()) {
+    sync_guard.arm();
     check(cudaMemcpyAsync(gradient.data(), owner.gradients.get(), gradient.size_bytes(),
                           cudaMemcpyDeviceToHost, stream));
-    check(cudaStreamSynchronize(stream));
+    sync_guard.drain(check);
   }
-  sync_guard.dismiss();
   energy = candidate;
 }
 
@@ -147,9 +129,9 @@ void ChgCudaPlan::apply_hessian(std::span<const double> xyz, std::span<const dou
     throw std::invalid_argument("invalid CUDA CHG Hessian lease, geometry, or direction");
   runtime::CudaDeviceScope guard(owner.device, check);
   const auto stream = owner.stream.get();
-  // Declare stack D2H target before StreamSyncGuard so unwinding drains the stream first.
+  // Declare stack D2H target before CudaStreamDrainGuard so unwinding drains the stream first.
   int status = 0;
-  StreamSyncGuard sync_guard(stream);
+  runtime::CudaStreamDrainGuard sync_guard(stream, true);
   check(cudaMemcpyAsync(owner.coordinates.get(), xyz.data(), xyz.size_bytes(),
                         cudaMemcpyHostToDevice, stream));
   check(cudaMemcpyAsync(owner.direction.get(), direction.data(), direction.size_bytes(),
@@ -161,21 +143,19 @@ void ChgCudaPlan::apply_hessian(std::span<const double> xyz, std::span<const dou
   check(cudaGetLastError());
   check(cudaMemcpyAsync(&status, owner.statuses.get(), sizeof(status), cudaMemcpyDeviceToHost,
                         stream));
-  check(cudaStreamSynchronize(stream));
+  sync_guard.drain(check);
   if (status == 2) {
-    sync_guard.dismiss();
     throw Error(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                 "CHG dispersion has element parameters only for H through Xe");
   }
   if (status != 0) {
-    sync_guard.dismiss();
     throw Error(GENERATIVEQC_STATUS_NUMERICAL_FAILURE,
                 "CHG dispersion Hessian requires finite, distinct atom positions");
   }
+  sync_guard.arm();
   check(cudaMemcpyAsync(output.data(), owner.gradients.get(), output.size_bytes(),
                         cudaMemcpyDeviceToHost, stream));
-  check(cudaStreamSynchronize(stream));
-  sync_guard.dismiss();
+  sync_guard.drain(check);
 }
 
 int ChgCudaPlan::launch_hessian_device(const double* xyz, const double* direction, double* output,
