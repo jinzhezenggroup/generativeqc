@@ -9,16 +9,20 @@ for the integration and moving-grid equations.
 
 | Grid | Radial and angular rules | Partition |
 | --- | --- | --- |
-| Version 4 (`GridSpec.treutler`) | Treutler/Ahlrichs radial, Lebedev angular, NWChem pruning | Treutler radius-adjusted Becke |
+| Version 4 (`GridSpec.treutler`, `GridSpec.treutler_unpruned`) | Treutler/Ahlrichs radial, Lebedev angular (NWChem pruning or unpruned `(nr, na)`) | Treutler radius-adjusted Becke |
 | Versions 1 and 2 (`GridSpec(...)`) | Rational-Legendre radial and Legendre–trapezoid angular | Equal-radius Becke |
 | Version 3 | The legacy tensor rules with `radial-v1` angular pruning | Equal-radius Becke |
 
-Version 4 supports levels 0–9 for H–Lr. Shell tables and pruning depend on
-atomic numbers and level. As nuclei move, points follow their owner atoms and
-analytic response differentiates the partition. Signed Lebedev weights are
-preserved; grid descriptors count points without alignment padding. The pinned
-numerical tables come from PySCF 2.14.0; see the
-[third-party notices](../../THIRD_PARTY_NOTICES.md).
+Version 4 supports NWChem-pruned levels 0–9 (`GridSpec.treutler(level=...)`)
+and explicit unpruned `(nr, na)` grids
+(`GridSpec.treutler_unpruned(radial_points=75, angular_points=302)`) for H–Lr,
+where `nr` is in 1–512 and `na` is any pinned Lebedev point count (6 through
+5810). Shell tables and pruning depend on atomic numbers and level (or use the
+explicit `(nr, na)` counts uniformly across shells when unpruned). As nuclei
+move, points follow their owner atoms and analytic response differentiates the
+partition. Signed Lebedev weights are preserved; grid descriptors count points
+without alignment padding. The pinned numerical tables come from PySCF 2.14.0;
+see the [third-party notices](../../THIRD_PARTY_NOTICES.md).
 
 For legacy grids, the element radii scale radial coordinates and Jacobians.
 Radial Gauss–Legendre orders are 1–512. Versions 1 and 2 accept polar orders
@@ -28,21 +32,28 @@ Full point counts and resource bounds apply to all versions.
 
 ## Native descriptor
 
-The grid versions share the same ABI layout. For version 4, put the level in
-`radial_points` and set `angular_polar` and `angular_azimuth` to zero. A null
-`element_radii` uses pinned Bragg partition radii; an explicit table changes the
-partition radii while keeping the pinned radial nodes and pruning. The C table
-has 119 entries indexed by atomic number, with index zero unused. See
+The grid versions share the same ABI layout. For NWChem-pruned version 4, put
+the level (0–9) in `radial_points` and set `angular_polar` and `angular_azimuth`
+to zero. For unpruned version 4, put the radial shell count (1–512) in
+`radial_points`, the pinned Lebedev angular point count in `angular_polar`, and
+set `angular_azimuth` to zero. A null `element_radii` uses pinned Bragg
+partition radii; an explicit table changes the partition radii while keeping
+the pinned radial nodes and pruning. The C table has 119 entries indexed by
+atomic number, with index zero unused. See
 [the C/C++ API](native_api.md#native-ks-grid-descriptor) for the enclosing descriptor.
 `KsGrid{}` and omitted native KS options select version 4, level 3.
 
 (treutler-grid-values)=
 ## Grid descriptor helper values
 
-`GridSpec.treutler(level=3)` returns a frozen version-4 descriptor with pinned
-partition radii for H--Lr. Its level must be a Python integer from 0 through 9.
-The `level` property returns that integer for version 4 and `None` for legacy
-descriptors; it is not a radial-node count.
+`GridSpec.treutler(level=3)` returns a frozen NWChem-pruned version-4 descriptor
+with pinned partition radii for H--Lr. Its level must be a Python integer from 0
+through 9. `GridSpec.treutler_unpruned(radial_points=75, angular_points=302)`
+returns a frozen unpruned version-4 descriptor with uniform `(nr, na)`
+Treutler/Lebedev quadrature across every atom and pinned Bragg partition radii.
+The `level` property returns the integer level for NWChem-pruned version 4 and
+`None` for unpruned version-4 or legacy descriptors; it is not a radial-node
+count.
 
 `spec.point_count(atomic_numbers)` consumes an iterable and returns the total
 integer point count without constructing quadrature. Version 4 uses each
@@ -61,9 +72,12 @@ coordinates, charge or spin, and do not construct a molecular grid.
 ## Grid descriptor helper errors
 
 The Treutler constructor rejects non-integer levels, including booleans, and
-levels outside 0--9 with `ValueError`. Version-4 point counting and offsets
-likewise reject atomic numbers that are not Python integers in 1--103 with
-`ValueError`. Atom-based helpers require objects exposing `atomic_number`.
+levels outside 0--9 with `ValueError`. `GridSpec.treutler_unpruned` rejects
+non-integer counts (including booleans), radial counts outside 1--512, and
+angular counts outside the pinned Lebedev orders with `ValueError`. Version-4
+point counting and offsets likewise reject atomic numbers that are not Python
+integers in 1--103 with `ValueError`. Atom-based helpers require objects
+exposing `atomic_number`.
 For an explicitly constructed version-4 descriptor with an incomplete radius
 table, `partition_radii` raises `KeyError` when a requested element is absent;
 it does not invent a radius. The `level` property has no additional validation

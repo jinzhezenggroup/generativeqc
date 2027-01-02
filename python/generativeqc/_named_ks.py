@@ -176,7 +176,7 @@ def select_execution_policy(
             len(digest),
             options is not None and options.grid_accuracy == "tight",
             0 if grid is None else grid.version,
-            grid.level if grid is not None and grid.version == 4 else 0,
+            grid.level if grid is not None and grid.level is not None else 0,
             ct.byref(output),
         ),
     )
@@ -240,7 +240,7 @@ def select_cuda_execution_policy(
             _native.BACKEND_CUDA,
             options is not None and options.grid_accuracy == "tight",
             0 if grid is None else grid.version,
-            grid.level if grid is not None and grid.version == 4 else 0,
+            grid.level if grid is not None and grid.level is not None else 0,
             ct.byref(output),
         ),
     )

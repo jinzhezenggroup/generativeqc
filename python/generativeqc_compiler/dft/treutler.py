@@ -51,6 +51,23 @@ def validate_element_level(atomic_number: int, level: int) -> None:
         raise ValueError("Treutler atomic radii are available only for H through Lr")
 
 
+@lru_cache(maxsize=1)
+def supported_angular_counts() -> tuple[int, ...]:
+    """Return all pinned Lebedev angular point counts in ascending order."""
+    return tuple(sorted(int(key) for key in tables()["orbits"]))
+
+
+def validate_unpruned_counts(radial_points: int, angular_points: int) -> None:
+    """Validate explicit unpruned Treutler radial and Lebedev angular counts."""
+    if type(radial_points) is not int or not 1 <= radial_points <= 512:
+        raise ValueError("Treutler radial count must be an integer in [1, 512]")
+    if (
+        type(angular_points) is not int
+        or angular_points not in supported_angular_counts()
+    ):
+        raise ValueError(f"unsupported Lebedev point count: {angular_points}")
+
+
 def default_counts(atomic_number: int, level: int) -> tuple[int, int]:
     """Resolve the upstream element-period-dependent radial/angular orders."""
     validate_element_level(atomic_number, level)
@@ -155,6 +172,15 @@ def atomic_point_count(atomic_number: int, level: int) -> int:
     )
 
 
+def atomic_point_count_unpruned(
+    atomic_number: int, radial_points: int, angular_points: int
+) -> int:
+    """Count points for an unpruned Treutler/Lebedev atomic quadrature."""
+    validate_element_level(atomic_number, 3)
+    validate_unpruned_counts(radial_points, angular_points)
+    return radial_points * angular_points
+
+
 @lru_cache(maxsize=128, typed=True)
 def atomic_rule(atomic_number: int, level: int) -> typing.Any:
     """Return immutable relative xyz/raw weights, with no molecular partition."""
@@ -166,6 +192,30 @@ def atomic_rule(atomic_number: int, level: int) -> typing.Any:
         directions = np.asarray(
             angular_rule(angular_count(atomic_number, radius, maximum))
         )
+        chunks.append(
+            np.column_stack(
+                (
+                    radius * directions[:, :3],
+                    4 * math.pi * radius * radius * dr * directions[:, 3],
+                )
+            )
+        )
+    combined = np.concatenate(chunks)
+    return np.frombuffer(combined.tobytes(), dtype=np.float64).reshape(-1, 4)
+
+
+@lru_cache(maxsize=128, typed=True)
+def atomic_rule_unpruned(
+    atomic_number: int, radial_points: int, angular_points: int
+) -> typing.Any:
+    """Return immutable relative xyz/raw weights for an unpruned (nr, na) rule."""
+    import numpy as np
+
+    validate_element_level(atomic_number, 3)
+    validate_unpruned_counts(radial_points, angular_points)
+    directions = np.asarray(angular_rule(angular_points), dtype=np.float64)
+    chunks = []
+    for radius, dr in radial_rule(atomic_number, radial_points):
         chunks.append(
             np.column_stack(
                 (

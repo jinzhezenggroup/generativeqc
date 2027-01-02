@@ -20,7 +20,9 @@ namespace generativeqc {
  * Treutler/Ahlrichs radial, Lebedev angular, NWChem pruning and Treutler-adjusted Becke.
  * @outputs version selects reference (1), explicit-radius unpruned (2), or
  * explicit-radius radial-v1 pruned (3), or Treutler/Lebedev/NWChem (4) semantics;
- * v4 encodes level 0..9 in radial_points and requires zero angular fields;
+ * v4 encodes either an NWChem-pruned level 0..9 in radial_points with zero
+ * angular fields, or an unpruned Treutler/Lebedev grid with radial_points in
+ * 1..512, a pinned Lebedev count in angular_polar, and angular_azimuth == 0;
  * earlier versions use radial_points, angular_polar and angular_azimuth as counts;
  * partition_iterations sets Becke partition smoothing; coincident_tolerance sets the
  * coincident-center threshold; a positive tile_points bounds SCF grid tiles,

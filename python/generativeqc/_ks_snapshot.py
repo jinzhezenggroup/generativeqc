@@ -1572,7 +1572,7 @@ class NativeKsSnapshot:
                     "radial_rule": "treutler-ahlrichs",
                     "angular_rule": "lebedev",
                     "partition": "becke-treutler",
-                    "pruning": "nwchem",
+                    "pruning": "none" if int(polar) > 0 else "nwchem",
                     "ordering": "atom-radial-lebedev",
                 }
                 if int(version) == 4
