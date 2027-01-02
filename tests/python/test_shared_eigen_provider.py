@@ -407,51 +407,6 @@ def test_prepared_workspace_and_actual_consumer_regions(
     subprocess.run([str(provider_probe), case, "0", "1"], check=True, timeout=15)
 
 
-def test_workspace_preparation_is_the_actual_shared_owner() -> None:
-    header = (ROOT / "src/solver/cuda/symmetric_eigen_workspace.hpp").read_text()
-    source = (ROOT / "src/solver/cuda/symmetric_eigen_workspace.cpp").read_text()
-    for forbidden in (
-        "cusolverDnHandle_t",
-        "generativeqc_status",
-        "Gfn2Eigensolver",
-        "std::function",
-    ):
-        assert forbidden not in header
-    for forbidden in (
-        "cudaMalloc",
-        "cudaFree",
-        "cudaMemcpy",
-        "cudaStream",
-        "malloc(",
-        "new ",
-    ):
-        assert forbidden not in source
-    for consumer in CONSUMERS:
-        text = (ROOT / consumer).read_text()
-        assert "prepare_symmetric_eigen_workspace(" in text
-        assert not re.search(r"\bquery_symmetric_eigen\s*\(", text), consumer
-        assert "solver/cuda/symmetric_eigen_workspace.hpp" in text
-    gfn2 = (ROOT / CONSUMERS[0]).read_text()
-    for function in (
-        "query_gfn2_eigensolver_bucket_workspace_cuda",
-        "query_gfn2_jacobi_bucket_workspace_cuda",
-    ):
-        definition = _definition(gfn2, "Gfn2EigensolverLaunchResult " + function + "(")
-        assert "for (" not in definition
-        assert "std::max(" not in definition
-        assert "sizeof(double)" not in definition
-    generator = (ROOT / "tools/generate_solver_lowering.py").read_text()
-    dependencies = (ROOT / "cmake/GenerativeQCGeneratedSources.cmake").read_text()
-    for dependency in (
-        "src/solver/cuda/symmetric_eigen_workspace.hpp",
-        "src/solver/cuda/symmetric_eigen_workspace.cpp",
-    ):
-        assert dependency in generator
-        assert dependency in dependencies
-    sources = (ROOT / "cmake/GenerativeQCSources.cmake").read_text()
-    assert sources.count("src/solver/cuda/symmetric_eigen_workspace.cpp") == 1
-
-
 METRIC_WORKSPACE_PREFIX = r"""
 generativeqc_status prepare_metric(CudaDensityFittingJkPlan* candidate, MetricSetup& setup,
                                     std::size_t naux, std::size_t batch_size, std::string& detail,

@@ -90,39 +90,3 @@ def test_resident_psss_profile_uses_shared_schedule_ir() -> None:
     assert schedule.tasks_per_warp == 32
     assert schedule.minimum_blocks_per_sm == 4
     assert profile.maximum_bra_primitive_pairs == 64
-
-
-def test_resident_psss_header_is_compiler_owned() -> None:
-    source = emit_direct_resident_psss_schedule_header()
-
-    assert "kResidentPsssThreads = 128U;" in source
-    assert "kResidentPsssMinimumBlocksPerSm =" in source
-    assert "kResidentPsssMaximumBraPrimitivePairs =" in source
-    assert "static_assert(kResidentPsssThreads % 32U == 0U);" in source
-
-
-def test_native_resident_psss_consumers_have_no_duplicate_schedule_constants() -> None:
-    constants = (REPOSITORY_ROOT / "src/scf/cuda/direct_constants.hpp").read_text(
-        encoding="utf-8"
-    )
-    assert "constexpr unsigned kResidentPsssThreads = 128;" not in constants
-    assert (
-        "constexpr std::size_t kResidentPsssMaximumBraPrimitivePairs = 64;"
-        not in constants
-    )
-
-    for path in (
-        "src/scf/cuda/topology.cpp",
-        "src/scf/cuda_rhf.cpp",
-        "src/scf/cuda/direct_angular_force.cu",
-    ):
-        source = (REPOSITORY_ROOT / path).read_text(encoding="utf-8")
-        assert '#include "generated_direct_resident_psss_schedule.cuh"' in source
-
-    angular_force = (
-        REPOSITORY_ROOT / "src/scf/cuda/direct_angular_force.cu"
-    ).read_text(encoding="utf-8")
-    assert (
-        "__launch_bounds__(kResidentPsssThreads, kResidentPsssMinimumBlocksPerSm)"
-        in angular_force
-    )

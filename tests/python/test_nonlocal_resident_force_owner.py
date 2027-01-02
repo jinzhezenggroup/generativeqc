@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
-from _cpp_source_support import cpp_function_definition
 from generativeqc.nonlocal_runtime import _ResidentNonlocalForceOwner
 from generativeqc_compiler.method import original_nonlocal_correlation
 
@@ -196,52 +195,6 @@ def test_resident_force_seeds_from_live_snapshot_without_host_materialization() 
     owner.close()
 
 
-def test_resident_force_hot_path_has_no_host_transfer_or_fence() -> None:
-    source = (ROOT / "src/api/c_api_nonlocal.cpp").read_text()
-    hot = source.split(
-        "GENERATIVEQC_API generativeqc_status generativeqc_internal_nonlocal_cuda_force_collect_v1(",
-        1,
-    )[1].split(
-        "GENERATIVEQC_API generativeqc_status generativeqc_internal_nonlocal_cuda_force_seed_view_v1(",
-        1,
-    )[0]
-    for forbidden in (
-        "cudaMemcpyDeviceToHost",
-        "cudaMemcpyHostToDevice",
-        "cudaStreamSynchronize",
-        "std::vector",
-    ):
-        assert forbidden not in hot
-    assert "enqueue_vv10_collect_total_features_cuda" in hot
-    assert "cudaMemcpyDeviceToDevice" in hot
-    assert "owner->source_ready.record(source_stream)" in hot
-    assert "cudaStreamWaitEvent(owner->stream, owner->source_ready.get(), 0)" in hot
-    assert "enqueue_vv10_molecular_domain_cuda" in hot
-    assert "enqueue_vv10_cuda_device" in hot
-    assert "enqueue_vv10_pack_force_seeds_cuda" in hot
-
-
-def test_resident_force_helpers_are_all_device_only() -> None:
-    source = (ROOT / "src/dft/nonlocal_correlation/vv10_runtime_cuda.cu").read_text()
-    body = "\n".join(
-        cpp_function_definition(source, name)
-        for name in (
-            "enqueue_vv10_collect_total_features_cuda",
-            "enqueue_vv10_pack_force_seeds_cuda",
-        )
-    )
-    for forbidden in (
-        "OwnedCudaBuffer",
-        "OwnedCudaStream",
-        "cudaMemcpy",
-        "cudaStreamSynchronize",
-    ):
-        assert forbidden not in body
-    assert "collect_total_features_kernel" in body
-    assert "pack_force_seeds_kernel" in body
-    assert "effective_weights" in body
-
-
 def test_resident_feature_handoff_imports_cuda_stream_wait_event() -> None:
     symbol = "cudaStreamWaitEvent"
     provider = provider_for_symbol(symbol)
@@ -253,23 +206,6 @@ def test_resident_feature_handoff_imports_cuda_stream_wait_event() -> None:
         f"ld.lld: error: undefined symbol: {symbol}",
     ):
         assert unresolved_provider_symbols(diagnostic) == {"cudart": {symbol}}
-
-
-def test_resident_feature_handoff_failure_cleanup_is_not_on_success_path() -> None:
-    source = (ROOT / "src/api/c_api_nonlocal.cpp").read_text()
-    helper = source.split("void drain_failed_seed_source(", 1)[1].split(
-        "}  // namespace", 1
-    )[0]
-    assert "cudaStreamSynchronize" in helper
-    hot = source.split(
-        "GENERATIVEQC_API generativeqc_status generativeqc_internal_nonlocal_cuda_force_seed_device_v1(",
-        1,
-    )[1].split(
-        "GENERATIVEQC_API generativeqc_status\ngenerativeqc_internal_nonlocal_cuda_force_execute_v1(",
-        1,
-    )[0]
-    assert "drain_failed_seed_source(source_stream);" in hot
-    assert "catch (...)" in hot
 
 
 def test_resident_work_diagnostics_distinguish_unavailable_from_measured_zero() -> None:

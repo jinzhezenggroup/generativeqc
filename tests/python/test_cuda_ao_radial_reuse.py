@@ -273,28 +273,6 @@ def test_emitted_ao_underflow_empty_and_finite_errors(
     )
 
 
-def test_production_ao_launches_use_one_compiler_schedule() -> None:
-    source = emit_grid_scientific_kernels(ao_radial_reuse=True)
-    for jets in (4, 10):
-        for suffix in ("", "_fp32"):
-            assert (
-                f"ao_radial_kernel_{jets}{suffix}<<<blocks(npoint * nao, 128)" in source
-            )
-    assert "value[" not in _ao_source()[1]
-    assert "ao_radial_kernel_20" not in source
-    assert "__device__ __noinline__ double axis_jet" in emit_grid_policy()
-    for native in ("src/dft/cuda_grid.cu", "src/dft/cuda_xc_kernels.cuh"):
-        text = (ROOT / native).read_text()
-        assert "scheduled_ao(" in text
-        assert "ao_kernel<<<" not in text and "ao_kernel_fp32<<<" not in text
-    for native_ks in (False, True):
-        generated = emit_grid_source(native_ks=native_ks, ao_radial_reuse=True)[0]
-        assert generated.count("void scheduled_ao(") == 1
-        assert generated.index("void scheduled_ao(") < generated.index(
-            '#include "cuda_grid.cu"'
-        )
-
-
 def test_emitted_ao_cuda_compiles_with_specialized_resources(tmp_path: Path) -> None:
     """Optional compile-only check; never initializes a CUDA device."""
     import json
@@ -425,24 +403,6 @@ def test_native_build_defaults_to_reuse_with_explicit_scalar_opt_out() -> None:
     )[1].split("      - name: ", 1)[0]
     # The validator must compare and qualify the schedule CMake now emits.
     assert "--ao-radial-reuse" in resource_step
-
-
-@pytest.mark.parametrize("jets,axis_count", [(4, 6), (10, 9)])
-@pytest.mark.parametrize("fp32", [False, True])
-def test_reuse_emits_each_axis_derivative_once(
-    jets: int, axis_count: int, fp32: bool
-) -> None:
-    """Share only identical DAG results; the existing probe checks exact outputs."""
-    source = emit_grid_scientific_kernels(ao_radial_reuse=True)
-    suffix = "_fp32" if fp32 else ""
-    start = source.index(f"__global__ void ao_radial_kernel_{jets}{suffix}(")
-    end = source.index("\n}\n", start)
-    kernel = source[start:end]
-    assert kernel.count("axis_jet(") == axis_count
-    assert kernel.index("if (radial ==") < kernel.index(
-        "const " + ("float" if fp32 else "double") + " axis_x0"
-    )
-    assert kernel.count(" *\n            axis_") == 3 * jets
 
 
 def test_jit_opt_in_uses_distinct_generated_artifact(

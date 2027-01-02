@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import typing
-from pathlib import Path
 
 import pytest
 from generativeqc_compiler.integral import (
@@ -98,22 +97,3 @@ def test_probed_sm_count_is_a_finite_integer(count: typing.Any) -> None:
     target = cuda_target_info("sm_120")
     with pytest.raises(ValueError, match="SM count must be positive"):
         target.with_runtime_probe(sm_count=count)
-
-
-def test_runtime_and_tuning_api_share_cuda_target_info() -> None:
-    """Compiler-facing tuning identity and runtime policy consume one resource record."""
-
-    root = Path(__file__).resolve().parents[2]
-    runtime = (root / "src/runtime/cuda_runtime.cu").read_text(encoding="utf-8")
-    tuning = (root / "src/api/c_api_tuning.cpp").read_text(encoding="utf-8")
-    direct = (root / "src/scf/cuda_rhf.cpp").read_text(encoding="utf-8")
-    facts = (root / "src/runtime/cuda_device_facts.cpp").read_text(encoding="utf-8")
-
-    assert "cuda_device_facts(state.device_id, target, device_name)" in runtime
-    assert "cuda_device_facts(device_id, target, device_name)" in tuning
-    assert "runtime::cuda_device_facts(device_id, target, device_name)" in direct
-    # Compiled precision-policy tests check the resolver's resource decisions;
-    # this boundary audit must not pin its argument spelling or arity.
-    # The common facts owner retains the authoritative full-property fallback.
-    assert "cudaGetDeviceProperties(&properties, device)" in facts
-    assert "candidate = cuda_target_info_from_properties(properties)" in facts

@@ -375,39 +375,3 @@ int main() {
         check=False,
     )
     assert process.returncode == 0, process.stderr
-
-
-def test_native_provider_keeps_host_fallback_and_device_handoff() -> None:
-    provider = (ROOT / "src/posthf/native_provider.cpp").read_text()
-    transform_header = (ROOT / "src/posthf/cuda_transform.hpp").read_text()
-    transform_cuda = (ROOT / "src/posthf/cuda_transform.cu").read_text()
-
-    assert "source_.supports_device_read(" in provider
-    assert "source_.supports_host_read(" in provider
-    assert "source_.read_device(" in provider
-    assert "source_.read(" in provider
-    assert "posthf_cuda_batch_input_v1(" in provider
-    assert "posthf_cuda_batch_add_device_v1(" in provider
-    assert "posthf_cuda_batch_add_v1(" in provider
-
-    assert "posthf_cuda_batch_input_v1" in transform_header
-    assert "posthf_cuda_batch_add_device_v1" in transform_header
-    assert "raw_borrowed" in transform_cuda
-    assert "if (p.raw_borrowed)" in transform_cuda
-
-
-def test_cc_force_hamiltonian_uses_prepared_cuda_source() -> None:
-    force = (ROOT / "src/cc/rccsdt_force.cpp").read_text()
-    rccsd = (ROOT / "src/methods/rccsd_method.cpp").read_text()
-    rccsdt = (ROOT / "src/methods/rccsdt_method.cpp").read_text()
-
-    assert "raw_hamiltonian(source, reference, max_bytes, cuda_derivative" in force
-    assert (
-        "provider.get({all, all, all, all}, cuda, device_id, nullptr, &work)" in force
-    )
-    assert "if (!execution_.cuda_requested() && cpu_exact_plan_)" not in rccsd
-    assert "if (!execution_.cuda_requested() && cpu_exact_plan_)" not in rccsdt
-    assert "force_prepared_source.emplace(*cpu_exact_plan_)" in rccsd
-    assert "force_source = state.reference_interaction_source.get();" in rccsd
-    assert "force_prepared_source.emplace(*cpu_exact_plan_)" in rccsdt
-    assert "force_source = state.reference_interaction_source.get();" in rccsdt

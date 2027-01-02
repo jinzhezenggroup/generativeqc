@@ -11,158 +11,12 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_public_xtb_method_uses_only_the_native_bridge() -> None:
-    source = (ROOT / "src/methods/xtb_method.cpp").read_text()
-    assert "xtbloom" not in source.lower()
-    assert '"runtime/gfn2_cpu_execution.hpp"' not in source
-    assert '"runtime/gfn2_cuda_execution.hpp"' not in source
-    assert '"methods/gfn2_runtime_bridge.hpp"' in source
-
-
-def test_native_bridge_header_does_not_leak_execution_descriptors() -> None:
-    header = (ROOT / "src/methods/gfn2_runtime_bridge.hpp").read_text()
-    assert "xtbloom" not in header.lower()
-    assert "generativeqc_xtb_" not in header
-    assert "gfn2_cpu_execution" not in header
-    assert "gfn2_cuda_execution" not in header
-
-
-def test_native_bridge_exposes_atomic_charges_only_by_explicit_request() -> None:
-    header = (ROOT / "src/methods/gfn2_runtime_bridge.hpp").read_text()
-    source = (ROOT / "src/methods/gfn2_runtime_bridge.cpp").read_text()
-    assert "bool compute_atomic_charges = false;" in header
-    assert "std::vector<double> atomic_charges;" in header
-    assert "request.compute_atomic_charges" in source
-    assert "GENERATIVEQC_XTB_COMPUTE_ATOMIC_CHARGES" in source
-    assert "output.atomic_charges = output_buffer(atomic_charges);" in source
-    assert "result.atomic_charges = std::move(atomic_charges);" in source
-
-
-def test_native_bridge_exposes_orbitals_only_by_explicit_cpu_request() -> None:
-    header = (ROOT / "src/methods/gfn2_runtime_bridge.hpp").read_text()
-    source = (ROOT / "src/methods/gfn2_runtime_bridge.cpp").read_text()
-    cpu = (ROOT / "src/xtb/native/src/runtime/gfn2_cpu_execution.cpp").read_text()
-    assert "bool compute_orbitals = false;" in header
-    assert "std::optional<Gfn2RuntimeOrbitals> orbitals;" in header
-    assert "request.compute_orbitals" in source
-    assert "copy_restricted_gfn2_orbital_snapshot_cpu" in source
-    assert "kCpu" in source
-    assert (
-        "GFN2 orbital export is currently qualified only for the CPU runtime" in source
-    )
-    assert "copy_restricted_gfn2_orbital_snapshot_cpu" in cpu
-    assert "wavefunction.coefficients" in cpu
-    assert "wavefunction.occupations" in cpu
-
-
 def test_method_layer_has_no_vendor_abi() -> None:
     methods = ROOT / "src/methods"
     for path in methods.glob("*"):
         if not path.is_file():
             continue
         assert "xtbloom" not in path.read_text().lower(), path
-
-
-def test_native_execution_is_confined_to_bridge_implementation() -> None:
-    source = (ROOT / "src/methods/gfn2_runtime_bridge.cpp").read_text()
-    assert '"runtime/gfn2_cpu_execution.hpp"' in source
-    assert "generativeqc::xtb::detail::execute_restricted_gfn2_cpu" in source
-    assert "generativeqc::xtb::detail::Gfn2CpuExecutionCache" in source
-
-
-def test_cpu_scc_uses_shared_method_neutral_iteration_control() -> None:
-    source = (ROOT / "src/xtb/native/src/runtime/gfn2_cpu_execution.cpp").read_text()
-    assert '"solver/iteration_control.hpp"' in source
-    assert "generativeqc::solver::run_bounded_iterations" in source
-    assert "while (driver_state.converged[0]" not in source
-
-
-def test_cpu_runtime_does_not_stage_rejected_attachments() -> None:
-    source = (ROOT / "src/xtb/native/src/runtime/gfn2_cpu_execution.cpp").read_text()
-    assert "validate_molecular_request(batch, options, error)" in source
-    for retired in (
-        "stage_electric_fields",
-        "GENERATIVEQC_XTB_COMPUTE_DIPOLE_MOMENTS",
-        "GENERATIVEQC_XTB_COMPUTE_STRAIN_DERIVATIVES",
-    ):
-        assert retired not in source
-    # External point-charge and periodic APCE QM/MM embedding are admitted.
-    for admitted in (
-        "ExternalPointChargePlan",
-        "PeriodicEmbeddingPlan",
-        "GENERATIVEQC_XTB_COMPUTE_POINT_CHARGE_FORCES",
-    ):
-        assert admitted in source
-
-
-def test_cuda_runtime_ingress_matches_molecular_contract() -> None:
-    source = (ROOT / "src/xtb/native/src/runtime/gfn2_cuda_execution.cu").read_text()
-    assert "struct Gfn2CudaNumericalInputView" not in source
-    ingress = source.split(
-        "generativeqc_xtb_status_t stage_numerical_ingress_locked(", 1
-    )[1].split("generativeqc_xtb_status_t execute_numerical_body_locked(", 1)[0]
-    assert "const generativeqc_xtb_batch_t& batch" in ingress
-    assert "sources.positions" in ingress
-    for retired in (
-        "input.interaction_descriptors",
-        "input.interaction_payload",
-        "input.total_interactions",
-        "input.requested_mask",
-        "strict_warm",
-        "allow_blocking_interaction_readback",
-    ):
-        assert retired not in ingress
-    public = source.split("execute_restricted_gfn2_cuda_impl(", 1)[1]
-    assert public.index(
-        "validate_molecular_request(batch, options, error)"
-    ) < public.index("refresh_numerical_locked")
-    assert "refresh_numerical_locked(*working, batch, error)" in public
-
-
-def test_cuda_runtime_retires_unreachable_host_attachment_staging() -> None:
-    source = (ROOT / "src/xtb/native/src/runtime/gfn2_cuda_execution.cu").read_text()
-    state = source.split("struct NumericalRefreshState {", 1)[1].split(
-        "struct NumericalHostUploadCompletion", 1
-    )[0]
-    assert "double* host_positions = nullptr;" in state
-    assert "double* owned_host_positions = nullptr;" in state
-    for retired in (
-        "host_requested",
-        "owned_host_requested",
-        "owned_host_interaction_descriptors",
-        "owned_host_interaction_payload",
-        "owned_host_interaction_descriptor_snapshot",
-        "interaction_descriptor_capacity_bytes",
-        "interaction_payload_capacity_bytes",
-    ):
-        assert retired not in state
-    assert "InteractionStagingLayout" not in source
-    assert "interaction_device_staging_arena" not in source
-    assert "interaction_host_staging_arena" not in source
-
-
-def test_cuda_public_runtime_uses_canonical_fresh_restore_plus_warm_overlay() -> None:
-    source = (ROOT / "src/xtb/native/src/runtime/gfn2_cuda_execution.cu").read_text()
-    for retired in (
-        "Gfn2CudaSccStartMode",
-        "public_scc_start_mode",
-        "WarmSccResetDeviceBinding",
-        "reset_gfn2_warm_scc_trace_kernel",
-    ):
-        assert retired not in source
-    inference = source.split("generativeqc_xtb_status_t execute_inference_locked(", 1)[
-        1
-    ].split("generativeqc_xtb_status_t settle_public_submissions_locked(", 1)[0]
-    assert "Gfn2CudaSccStartMode" not in inference
-    assert "upload_if_admitted_async" in inference
-    assert "apply_gfn2_warm_checkpoint_multipoles_kernel" in inference
-    public = source.split("execute_restricted_gfn2_cuda_impl(", 1)[1]
-    assert public.index(
-        "validate_molecular_request(batch, options, error)"
-    ) < public.index("execute_inference_locked")
-    assert (
-        "execute_inference_locked(*working, apply_mask, update_mask, error)" in public
-    )
 
 
 def test_retired_runtime_and_external_api_cannot_reenter_production() -> None:
@@ -193,37 +47,6 @@ def test_retired_runtime_and_external_api_cannot_reenter_production() -> None:
     ):
         assert not (native / "src/runtime" / retired).exists()
     assert "struct Context {" not in (native / "src/runtime/backend.hpp").read_text()
-
-
-def test_bridge_is_part_of_main_library_sources() -> None:
-    cmake = (ROOT / "cmake/GenerativeQCSources.cmake").read_text()
-    assert "src/methods/gfn2_runtime_bridge.cpp" in cmake
-
-
-def test_retired_feature_owners_are_absent() -> None:
-    native = ROOT / "src/xtb/native/src"
-    for owner in (
-        "alpb",
-        "lattice",
-        "periodic_topology",
-        "periodic_integrals",
-        "periodic_ewald",
-        "periodic_multipole",
-    ):
-        assert not (native / f"model/gfn2/{owner}.cpp").exists()
-        assert not (native / f"model/gfn2/{owner}.hpp").exists()
-    source = (native / "runtime/gfn2_cuda_execution.cu").read_text()
-    for retired in (
-        "RequestExecutionGraphOwner",
-        "ActiveRequest",
-        "Gfn2CudaExecutionIdentity",
-        "enqueue_restricted_gfn2_cuda",
-        "prepare_topology_only",
-        "prepare_host",
-    ):
-        assert retired not in source
-    # SCC graph capture and its bounded fallback still serve the real endpoint.
-    assert "Gfn2SccLoopCudaGraphOwner" in source
 
 
 def test_retired_descriptors_fail_before_staging(

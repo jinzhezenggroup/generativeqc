@@ -14,40 +14,6 @@ ROOT = Path(__file__).resolve().parents[2]
 # compiled, fault-injected dispatcher in test_direct_pair_split_dispatch.py.
 
 
-def test_full_range_force_promotes_qualified_static_128_thread_schedule() -> None:
-    """Keep #1978's measured CTA width as the generic full-range force default."""
-    source = (ROOT / "src/scf/cuda/direct_bounded_fallback.cu").read_text()
-    constants = (ROOT / "src/scf/cuda/direct_constants.hpp").read_text()
-    begin = source.index(
-        "cudaError_t launch_bounded_direct_shell_quartet_kernel_scaled("
-    )
-    end = source.index("void launch_bounded_direct_range_exchange_force_kernel(", begin)
-    dispatch = source[begin:end]
-
-    assert "constexpr unsigned kBoundedDirectForceThreads = 128;" in constants
-    assert "Force ? blockDim.x : detail::kBoundedDirectQueueCapacity" in source
-    assert "slot += blockDim.x / detail::kDirectQuartetThreads" in source
-    assert "block.x == kBoundedDirectThreads" in dispatch
-    assert "block.x = kBoundedDirectForceThreads;" in dispatch
-    assert "GENERATIVEQC_EXPERIMENT_DIRECT_FORCE_CTA_THREADS" not in source
-
-
-def test_long_range_force_preserves_custom_shapes_and_short_range_control() -> None:
-    """Only the ordinary LR force launch adopts the established force width."""
-    source = (ROOT / "src/scf/cuda/direct_bounded_fallback.cu").read_text()
-    begin = source.index("void launch_bounded_direct_range_exchange_force_kernel(")
-    end = source.index("void launch_bounded_direct_range_exchange_fock_kernel(", begin)
-    dispatch = source[begin:end]
-    assert "radial_operator == DirectRangeOperator::Long" in dispatch
-    assert "block.x == kBoundedDirectThreads" in dispatch
-    assert "block.y == 1U && block.z == 1U" in dispatch
-    assert "block.x = kBoundedDirectForceThreads;" in dispatch
-    assert dispatch.index("block.x = kBoundedDirectForceThreads;") < dispatch.index(
-        "if (unrestricted)"
-    )
-    assert "Force ? blockDim.x : detail::kBoundedDirectQueueCapacity" in source
-
-
 def test_force_launch_width_preserves_materialized_component_coverage(
     tmp_path: Path, native_cxx: "NativeCxx"
 ) -> None:

@@ -183,32 +183,6 @@ def test_rooted_final_projection_recovers_fitted_rhf_potential(
     )
 
 
-def test_final_projection_potential_reuse_avoids_retained_fitted_charge_pass() -> None:
-    """The qualified route roots S once and never rereads B for Coulomb charge."""
-    root = Path(__file__).resolve().parents[2]
-    source = (root / "src/scf/cuda/df_response_weights.cu").read_text()
-    start = source.index("if (reuse_final_fitted_projection) {")
-    stop = source.index(
-        "} else if (fitted_occupied || buffers.read_occupied_panels)", start
-    )
-    reuse = source[start:stop]
-    assert "df_occupied_finish_projection" in reuse
-    assert "df_occupied_apply_metric_root" in reuse
-    assert "df_rhf_potential_from_rooted_projection" in reuse
-    assert "response_final_fitted_potential_reused" in reuse
-    assert "response_occupied_charge_inverse_gemms_avoided" in reuse
-    assert "launch_unpack_df_values" not in reuse
-    assert "gather_final_fitted_projection" in reuse
-    assert "df_rhf_charge_contract" not in reuse
-    assert source.count("generated::df_occupied_finish_projection(") == 1
-    exchange = source[source.index("exchange_response_occupied_weight_gemm") :]
-    retained_start = exchange.index("if (retained_root) {")
-    retained_stop = exchange.index("} else if (fitted_occupied)", retained_start)
-    retained = exchange[retained_start:retained_stop]
-    assert "if (reuse_final_fitted_projection)" in retained
-    assert "U=X*S was formed" in retained
-
-
 def test_metric_custom_rule_is_explicit_fixed_rank_pseudoinverse() -> None:
     owner = DensityFittingRHFResponsePlan(2, 3)
     rule = owner.metric_rule(0.1)

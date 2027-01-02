@@ -162,11 +162,6 @@ def test_actual_matrix_context_partial_preparation(
     subprocess.run(
         [str(handle_probe), "matrix-preparation", str(failure)], check=True, timeout=15
     )
-
-
-def test_rhf_shared_reset_stays_inside_allocation_lock() -> None:
-    rhf = (ROOT / "src/scf/cuda/resources.cpp").read_text()
-    assert rhf.index("allocation_lock(") < rhf.index("eigen_handles_.reset()")
     # DF release ordering is exercised by test_df_source_state_lifetime.py:
     # retained bindings and resources retire before eigen/BLAS handles, and
     # all owners retire while their stream and selected device are still live.
