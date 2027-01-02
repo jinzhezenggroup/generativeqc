@@ -1,0 +1,7 @@
+{
+  "path": "src/integrals/df_i_md_kernels.cuh",
+  "reason": "Zero-stack, L-bucketed l<=6 McMurchie-Davidson 2-center and 3-center Coulomb and F12 Slater-geminal DF CUDA weighted nuclear derivative kernels with selective 106-bit DD Hermite R-table.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "df_derivatives"
+}

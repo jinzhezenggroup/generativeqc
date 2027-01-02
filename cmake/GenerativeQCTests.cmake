@@ -207,6 +207,10 @@ macro(generativeqc_add_native_tests)
                          LIBRARIES CUDA::cudart CUDA::cublas SKIP_77)
       set_tests_properties(generativeqc_cuda_ozaki_ii_tests PROPERTIES TIMEOUT 600)
     endif()
+    generativeqc_native_test(generativeqc_f12_md_3c_df_gradient_cuda_tests
+                       tests/native/test_f12_md_3c_df_gradient_cuda.cpp
+                       LIBRARIES CUDA::cudart SKIP_77)
+    set_tests_properties(generativeqc_f12_md_3c_df_gradient_cuda_tests PROPERTIES TIMEOUT 600)
     generativeqc_native_test(generativeqc_smooth_dlpno_phase1_tests
                        tests/native/test_smooth_dlpno_phase1.cpp
                        LIBRARIES CUDA::cudart CUDA::cublas)
