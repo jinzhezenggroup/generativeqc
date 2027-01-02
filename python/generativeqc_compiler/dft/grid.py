@@ -120,8 +120,8 @@ class GridSpec:
     0--9 (where ``radial_points`` carries the level and both angular fields are
     zero) or ``GridSpec.treutler_unpruned(radial_points=75, angular_points=302)``
     for an unpruned ``(nr, na)`` Treutler/Lebedev grid (where ``radial_points``
-    is ``nr`` in 1--512, ``angular_polar`` is a pinned Lebedev point count
-    ``na``, and ``angular_azimuth`` is zero).
+    is ``nr`` in 1--512, ``angular_polar`` is a pinned native Lebedev point count
+    ``na`` up to 1454, and ``angular_azimuth`` is zero).
 
     Explicit legacy tensor-product versions remain supported:
     Version 1 is the equal-radius 1-Bohr reference contract.

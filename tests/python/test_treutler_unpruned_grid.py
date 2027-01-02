@@ -52,10 +52,12 @@ def test_treutler_unpruned_descriptor_validation_and_helpers() -> None:
     assert np.isfinite(explicit.weights).all()
 
     assert 302 in supported_angular_counts()
+    assert 1454 in supported_angular_counts()
+    assert 1730 not in supported_angular_counts()
     for bad_nr in (0, -1, 513, True, 75.0):
         with pytest.raises(ValueError):
             GridSpec.treutler_unpruned(bad_nr, 302)  # type: ignore[arg-type]
-    for bad_na in (0, 100, -6, True, 302.0):
+    for bad_na in (0, 100, -6, 1730, 5810, True, 302.0):
         with pytest.raises(ValueError):
             GridSpec.treutler_unpruned(75, bad_na)  # type: ignore[arg-type]
     with pytest.raises(ValueError):

@@ -35,8 +35,8 @@ Full point counts and resource bounds apply to all versions.
 The grid versions share the same ABI layout. For NWChem-pruned version 4, put
 the level (0–9) in `radial_points` and set `angular_polar` and `angular_azimuth`
 to zero. For unpruned version 4, put the radial shell count (1–512) in
-`radial_points`, the pinned Lebedev angular point count in `angular_polar`, and
-set `angular_azimuth` to zero. A null `element_radii` uses pinned Bragg
+`radial_points`, the pinned native Lebedev angular point count (up to 1454) in
+`angular_polar`, and set `angular_azimuth` to zero. A null `element_radii` uses pinned Bragg
 partition radii; an explicit table changes the partition radii while keeping
 the pinned radial nodes and pruning. The C table has 119 entries indexed by
 atomic number, with index zero unused. See
@@ -74,7 +74,8 @@ coordinates, charge or spin, and do not construct a molecular grid.
 The Treutler constructor rejects non-integer levels, including booleans, and
 levels outside 0--9 with `ValueError`. `GridSpec.treutler_unpruned` rejects
 non-integer counts (including booleans), radial counts outside 1--512, and
-angular counts outside the pinned Lebedev orders with `ValueError`. Version-4
+angular counts outside the pinned native Lebedev orders (up to 1454) with
+`ValueError`. Version-4
 point counting and offsets likewise reject atomic numbers that are not Python
 integers in 1--103 with `ValueError`. Atom-based helpers require objects
 exposing `atomic_number`.

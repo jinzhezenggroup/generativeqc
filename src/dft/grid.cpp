@@ -192,7 +192,12 @@ void validate_grid_spec(const GridSpec& spec) {
         throw std::invalid_argument("unsupported Treutler/Lebedev grid prescription");
     } else {
       namespace rule = ::generativeqc::generated::atomic_grid;
+      // Generated native Lebedev tables (atomic_grid_native.py) emit rules through
+      // 1454 points; reject higher orders upfront so validation, point counting,
+      // and native CPU/CUDA grid construction agree.
+      constexpr std::uint32_t kMaxNativeLebedevPoints = 1454;
       if (!spec.radial_points || spec.radial_points > maximum_legendre_order ||
+          spec.angular_polar > kMaxNativeLebedevPoints ||
           std::ranges::find(rule::angular_counts, spec.angular_polar) ==
               std::end(rule::angular_counts))
         throw std::invalid_argument("unsupported Treutler/Lebedev grid prescription");

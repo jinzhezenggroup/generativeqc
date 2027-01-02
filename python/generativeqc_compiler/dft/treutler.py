@@ -51,10 +51,23 @@ def validate_element_level(atomic_number: int, level: int) -> None:
         raise ValueError("Treutler atomic radii are available only for H through Lr")
 
 
+# Native C++/CUDA atomic_grid_native.py emits Lebedev rules through 1454 points
+# (matching the maximum order across NWChem levels 0--9). Keep unpruned v4
+# validation aligned with native grid construction so every admitted descriptor
+# can be evaluated on both Python and native CPU/CUDA backends.
+MAX_NATIVE_ANGULAR_POINTS = 1454
+
+
 @lru_cache(maxsize=1)
 def supported_angular_counts() -> tuple[int, ...]:
-    """Return all pinned Lebedev angular point counts in ascending order."""
-    return tuple(sorted(int(key) for key in tables()["orbits"]))
+    """Return pinned Lebedev angular point counts supported on Python and native backends."""
+    return tuple(
+        sorted(
+            int(key)
+            for key in tables()["orbits"]
+            if int(key) <= MAX_NATIVE_ANGULAR_POINTS
+        )
+    )
 
 
 def validate_unpruned_counts(radial_points: int, angular_points: int) -> None:
