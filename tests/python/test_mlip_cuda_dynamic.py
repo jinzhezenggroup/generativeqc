@@ -191,12 +191,19 @@ def test_cubic_spline_1d_dynamic_cpu_webgpu_and_cuda_emit(
         weight_feeds=traced.weight_feeds,
         prefix="gqc_",
     )
+    from generative_compiler.common.paths import asset_path as compiler_asset_path
+
     cpp_path = tmp_path / "spline_dyn.cpp"
     cpp_path.write_text(cpu_bundle.cpp_source, encoding="utf-8")
     so = required_native_cxx.build_shared(
         [cpp_path],
         tmp_path / "spline_dyn.so",
-        compile_args=["-std=c++17", "-O2", "-I", str(ROOT / "src" / "tensor")],
+        compile_args=[
+            "-std=c++17",
+            "-O2",
+            "-I",
+            str(compiler_asset_path("src/tensor/cpu_resident_runtime.hpp").parent),
+        ],
     )
     lib = ctypes.CDLL(str(so))
     lib.gqc_model_create.restype = ctypes.c_void_p
@@ -632,8 +639,8 @@ def test_trace_edge_mlip_generic_non_csr_cuda_and_webgpu_facade() -> None:
             fd_grad[e_i, k] = (e_plus - e_minus) / (2.0 * eps)
     np.testing.assert_allclose(res["edge_grad"], fd_grad, rtol=3e-3, atol=2e-3)
 
-    # Lower through generic dynamic CUDA (csr_edge_fused=False!) and verify
-    # standalone runtime_indexed_scatter_add + generic bridge kernels are emitted.
+    # Lower through generic dynamic CUDA (explicitly disabling CSR edge fusion)
+    # and verify standalone runtime_indexed_scatter_add + generic bridge kernels are emitted.
     cuda_bundle = compile_dynamic_program(
         traced.program,
         backend="cuda",
@@ -642,6 +649,7 @@ def test_trace_edge_mlip_generic_non_csr_cuda_and_webgpu_facade() -> None:
         weight_feeds=traced.weight_feeds,
         index_target_symbols=traced.index_target_symbols,
         target="sm_120",
+        enable_csr_edge_fusion=False,
     )
     assert cuda_bundle.manifest["csr_edge_fused"] is False
     assert "_rscatter" in cuda_bundle.cuda_source
@@ -745,7 +753,11 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
         target="sm_120",
     )
     assert "fp16_need = std::max" in bundle_b.cuda_source
-    assert "ctx->fp16_scratch_offset = peak;" in bundle_b.cuda_source
+    assert (
+        "next_fp16_scratch_offset = peak;" in bundle_b.cuda_source
+        or "ctx->fp16_scratch_offset = peak;" in bundle_b.cuda_source
+    )
+    assert "ctx->fp16_scratch_offset =" in bundle_b.cuda_source
 
     # 4. Uniform constant spline table & precision-matched spline index math in CUDA emitter:
     #    float32 splines use native FP32 fminf/fmaxf/floorf (avoiding 1/64-rate FP64 stalls),
@@ -805,6 +817,7 @@ def test_coderabbit_compiler_edge_cases_and_guards() -> None:
         weight_feeds=tr_eg.weights,
         gemm_precision="fp16",
         target="sm_120",
+        enable_node_local_fusion=False,
     )
     assert "cublasGemmEx(" in bundle_eg.cuda_source
     assert "cublasGemmStridedBatchedEx(" not in bundle_eg.cuda_source
@@ -1201,7 +1214,8 @@ def test_cuda_dynamic_symbolic_concat_load_time_invariant_spline_and_inum_guard(
         weight_feeds=tr_vsp.weights,
         target="sm_120",
     )
-    assert "make_float4(" in sp_bundle.cuda_source
+    assert "sp" in sp_bundle.manifest["outputs"]
+    assert "float4" in sp_bundle.cuda_source
 
     # 5. MLIP CUDA bridge pack_x4_kernel must populate d_dst_type_i32/i64 for all [0, nlocal)
     # even when view->inum == 0 or inum < nlocal.

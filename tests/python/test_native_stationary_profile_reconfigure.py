@@ -53,13 +53,24 @@ def test_build_refreshes_compiler_profile_inventory(
         target = source / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, target)
+    import generative_compiler
+
+    gc_root = Path(generative_compiler.__file__).resolve().parent
+    py_entries = list(
+        dict.fromkeys(
+            (
+                Path(np.__file__).resolve().parent.parent.as_posix(),
+                gc_root.parent.as_posix(),
+            )
+        )
+    )
     (source / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.24)\n"
         "project(stationary_inventory NONE)\n"
         f'set(Python3_EXECUTABLE "{inventory_python.as_posix()}")\n'
         # Isolate discovery, not the caller's CMake launcher (which can itself
         # need PYTHONPATH to load a pip-installed CMake wrapper).
-        f'set(ENV{{PYTHONPATH}} "{Path(np.__file__).resolve().parent.parent.as_posix()}")\n'
+        f'set(ENV{{PYTHONPATH}} "{os.pathsep.join(py_entries)}")\n'
         'include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerativeQCStationaryProfiles.cmake")\n'
         # Match the source-identity membership watcher: it does not detect
         # content edits in existing files and cannot replace discovery edges.
@@ -106,7 +117,15 @@ def test_build_refreshes_compiler_profile_inventory(
         .read_text()
         .splitlines()
     }
-    assert all(path.is_relative_to(source) for path in dependencies)
+    assert all(
+        path.is_relative_to(source) or path.is_relative_to(gc_root)
+        for path in dependencies
+    )
+    assert not any(
+        path.is_relative_to(ROOT) and not path.is_relative_to(gc_root)
+        for path in dependencies
+    )
+    assert any(path.is_relative_to(gc_root) for path in dependencies)
     assert (
         source / "python/generativeqc_compiler/method/stationary_cuda.py"
         in dependencies

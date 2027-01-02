@@ -52,6 +52,10 @@ def test_transitive_resources_participate_in_all_tensor_consumer_identities() ->
         "integral/first_gradient_execute.py",
         "method/stationary_cuda.py",
     )
+    import sys
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
     from tools._compiler_source import resolve_compiler_source
 
     for module in modules:

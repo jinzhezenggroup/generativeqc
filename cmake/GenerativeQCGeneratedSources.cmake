@@ -15,6 +15,18 @@ if(NOT _generative_compiler_dir_rc EQUAL 0 OR NOT EXISTS "${GENERATIVE_COMPILER_
   message(FATAL_ERROR "Unable to locate standalone generative_compiler package via ${Python3_EXECUTABLE}")
 endif()
 
+# Track all canonical layered Python sources inside generative_compiler
+# (ir/, ad/, opt/, low_ir/, backends/, common/, tensor/) so incremental CMake
+# builds invalidate even when codegen imports through tensor/*.py shims.
+file(GLOB_RECURSE GENERATIVE_COMPILER_CANONICAL_SOURCES CONFIGURE_DEPENDS
+     "${GENERATIVE_COMPILER_DIR}/tensor/*.py"
+     "${GENERATIVE_COMPILER_DIR}/ir/*.py"
+     "${GENERATIVE_COMPILER_DIR}/ad/*.py"
+     "${GENERATIVE_COMPILER_DIR}/opt/*.py"
+     "${GENERATIVE_COMPILER_DIR}/low_ir/*.py"
+     "${GENERATIVE_COMPILER_DIR}/backends/*.py"
+     "${GENERATIVE_COMPILER_DIR}/common/*.py")
+
 # Project-level generated-source declarations. The generic command mechanics
 # live in GenerativeQCGenerated.cmake; this file owns generator inputs/outputs and the
 # target(s) that consume each generated family.
@@ -924,8 +936,7 @@ macro(generativeqc_register_host_generated_sources target)
     COMMENT "Generating compiler-owned GFN2 S/D/Q CPU primitive kernels")
 
   # Shared post-HF source traversal is generated for both CPU and CUDA owners.
-  file(GLOB GENERATIVEQC_DF_MO_SOURCE_INPUTS CONFIGURE_DEPENDS
-       "${GENERATIVE_COMPILER_DIR}/tensor/*.py")
+  set(GENERATIVEQC_DF_MO_SOURCE_INPUTS ${GENERATIVE_COMPILER_CANONICAL_SOURCES})
   set(GENERATIVEQC_DF_MO_SOURCE_HEADER
       "${CMAKE_CURRENT_BINARY_DIR}/generated/df_mo_source_generated.hpp")
   generativeqc_register_generated_sources(
@@ -1127,7 +1138,6 @@ macro(generativeqc_register_host_generated_sources target)
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_local_triples_cpu.hpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_smooth_uhf_pno_cpu.hpp")
   file(GLOB GENERATIVEQC_F12_AOT_GENERATOR_INPUTS CONFIGURE_DEPENDS
-       "${GENERATIVE_COMPILER_DIR}/tensor/*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/f12_*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/ordinary_df_factors.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/unrestricted_df_response.py"
@@ -1153,6 +1163,8 @@ macro(generativeqc_register_host_generated_sources target)
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/uccsd_f12_residual.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/cc/uccsd_layout.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/f12_focal_extrapolation.py")
+  list(APPEND GENERATIVEQC_F12_AOT_GENERATOR_INPUTS
+       ${GENERATIVE_COMPILER_CANONICAL_SOURCES})
   set(GENERATIVEQC_F12_CPU_AOT_SHARDS
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cpu_part0.cpp"
       "${GENERATIVEQC_F12_GENERATED_DIRECTORY}/generated_f12_df_uccsd_core_cpu_part1.cpp"
@@ -2045,13 +2057,12 @@ macro(generativeqc_register_cuda_generated_sources target)
     endforeach()
   endforeach()
   file(GLOB GENERATIVEQC_MP2_GENERATOR_INPUTS CONFIGURE_DEPENDS
-       "${GENERATIVE_COMPILER_DIR}/tensor/*.py"
-       "${GENERATIVE_COMPILER_DIR}/common/cuda_target.py"
-       "${GENERATIVE_COMPILER_DIR}/common/source_reuse.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/method/mp2_schedule.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/mp2/*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/tools/generativeqc_mp2/*.py"
        "${CMAKE_CURRENT_SOURCE_DIR}/tools/generativeqc_posthf/*.py")
+  list(APPEND GENERATIVEQC_MP2_GENERATOR_INPUTS
+       ${GENERATIVE_COMPILER_CANONICAL_SOURCES})
   generativeqc_register_generated_sources(
     TARGET ${target}
     ADD_TO_TARGET

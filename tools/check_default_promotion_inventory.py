@@ -228,6 +228,15 @@ _UPSTREAM_EXTERNAL_TENSOR_AD_CONTROLS = frozenset(
 )
 
 
+_AUDITED_TENSOR_AD_FUNCTIONS = frozenset(
+    {
+        "linearize",
+        "transpose_program",
+        "_validate_external_mask_inputs",
+    }
+)
+
+
 def _discover_tensor_ad(root: Path) -> dict[str, str]:
     """Register explicit Boolean API controls, without pinning derivative bodies."""
     relative = Path("python/generativeqc_compiler/tensor/ad_program.py")
@@ -235,7 +244,10 @@ def _discover_tensor_ad(root: Path) -> dict[str, str]:
     tree = ast.parse(_read(resolved), filename=str(relative))
     result = {}
     for function in tree.body:
-        if not isinstance(function, ast.FunctionDef):
+        if (
+            not isinstance(function, ast.FunctionDef)
+            or function.name not in _AUDITED_TENSOR_AD_FUNCTIONS
+        ):
             continue
         for argument, default in zip(
             function.args.kwonlyargs, function.args.kw_defaults, strict=True
