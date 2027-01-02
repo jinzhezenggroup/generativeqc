@@ -6,18 +6,18 @@ import typing
 
 import numpy as np
 import pytest
-from generative_compiler.tensor import execute
-from generative_compiler.tensor.cuda_resident_dynamic_emit import (
-    CudaResidentDynamicBundle,
-)
-from generative_compiler.tensor.dynamic_compile import compile_dynamic_program
-from generativeqc.mlip.spec import (
+from generative_compiler.mlip.spec import (
     EdgeGraphInputs,
     list_mlip_frontends,
     load_and_trace_mlip,
     register_mlip_frontend,
     trace_edge_mlip,
 )
+from generative_compiler.tensor import execute
+from generative_compiler.tensor.cuda_resident_dynamic_emit import (
+    CudaResidentDynamicBundle,
+)
+from generative_compiler.tensor.dynamic_compile import compile_dynamic_program
 
 
 def test_mlip_frontend_registry_is_model_agnostic_and_supports_plugins(
@@ -27,7 +27,7 @@ def test_mlip_frontend_registry_is_model_agnostic_and_supports_plugins(
     import importlib.metadata
     import sys
 
-    import generativeqc.mlip.spec as spec_mod
+    import generative_compiler.mlip.spec as spec_mod
 
     # Isolate from any externally installed `generativeqc.mlip.frontends` entry-point
     # packages (e.g. `generativemd`) in the developer environment.

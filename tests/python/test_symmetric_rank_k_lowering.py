@@ -18,6 +18,7 @@ from generative_compiler.tensor.ir import add, einsum, input_tensor
 from generative_compiler.tensor.lowering import TensorLoweringAdapter
 from generative_compiler.tensor.precision import lower_precision
 from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scf import density_program, weighted_density_program
 from generative_compiler.tensor.symmetric_rank_k import (
     emit_symmetric_rank_k_portfolio,
     symmetric_rank_k_overwrite_program,
@@ -27,7 +28,6 @@ from generative_compiler.tensor.symmetric_rank_k import (
     symmetric_rank_k_update_program,
 )
 from generative_compiler.tensor.types import Index, IndexSpace, TensorSpec
-from generativeqc_compiler.tensor.scf import density_program, weighted_density_program
 
 ROOT = Path(__file__).resolve().parents[2]
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from generativeqc_compiler.tensor.scf_cuda import emit_density_cuda
+from generative_compiler.tensor.scf_cuda import emit_density_cuda
 
 if TYPE_CHECKING:
     from conftest import NativeCxx

@@ -156,7 +156,7 @@ SINGLE_FILE_TARGETS: dict[str, tuple[str, str, str]] = {
         "",
     ),
     "scf_density_cuda": (
-        "generativeqc_compiler.tensor.scf_cuda",
+        "generative_compiler.tensor.scf_cuda",
         "emit_density_cuda",
         "",
     ),

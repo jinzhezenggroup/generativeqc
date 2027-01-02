@@ -39,8 +39,8 @@ def test_resolve_compiler_source_ignores_pycache_only_local_dir(
     assert "class TensorSchedule" in resolved.read_text(encoding="utf-8")
 
 
-def test_iter_compiler_sources_merges_local_and_external_canonical_sources() -> None:
-    """iter_compiler_sources includes both QC-owned tensor modules and external compiler files."""
+def test_iter_compiler_sources_resolves_external_canonical_sources() -> None:
+    """iter_compiler_sources resolves tensor modules from external generative_compiler."""
     entries = dict(
         cs.iter_compiler_sources(ROOT, "python/generativeqc_compiler/tensor")
     )

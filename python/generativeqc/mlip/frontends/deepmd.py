@@ -1,9 +1,9 @@
 """DeePMD DPA3 / DPA4 / DPA4C frontend for GenerativeQC's Array-API MLIP compiler.
 
 Loads DeePMD checkpoints into pure Array-API ``deepmd.dpmodel`` modules, traces
-them through :class:`~generativeqc.mlip.array_api_trace.ArrayApiTracer`, and
+them through :class:`~generative_compiler.mlip.array_api_trace.ArrayApiTracer`, and
 registers the ``"dpa4c"``, ``"dpa4"``, and ``"dpa3"`` frontends with
-:mod:`generativeqc.mlip.spec`.
+:mod:`generative_compiler.mlip.spec`.
 """
 
 from __future__ import annotations

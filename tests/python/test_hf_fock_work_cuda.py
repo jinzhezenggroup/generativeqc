@@ -26,7 +26,7 @@ def test_assembly_counts_execution_and_resets_between_replays(
     tmp_path: Path, required_native_cxx: NativeCxx
 ) -> None:
     """Real stream/graph execution must count every pass, including replay tails."""
-    from generativeqc_compiler.tensor.scf_cuda import emit_density_cuda
+    from generative_compiler.tensor.scf_cuda import emit_density_cuda
 
     (tmp_path / "generated_scf_density_cuda.cuh").write_text(emit_density_cuda())
     compiler = replace(

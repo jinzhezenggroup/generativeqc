@@ -8,11 +8,11 @@ import pytest
 
 if TYPE_CHECKING:
     from generative_compiler.array_api import SymbolicArray
-from generativeqc_compiler.array_api.scf import (
+from generative_compiler.array_api.scf import (
     density_program,
     weighted_density_program,
 )
-from generativeqc_compiler.tensor.scf import (
+from generative_compiler.tensor.scf import (
     diis_extrapolation_program,
     diis_gram_program,
     diis_new_row_program,
@@ -103,7 +103,7 @@ def test_fixed_native_specialization_rejects_changed_coefficient_layout(
 
     from generative_compiler.array_api import namespace as xp
     from generative_compiler.array_api import trace
-    from generativeqc_compiler.tensor.scf import (
+    from generative_compiler.tensor.scf import (
         density_input_specs,
         weighted_density_input_specs,
     )

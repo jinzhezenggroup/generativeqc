@@ -6,7 +6,7 @@ matrix-function compiler remains the inverse-square-root scalar owner. Runtime
 code supplies eigenframes, borrowed storage and execution ordering.
 """
 
-from generativeqc_compiler.tensor.scf import density_program
+from generative_compiler.tensor.scf import density_program
 
 
 def emit_mean_field_setup_cuda() -> str:

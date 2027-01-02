@@ -9,6 +9,7 @@ import pytest
 from _cpp_source_support import cpp_function_definition, cpp_record_definition
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.tensor.scf_cuda import emit_density_cuda
 from generativeqc_compiler.dft.ao_cuda import _NATIVE_XC_CONTRACTION_KERNELS
 from generativeqc_compiler.dft.feature_policy import emit_feature_policy
 from generativeqc_compiler.dft.xc_contraction_cuda import (
@@ -17,7 +18,6 @@ from generativeqc_compiler.dft.xc_contraction_cuda import (
     _emit_tiled,
 )
 from generativeqc_compiler.dft.xc_tile_batch_cuda import emit_native_xc_tile_batches
-from generativeqc_compiler.tensor.scf_cuda import emit_density_cuda
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GENERATIVEQC_TEST_OCCUPIED_XC") != "1",

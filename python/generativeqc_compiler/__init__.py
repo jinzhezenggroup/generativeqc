@@ -8,11 +8,12 @@ LLVM-exception``). This module installs lightweight ``MetaPathFinder`` shims so:
    only the pure-Python ``generative_compiler`` package tree is resolved from
    ``sysconfig`` without exposing runtime dependencies such as ``numpy`` or
    ``scipy`` on ``sys.path``.
-2. All existing ``generativeqc_compiler.{tensor,array_api,common}`` imports
-   resolve transparently to ``generative_compiler.*`` while keeping quantum-
-   chemistry-specific subpackages (``integral``, ``xc``, ``dft``, ``cc``, ``mp2``,
-   ``method``, ``geometry``, ``periodic``) and QC-local ``common`` data modules
-   inside GenerativeQC.
+2. Remaining ``generativeqc_compiler.common.*`` imports resolve transparently
+   to ``generative_compiler.common.*`` while keeping quantum-chemistry-specific
+   subpackages (``integral``, ``xc``, ``dft``, ``cc``, ``mp2``, ``method``,
+   ``geometry``, ``periodic``) and QC-local ``common`` data modules inside
+   GenerativeQC. Generic ``tensor`` and ``array_api`` modules are imported
+   directly from ``generative_compiler``.
 
 Importing this package never loads a native library or probes a GPU.
 """
@@ -37,10 +38,6 @@ _LOCAL_SUBPACKAGE_MODULES: dict[str, frozenset[str]] = {
     "common": frozenset(
         {"d3_data", "f12_spin", "nonlocal_correlation", "paths", "structure"}
     ),
-    "tensor": frozenset(
-        {"df_coulomb", "df_coulomb_metric", "scf", "scf_cuda", "structured_scf"}
-    ),
-    "array_api": frozenset({"scf"}),
 }
 
 
@@ -178,7 +175,7 @@ class _AliasModuleLoader(importlib.abc.Loader):
 
 
 class _GenerativeCompilerAliasFinder(importlib.abc.MetaPathFinder):
-    """Redirect legacy ``generativeqc_compiler.{tensor,array_api,common}`` imports."""
+    """Redirect remaining ``generativeqc_compiler.common.*`` imports."""
 
     def find_spec(
         self,
@@ -223,13 +220,6 @@ def _install_alias_finder() -> None:
         sys.meta_path.append(_IsolatedGenerativeCompilerFinder())
     if not any(isinstance(f, _GenerativeCompilerAliasFinder) for f in sys.meta_path):
         sys.meta_path.insert(0, _GenerativeCompilerAliasFinder())
-
-
-def __getattr__(name: str) -> object:
-    """Resolve compiler subpackages (`tensor`, `array_api`) lazily."""
-    if name in ("tensor", "array_api"):
-        return importlib.import_module(f"generativeqc_compiler.{name}")
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _install_alias_finder()

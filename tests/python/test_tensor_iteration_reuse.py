@@ -22,7 +22,7 @@ from generative_compiler.tensor.iteration_reuse import (
     IterationReusePlan,
     analyze_iteration_reuse,
 )
-from generativeqc_compiler.tensor.scf import fock_composition_program
+from generative_compiler.tensor.scf import fock_composition_program
 
 
 def graph() -> tuple[Program, Node, Node]:
