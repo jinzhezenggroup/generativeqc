@@ -31,7 +31,10 @@ def _assert_cpu_budget(workflow: str) -> None:
                 minutes = expression(match[1], context)
                 assert type(minutes) is int
                 assert minutes == expected
-    assert "compiler: [gcc, clang]" in header
+    assert (
+        "compiler: ${{ github.event_name == 'pull_request' && "
+        'fromJson(\'["gcc"]\') || fromJson(\'["gcc", "clang"]\') }}'
+    ) in header
     assert "ctest_shard: [1, 2, 3]" in header
     assert "fail-fast: false" in header
     assert "continue-on-error:" not in header

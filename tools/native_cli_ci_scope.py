@@ -127,7 +127,13 @@ def select_tier(event: str, base: str, head: str, target_ref: str = "") -> str:
         print("Native CLI comparison unavailable; requiring release", file=sys.stderr)
         return "release"
     paths = [os.fsdecode(path) for path in paths_output.split(b"\0") if path]
-    return classify_paths(paths)
+    tier = classify_paths(paths)
+    # Ordinary PR iterations already run CUDA 12.9 compile (sm_120); defer the
+    # fast monolithic CLI link pass to merge_group while keeping release-tier
+    # packaging/CMake/CLI PRs qualified immediately on pull_request.
+    if event == "pull_request" and tier == "fast":
+        return "skip"
+    return tier
 
 
 def main() -> None:

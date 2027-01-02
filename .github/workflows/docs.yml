@@ -2,6 +2,17 @@ name: Documentation
 
 on:
   pull_request:
+    paths:
+      - "docs/**"
+      - "include/**"
+      - "python/**"
+      - "manifests/python_api_contracts.json"
+      - "manifests/public_methods.json"
+      - "README.md"
+      - "tools/check_public_api_docstrings.py"
+      - "tools/check_native_api_contracts.py"
+      - "tools/render_python_api_doc.py"
+      - ".github/workflows/docs.yml"
   merge_group:
     types: [checks_requested]
   workflow_dispatch:

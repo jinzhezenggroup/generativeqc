@@ -161,9 +161,19 @@ class NativeCliScopeTests(unittest.TestCase):
             "run",
             return_value=subprocess.CompletedProcess([], 0, stdout=paths, stderr=b""),
         ) as command:
-            self.assertEqual(scope.select_tier("pull_request", BASE, HEAD), "fast")
+            # Routine fast-tier PRs defer monolithic CLI linking to merge_group.
+            self.assertEqual(scope.select_tier("pull_request", BASE, HEAD), "skip")
             self.assertIn("-z", command.call_args.args[0])
             self.assertNotIn("--diff-filter=ACMRT", command.call_args.args[0])
+        release_paths = b"docs/user/read me.md\0src/cli/main.cpp\0"
+        with patch.object(
+            scope.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(
+                [], 0, stdout=release_paths, stderr=b""
+            ),
+        ):
+            self.assertEqual(scope.select_tier("pull_request", BASE, HEAD), "release")
 
     def test_real_git_rename_and_deletion_keep_original_native_scope(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -363,8 +373,9 @@ class MergeQueueScopeTests(unittest.TestCase):
         self.commit("src/latest.cpp", "int value = 1;\n")
         self.git("checkout", "-q", "queue")
         self.git("merge", "--no-ff", "-qm", "second queue node", "fast-pr")
-        # The former immediate-predecessor comparison loses the release tier.
-        self.assertEqual(self.tier(base=prefix, event="pull_request"), "fast")
+        # Routine pull_request fast-tier iterations defer CLI linking;
+        # merge_group inspects the full unmerged queue and preserves release.
+        self.assertEqual(self.tier(base=prefix, event="pull_request"), "skip")
         self.assertEqual(self.tier(base=prefix), "release")
         prefix = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "docs-pr", self.base)

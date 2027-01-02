@@ -430,7 +430,7 @@ class CuMetalSelectorTests(unittest.TestCase):
         head, pr_head = self.pr()
         root = self.checkout(head)
         self.git(root, "remote", "set-url", "origin", str(self.root / "missing"))
-        for count in ("0", "2", "", "unknown", "01", "-1", "$(touch sentinel)"):
+        for count in ("0", "", "unknown", "01", "-1", "$(touch sentinel)"):
             self.assertEqual(
                 self.run_scope(root, head, pr_head, PROSE_PR_CHANGED_FILES=count),
                 "scope=full",
@@ -439,13 +439,42 @@ class CuMetalSelectorTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.git(root, "show-ref", "--verify", "refs/ci/prose-event")
 
+    def test_multifile_non_native_pr_skips_cumetal_while_compiler_stays_full(
+        self,
+    ) -> None:
+        self.git(self.source, "checkout", "-qb", "py-only")
+        for rel in ("python/generativeqc/runtime.py", "tests/python/test_runtime.py"):
+            path = self.source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# python runtime change\n")
+        pr_head = self.commit("python runtime only")
+        self.git(self.source, "checkout", "target")
+        self.git(self.source, "merge", "--no-ff", "-qm", "test merge", "py-only")
+        head = self.git(self.source, "rev-parse", "HEAD")
+        self.assertEqual(
+            self.run_scope(
+                self.checkout(head), head, pr_head, PROSE_PR_CHANGED_FILES="2"
+            ),
+            "scope=prose",
+        )
+        compiler_head, compiler_pr = self.pr("python/generativeqc_compiler/grid.py")
+        self.assertEqual(
+            self.run_scope(
+                self.checkout(compiler_head),
+                compiler_head,
+                compiler_pr,
+                PROSE_PR_CHANGED_FILES="1",
+            ),
+            "scope=full",
+        )
+
     def test_prefilter_rejections_launch_no_subprocess_at_all(self) -> None:
         script = self.root / "selector.py"
         script.write_text(selector_source())
         output = self.root / "output"
         for event, count in itertools.product(
             ("pull_request", "schedule", "workflow_dispatch", "push", "unknown"),
-            ("0", "2", "", "01", "$(touch sentinel)"),
+            ("0", "", "unknown", "01", "$(touch sentinel)"),
         ):
             env = {
                 "GITHUB_OUTPUT": str(output),

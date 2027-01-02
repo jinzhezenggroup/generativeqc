@@ -60,11 +60,14 @@ class ProseScopeTests(unittest.TestCase):
         head: str | None = None,
         target: str = "refs/heads/target",
         pr_head: str = "",
+        scope_mode: str = "prose",
     ) -> str:
         return subprocess.check_output(
             [
                 sys.executable,
                 str(ROOT / "tools/ci_prose_scope.py"),
+                "--scope-mode",
+                scope_mode,
                 "--event",
                 event,
                 "--base-sha",
@@ -374,6 +377,60 @@ class ProseScopeTests(unittest.TestCase):
                 )
         with patch.object(scope, "_git", return_value=b"malformed"):
             self.assertEqual(scope._readme_change("a" * 40, "b" * 40), False)
+
+    def test_native_scope_mode_admits_only_markdown_docs_and_notes(self) -> None:
+        for path in (
+            "README.md",
+            "CHANGELOG.md",
+            "AGENTS.md",
+            "docs/AGENTS.md",
+            "docs/user/dft_density_fitting.md",
+            ".agents/notes/implemented/architecture/note.md",
+        ):
+            with self.subTest(admitted=path):
+                self.git("reset", "--hard", "-q", self.base)
+                self.write(path, b"# Documentation\nUpdated text\n")
+                self.commit()
+                self.assertEqual(self.tier(scope_mode="native"), "prose")
+        for path in (
+            "src/core.cpp",
+            "docs/conf.py",
+            "python/generativeqc/example.py",
+            "tests/python/test_ci_prose_scope.py",
+            ".github/workflows/ci.yml",
+        ):
+            with self.subTest(rejected=path):
+                self.git("reset", "--hard", "-q", self.base)
+                self.write(path, b"changed\n")
+                self.commit()
+                self.assertEqual(self.tier(scope_mode="native"), "full")
+
+    def test_cumetal_scope_mode_skips_only_non_native_changes(self) -> None:
+        for path in (
+            "docs/user/guide.md",
+            "python/generativeqc/calculator.py",
+            "tests/python/test_ks_capabilities.py",
+            ".github/workflows/docs.yml",
+        ):
+            with self.subTest(admitted=path):
+                self.git("reset", "--hard", "-q", self.base)
+                self.write(path, b"changed\n")
+                self.commit()
+                self.assertEqual(self.tier(scope_mode="cumetal"), "prose")
+        for path in (
+            "src/core.cpp",
+            "include/generativeqc/ks.hpp",
+            "CMakeLists.txt",
+            "cmake/GenerativeQCSources.cmake",
+            "python/generativeqc_compiler/dft/grid.py",
+            "tests/native/test_cuda_runtime.cu",
+            ".github/workflows/cumetal-cuda.yml",
+        ):
+            with self.subTest(rejected=path):
+                self.git("reset", "--hard", "-q", self.base)
+                self.write(path, b"changed\n")
+                self.commit()
+                self.assertEqual(self.tier(scope_mode="cumetal"), "full")
 
 
 if __name__ == "__main__":
