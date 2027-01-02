@@ -70,6 +70,10 @@ SCALAR_CLIENTS = {
         "generativeqc_compiler.integral.scalar_c",
         "generativeqc_compiler.integral.shell_spec",
     },
+    "geometry.chg_dispersion": {
+        "generativeqc_compiler.integral.expr",
+        "generativeqc_compiler.integral.scalar_c",
+    },
     "geometry.dispersion_scalar": {
         "generativeqc_compiler.integral.expr",
         "generativeqc_compiler.integral.scalar_c",

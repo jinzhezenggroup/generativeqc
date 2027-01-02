@@ -100,6 +100,17 @@ macro(generativeqc_register_host_generated_sources target)
     ARGS --output "${_host_range_points}"
     COMPILE_OPTIONS "${_gqc_cxx_no_fp_contract}")
   generativeqc_register_generated_sources(
+    NAME generativeqc_chg_dispersion_codegen
+    TARGET ${target}
+    GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"
+    OUTPUTS "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_chg_dispersion.hpp"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/geometry/chg_dispersion.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/expr.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/python/generativeqc_compiler/integral/scalar_c.py"
+    ARGS chg_dispersion --output "${CMAKE_CURRENT_BINARY_DIR}/generated/generated_chg_dispersion.hpp"
+    COMMENT "Generating shared CPU/CUDA CHG dispersion math, AD, and kernels")
+  generativeqc_register_generated_sources(
     NAME generativeqc_gcp_scalar_codegen
     TARGET ${target}
     GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen.py"

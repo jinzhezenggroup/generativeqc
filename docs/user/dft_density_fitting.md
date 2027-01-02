@@ -85,11 +85,11 @@ Use `density_fitting="none"` with the orbital basis alone for exact Direct J/K.
 ### CUDA host-range RSH SCF (including WB97X UKS)
 
 Other CUDA host-range RSH SCF calculations with density fitting (including
-`wb97x-uks`, `wb97x-d3`, `wb97x-v`, `cam-b3lyp`, and `wb97`; note that
-`wb97x-d` uses CPU-only CHG dispersion) also admit complete RI-J/K for
-strict-FP64 energies and densities by default (`auto`), honoring
-`GENERATIVEQC_DF_RANGE_EXCHANGE=auto|df|direct`. Analytic forces for fitted
-host-range recipes remain scoped to the `wb97x-rks` envelope above.
+`wb97x-uks`, `wb97x-d`, `wb97x-d3`, `wb97x-v`, `cam-b3lyp`, and `wb97`) also
+admit complete RI-J/K for strict-FP64 energies and densities by default
+(`auto`), honoring `GENERATIVEQC_DF_RANGE_EXCHANGE=auto|df|direct`. Analytic
+forces for fitted host-range recipes remain scoped to the `wb97x-rks` envelope
+above.
 
 ## Radial exchange controls for ωB97M-V, range PBE, and CUDA host-range RSHs (excluding fitted CUDA WB97X RKS)
 
