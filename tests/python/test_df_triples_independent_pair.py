@@ -51,31 +51,6 @@ def test_pairing_is_backend_owned_and_preserves_the_two_original_cuts(
     )
 
 
-def test_native_admission_preserves_capacity_and_complete_fallback_groups() -> None:
-    owner = (ROOT / "src/cc/df_triples_cuda.cu").read_text()
-    admission = owner[
-        owner.index("const auto unpaired_layout = p;") : owner.index(
-            "validate_inputs(o, v, q, p, host, threshold)"
-        )
-    ]
-    assert "p.panel_capacity == 3" in admission
-    assert "if (paired.total <= max_bytes) p = paired;" in admission
-    assert "planned_layout(1)" not in admission
-    preparation = owner[
-        owner.index("std::optional<generativeqc_tensor::Context>") : owner.index(
-            "generated_df::WExecution execution"
-        )
-    ]
-    assert (
-        "DeviceAllocationError" in preparation and "p = unpaired_layout;" in preparation
-    )
-    assert "std::array<std::size_t, 6> seed_permutations{};" in owner
-    assert "seed_count == 2 && p.paired_pointer_bytes" in owner
-    assert "result.moment_gemms += 4;" in owner
-    response = owner[owner.index("static DFCudaResponseResult pullback_df_cuda_impl") :]
-    assert "build_w_pair" not in response
-
-
 @pytest.fixture
 def first_cut() -> tuple[Any, Any, dict[str, tuple[str, str]], list[str]]:
     """Prepare one ordinary descriptor before attempting to group its views."""

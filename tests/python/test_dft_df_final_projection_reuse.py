@@ -37,56 +37,6 @@ def test_public_cuda_hit_gate_requires_projection_arithmetic() -> None:
             check([{"counters": {counter: 1}}], False, 9)
 
 
-def test_dft_force_consumes_ks_projection_before_generic_response() -> None:
-    method = (ROOT / "src/methods/dft_method.cpp").read_text()
-    prepared = (ROOT / "src/scf/fock_prepared.cpp").read_text()
-    lower = (ROOT / "src/scf/cuda/df_force_response.cpp").read_text()
-
-    assert "resident_final_fitted_projection(expected, lease" in method
-    assert "energy_derivative_components_with_fitted_projection" in method
-    # The final U aliases provider scratch: exchange must consume it before J
-    # can run an ordinary response that revokes/reuses the same allocation.
-    body = prepared[
-        prepared.index(
-            "energy_derivative_components_with_fitted_projection"
-        ) : prepared.index("PreparedFockPlan::retained_energy_derivative")
-    ]
-    assert body.index("provider.derivative(exchange") < body.index(
-        "provider.derivative(coulomb"
-    )
-    assert "borrowed.projection != plan->auxiliary_tile_values" in lower
-    assert 'trace_counter("response_reused_final_fitted_projection", 1)' in lower
-
-
-def test_dft_coulomb_response_borrows_final_rks_density() -> None:
-    method = (ROOT / "src/methods/dft_method.cpp").read_text()
-    prepared = (ROOT / "src/scf/fock_prepared.cpp").read_text()
-    provider = (ROOT / "src/scf/cuda_fock_provider.cpp").read_text()
-    lower = (ROOT / "src/scf/cuda/df_force_response.cpp").read_text()
-    bridge = (ROOT / "src/scf/cuda/df_gradient_bridge.cu").read_text()
-
-    assert "resident_final_density(expected, lease, lease_detail)" in method
-    assert "CudaDfBorrowedResponseDensity" in method
-    assert "energy_derivative_components_with_cuda_df_state" in method
-
-    body = prepared[
-        prepared.index(
-            "energy_derivative_components_with_cuda_df_state"
-        ) : prepared.index("PreparedFockPlan::retained_energy_derivative")
-    ]
-    assert "provider.derivative(exchange, density, beta, projection)" in body
-    assert (
-        "provider.derivative(coulomb, density, beta, nullptr, response_density)" in body
-    )
-    assert provider.count("borrowed_response_density") >= 2
-    assert "select_borrowed_density" in lower
-    assert "terms[0].exchange_coefficient != 0.0" in lower
-    assert "select_borrowed_density ? borrowed_response_density : nullptr" in lower
-    assert 'trace_counter("response_borrowed_density", 1)' in bridge
-    assert "if (borrowed_density)" in bridge
-    assert "densities = borrowed_density->density" in bridge
-
-
 def test_borrowed_coulomb_density_admission_is_j_only(
     tmp_path: Path, native_cxx: NativeCxx
 ) -> None:

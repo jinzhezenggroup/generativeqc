@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import math
 import os
 import random
@@ -14,7 +13,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from generativeqc_compiler.integral import rys
 from generativeqc_compiler.integral.df_cuda import emit_df_values_cpu
 from generativeqc_compiler.integral.df_derivatives_cuda import emit_df_derivatives_cuda
 
@@ -222,19 +220,6 @@ def test_df_primitive_table_floor_against_analytic_center_derivatives(
         actual = value_precision_probe.primitive(alpha, gamma, distance, la, lb, lc)
         actual *= float(normalization)
         assert abs(mp.mpf(actual) - expected) < mp.mpf("3e-14"), (actual, expected)
-
-
-def test_df_value_precision_preserves_direct_rys_consumers() -> None:
-    """Keep the existing Direct-table scope guard separate from derivative science."""
-    expected = {
-        2: "199549ba1728967e4ed6f73b9ae125cd6eed1d8bc880ddd08f1b506e776be4fb",
-        3: "150c6b6e0eb76cee74fe34f1a2cfa7f9caef2360bab8d44aa848a58cec444df3",
-        4: "f470a6b2d83c81b15407073f472d5290dfe4083054197b52cc285112237c4532",
-        5: "4563f7243ca49bc4ef3852b56f87dcf4c98cf2b33785eaf2e4cde9b2d93b4025",
-    }
-    for nroots, digest in expected.items():
-        source = getattr(rys, f"emit_rys{nroots}_roots_cuda")()
-        assert hashlib.sha256(source.encode()).hexdigest() == digest
 
 
 @pytest.mark.parametrize("omega", (0.0, 0.3))

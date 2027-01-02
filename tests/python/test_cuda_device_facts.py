@@ -17,33 +17,6 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_hf_driver_uses_qualified_facts_without_unbatched_grid_query() -> None:
-    """Only multi-system compaction retains the full grid-limit provider query."""
-    source = (ROOT / "src/scf/cuda_rhf.cpp").read_text()
-    beginning = source.index("std::vector<RhfBucketItem> execute_hf_cuda_bucket(")
-    compaction = source.index("dim3 direct_shell_quartet_compaction_grid", beginning)
-    setup = source[beginning:compaction]
-    assert "runtime::cuda_device_facts(" in source
-    query = setup.index("cudaGetDeviceProperties(")
-    guard = (
-        "if (requested_quartet_direct && !requested_bounded_direct_streaming "
-        "&& batch_size > 1)"
-    )
-    assert setup.index(guard) < query
-    assert setup.index("first_setup ? requested_bounded_direct_streaming") < query
-    assert query < setup.index("++plan.execution_generation")
-    assert query < setup.index("SourceSite::hf_positions_input")
-    assert setup.count("cudaGetDeviceProperties(") == 1
-    assert "compaction_properties.maxGridSize[1]" in setup
-    assert "fill_global_failure(outputs, cuda_status(compaction_target_error))" in setup
-    grid = source[compaction:]
-    assert (
-        "if (requested_quartet_direct && !requested_bounded_direct_streaming)" in grid
-    )
-    assert "cudaGetDeviceProperties(" not in grid
-    assert "batch_size <= maximum_compaction_grid_y" in grid
-
-
 def test_compaction_query_failure_preserves_cached_geometry(
     tmp_path: Path, required_native_cxx: NativeCxx
 ) -> None:

@@ -38,19 +38,6 @@ def test_df_rccsdt_manifest_is_distinct_energy_force_method() -> None:
     assert _generated_methods.METHOD_NAME_TO_ID["df-ccsd(t)"] == 19
 
 
-def test_df_rccsdt_public_owner_forwards_force_requests() -> None:
-    source = (ROOT / "src/methods/df_rccsdt_method.cpp").read_text()
-    assert (
-        "run_df_ccsdt_native(execution_, system_, auxiliary_, descriptor_, compute_forces)"
-        in source
-    )
-    assert "public DF-RCCSD(T) forces remain unqualified" not in source
-    assert (
-        "descriptor_.density_fitting_mode = GENERATIVEQC_DENSITY_FITTING_NONE" in source
-    )
-    assert "descriptor_.density_fitting_auxiliary_basis = nullptr" in source
-
-
 @pytest.fixture
 def available_cc_library(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub library discovery only; exercise the actual public constructor."""

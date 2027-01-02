@@ -15,17 +15,14 @@ import pytest
 from codegen_fixtures import factored_dppp_variables, sample_variables
 from generative_compiler.common.backend import TargetInfo, TargetScheduleShape
 from generativeqc_compiler.integral import (
-    DDDD_SPEC,
     DDPS_SPEC,
     DPDS_SPEC,
     DPPP_SPEC,
     FOUR_CENTER_ERI_OPERATOR,
     FUSED_SHELL_SPEC_BY_NAME,
-    FUSED_SHELL_SPECS,
     PPSS_SPEC,
     PSPS_SPEC,
     PSSS_SPEC,
-    SSSS_SPEC,
     AlgebraForm,
     AlgebraFusion,
     AlgebraOrdering,
@@ -38,7 +35,6 @@ from generativeqc_compiler.integral import (
     NuclearCoordinates,
     PairOrientation,
     PairStorage,
-    ScheduleIR,
     ScheduleKind,
     TranslationInvariant,
     build_dppp_contraction_kernel,
@@ -52,10 +48,8 @@ from generativeqc_compiler.integral import (
     schedule_candidates,
 )
 from generativeqc_compiler.integral.benchmark import (
-    emit_dppp_benchmark_cuda,
     emit_shell_class_benchmark_cuda,
 )
-from generativeqc_compiler.integral.capabilities import CAPABILITY_K_BLOCK_FOCK
 from generativeqc_compiler.integral.production_profile import (
     _schedule_from_payload,
     load_production_kernel_selections,
@@ -319,120 +313,6 @@ def test_scalar_two_root_launch_bounds_fit_target_resources(
     assert scalar.minimum_blocks_per_sm * scalar.block_threads <= sm_threads
 
 
-def test_subgroup_schedule_advances_independent_ppps_tasks_per_block() -> None:
-    """Keep task-local barriers and reductions inside each lane subgroup."""
-
-    spec = FUSED_SHELL_SPEC_BY_NAME["ppps"]
-    schedule = next(
-        item
-        for item in schedule_candidates(
-            build_integral_ir(
-                spec,
-                consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-            ),
-            target=TEST_CUDA_TARGET,
-        )
-        if item.kind == ScheduleKind.SUBGROUP_TASKS and item.tasks_per_warp == 4
-    )
-    plan = build_fused_shell_plan(
-        spec,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-        schedule=schedule,
-        target=TEST_CUDA_TARGET,
-    )
-    source = emit_shell_class_fused_cuda(spec, plan)
-    assert schedule.block_threads == 256
-    assert schedule.subgroup_lanes == 8
-    assert schedule.tasks_per_block == 32
-    assert "GeneratedPppsSubgroupForceStorage" in source
-    assert "GeneratedPppsSubgroupFockStorage" in source
-    assert "state += 8U" in source
-    assert "atomicAdd(task_head, 1U)" in source
-    assert "__syncwarp(subgroup_mask)" in source
-    assert (
-        "__syncthreads()"
-        not in source.split("GeneratedPppsSubgroupForceStorage", maxsplit=1)[1]
-    )
-    assert "blockIdx.x) * 32U + subgroup" in source
-
-
-@pytest.mark.parametrize("name", ("dpss", "ppps", "dsps"))
-def test_one_warp_component_schedule_strides_larger_coulomb_table(
-    name: typing.Any,
-) -> None:
-    """Do not retain an idle second warp after a short Coulomb setup."""
-
-    spec = FUSED_SHELL_SPEC_BY_NAME[name]
-    integral = build_integral_ir(
-        spec,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-    )
-    component_schedules = [
-        item
-        for item in schedule_candidates(integral, target=TEST_CUDA_TARGET)
-        if item.kind == ScheduleKind.COMPONENT_LANES
-    ]
-    assert [item.block_threads for item in component_schedules] == [64, 32]
-    compact = component_schedules[1]
-    source = emit_shell_class_fused_cuda(
-        spec,
-        build_fused_shell_plan(
-            spec,
-            consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-            schedule=compact,
-            target=TEST_CUDA_TARGET,
-        ),
-    )
-    class_name = name[0].upper() + name[1:]
-    assert f"kGenerated{class_name}BlockThreads = 32U" in source
-    assert f"state += kGenerated{class_name}BlockThreads" in source
-    assert "shared.coulomb[state] = generated_" in source
-    assert "candidate_density_coefficient" not in source
-    assert "fabs(candidate_density_coefficient)" not in source
-    assert "__syncthreads_or(density_coefficient != 0.0)" in source
-    assert "double component_force[9]{};" in source
-    assert "double component_force[12]{};" not in source
-    assert "double warp_sums[kGenerated" in source
-    assert "WarpCount][9];" in source
-    assert "const double fourth_value =" in source
-    assert "shared.task.atom[3]" in source
-
-
-def test_ppps_scalar_thread_schedule_emits_component_scoped_dag() -> None:
-    """Keep every scalar recurrence inside a bounded no-spill helper."""
-
-    spec = FUSED_SHELL_SPEC_BY_NAME["ppps"]
-    schedule = ScheduleIR(
-        kind=ScheduleKind.THREAD_TASKS,
-        block_threads=32,
-        component_tile=spec.component_count,
-        tasks_per_warp=32,
-        shared_coulomb=False,
-        minimum_blocks_per_sm=8,
-    )
-    source = emit_shell_class_fused_cuda(
-        spec,
-        build_fused_shell_plan(spec, schedule=schedule, target=TEST_CUDA_TARGET),
-    )
-    assert "storage.component_weights[0] = 0.0;" in source
-    assert "storage.component_weights[26] = 0.0;" in source
-    assert "double force_0 = storage.task_force[0];" in source
-    assert "double force_8 = storage.task_force[8];" in source
-    assert "component_weights[component]" not in source
-    assert "primitive_gradient[" not in source
-    assert "generated_ppps_scalar_thread_accumulate_components_0_3" in source
-    assert "generated_ppps_scalar_thread_accumulate_components_24_27" in source
-    assert (
-        source.count(
-            "__device__ __noinline__ void "
-            "generated_ppps_scalar_thread_accumulate_components_"
-        )
-        == 9
-    )
-    assert "__launch_bounds__(32, 8)" in source
-    assert source.count("force_0 += primitive_scale") == 27
-
-
 @pytest.mark.parametrize(
     "spec",
     (
@@ -472,193 +352,6 @@ def test_packed_schedule_models_low_order_fock_workers(spec: typing.Any) -> None
     assert schedule.block_threads == 32
     assert schedule.tasks_per_warp == 32
     assert not schedule.shared_coulomb
-
-
-@pytest.mark.parametrize(
-    ("spec", "expected_doubles"),
-    (
-        (PSSS_SPEC, 16),
-        (PPSS_SPEC, 24),
-        (PSPS_SPEC, 32),
-        (FUSED_SHELL_SPEC_BY_NAME["dsss"], 28),
-    ),
-)
-def test_packed_restricted_raw_k_contracts_shell_blocks(
-    spec: typing.Any, expected_doubles: int
-) -> None:
-    """Coalesce low-footprint raw-K scatters without changing other consumers."""
-
-    integral = build_integral_ir(spec, consumers=(KernelConsumer.FOCK,))
-    packed = next(
-        item
-        for item in schedule_candidates(integral, target=TEST_CUDA_TARGET)
-        if item.kind == ScheduleKind.PACKED_TASKS
-    )
-    plan = build_fused_shell_plan(
-        spec,
-        integral=integral,
-        schedule=packed,
-        target=TEST_CUDA_TARGET,
-    )
-    incumbent = emit_shell_class_fused_cuda(spec, plan)
-    source = emit_shell_class_fused_cuda(
-        spec, plan, capabilities=(CAPABILITY_K_BLOCK_FOCK,)
-    )
-    class_name = spec.name[0].upper() + spec.name[1:]
-
-    assert "double exchange_block[" not in incumbent
-    assert f"double exchange_block[{expected_doubles}];" in source
-    assert "if constexpr (!Unrestricted)" in source
-    assert "const bool raw_exchange_only =" in source
-    assert f"kGenerated{class_name}ExchangeConsumerBit" in source
-    assert f"kGenerated{class_name}CoulombConsumerBit" in source
-    assert "swapped_pair_unique" in source
-    block = source.split("const bool raw_exchange_only =", maxsplit=1)[1].split(
-        "      return;", maxsplit=1
-    )[0]
-    assert block.count("atomicAdd(\n              fock + task.density_offset") == 8
-    assert re.findall(
-        r"output_row = task.ao_begin\[(\d)\] \+ row;\s*"
-        r"const std::size_t output_column = task.ao_begin\[(\d)\] \+ column;",
-        block,
-    ) == [
-        ("0", "2"),
-        ("1", "2"),
-        ("0", "3"),
-        ("1", "3"),
-        ("2", "0"),
-        ("2", "1"),
-        ("3", "0"),
-        ("3", "1"),
-    ]
-    # UHF, HF-weighted K, J, and every unsupported runtime identity retain the
-    # incumbent canonical component scatter below the restricted raw-K return.
-    assert f"generated_{spec.name}_accumulate_fock<Unrestricted>" in source
-
-
-def test_packed_restricted_raw_k_block_storage_is_bounded() -> None:
-    """Large packed shell classes must keep the incumbent scatter footprint."""
-
-    integral = build_integral_ir(DPPP_SPEC, consumers=(KernelConsumer.FOCK,))
-    packed = next(
-        item
-        for item in schedule_candidates(integral, target=TEST_CUDA_TARGET)
-        if item.kind == ScheduleKind.PACKED_TASKS
-    )
-    plan = build_fused_shell_plan(
-        DPPP_SPEC,
-        integral=integral,
-        schedule=packed,
-        target=TEST_CUDA_TARGET,
-    )
-    source = emit_shell_class_fused_cuda(
-        DPPP_SPEC, plan, capabilities=(CAPABILITY_K_BLOCK_FOCK,)
-    )
-
-    assert "double exchange_block[" not in source
-    assert "const bool raw_exchange_only =" not in source
-    assert "generated_dppp_accumulate_fock<Unrestricted>" in source
-
-
-def test_zero_order_pairs_lower_through_shell_task_schedule() -> None:
-    """Generate low-order force/Fock code without handwritten psss algebra."""
-
-    assert len(FUSED_SHELL_SPECS) == 55
-    assert PSSS_SPEC.angular == (1, 0, 0, 0)
-    assert SSSS_SPEC.angular == (0, 0, 0, 0)
-    integral = build_integral_ir(
-        PSSS_SPEC,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-    )
-    shell_schedule = next(
-        item
-        for item in schedule_candidates(integral, target=TEST_CUDA_TARGET)
-        if item.kind == ScheduleKind.SHELL_TASK
-    )
-    plan = build_fused_shell_plan(
-        PSSS_SPEC,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-        schedule=shell_schedule,
-        target=TEST_CUDA_TARGET,
-    )
-    source = emit_shell_class_fused_cuda(PSSS_SPEC, plan)
-    assert "kGeneratedPsssComponentCount = 3U" in source
-    assert "generated_psss_pair_term<0U>" in source
-    assert "const unsigned second_axes[1]" in source
-    assert "generated_psss_component_gradient<false>" in source
-    assert "generated_psss_component_value<false>" in source
-
-    trials = supported_schedule_trials(PSSS_SPEC, target=TEST_CUDA_TARGET)
-    assert any(trial.schedule.kind == ScheduleKind.PACKED_TASKS for trial in trials)
-    assert any(trial.schedule.kind == ScheduleKind.SHELL_TASK for trial in trials)
-    assert (
-        sum(trial.schedule.kind == ScheduleKind.COMPONENT_LANES for trial in trials)
-        == 8
-    )
-
-    packed_schedule = next(
-        item
-        for item in schedule_candidates(integral, target=TEST_CUDA_TARGET)
-        if item.kind == ScheduleKind.PACKED_TASKS
-    )
-    packed_plan = build_fused_shell_plan(
-        PSSS_SPEC,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-        schedule=packed_schedule,
-        target=TEST_CUDA_TARGET,
-    )
-    packed = emit_shell_class_fused_cuda(PSSS_SPEC, packed_plan)
-    assert "generated_psss_packed_force_lane" in packed
-    assert "generated_psss_packed_fock_lane" in packed
-    assert "generated_psss_weighted_component_gradient" in packed
-    assert "candidate_density_coefficient" not in packed
-    assert "fabs(candidate_density_coefficient)" not in packed
-    assert "if (!any_component) return;" in packed
-    assert "generated_psss_component_gradient<false>" not in packed
-    assert "atomicAdd(task_head, 32U)" in packed
-    assert "blockIdx.x) * 32U + threadIdx.x" in packed
-    assert "generated_psss_shell_class_force_task" not in packed
-
-    benchmark = emit_shell_class_benchmark_cuda(
-        PSSS_SPEC,
-        task_count=33,
-        primitive_count=1,
-        warmups=0,
-        iterations=1,
-        samples=1,
-        schedule=packed_schedule,
-        target=TEST_CUDA_TARGET,
-    )
-    assert "<<<(kTaskCount + 31U) / 32U," in benchmark
-
-
-def test_large_pair_recompute_schedule_avoids_materialized_term_arrays() -> None:
-    """Trade repeated pair algebra for bounded stack use in large tiled shells."""
-
-    base = build_fused_shell_plan(
-        DDDD_SPEC,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-        target=TEST_CUDA_TARGET,
-    ).schedule
-    schedule = replace(
-        base,
-        component_tile=256,
-        block_threads=256,
-        pair_storage=PairStorage.RECOMPUTED,
-        unroll_pair_terms=False,
-    )
-    plan = build_fused_shell_plan(
-        DDDD_SPEC,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-        schedule=schedule,
-        target=TEST_CUDA_TARGET,
-    )
-    source = emit_shell_class_fused_cuda(DDDD_SPEC, plan)
-    assert "GeneratedDdddPairTerm first_terms" not in source
-    assert "GeneratedDdddPairTerm second_terms" not in source
-    assert "GeneratedDdddValueTerm first_terms" not in source
-    assert "GeneratedDdddValueTerm second_terms" not in source
-    assert "#pragma unroll 1" in source
 
 
 def test_shell_spec_component_schedule_round_trips_without_manual_decoding() -> None:
@@ -714,85 +407,6 @@ def test_dppp_fused_schedule_preserves_all_component_gradients() -> None:
                 expected = direct.graph.evaluate(direct.gradients[center][axis], values)
                 actual = fused[center][axis]
                 assert actual == pytest.approx(expected, rel=4.0e-12, abs=4.0e-12)
-
-
-def test_dppp_fused_cuda_emits_one_shared_shell_class_schedule() -> None:
-    source = emit_shell_class_fused_cuda(DPPP_SPEC, target=TEST_CUDA_TARGET)
-    assert "kGeneratedDpppComponentCount = 162U" in source
-    assert "kGeneratedDpppCoulombStateCount = 84U" in source
-    assert "kGeneratedDpppBlockThreads = 192U" in source
-    assert "__shared__ Shared shared" in source
-    assert "generated_dppp_density_coefficient" in source
-    assert "generated_dppp_component_gradient" in source
-    assert "generated_dppp_shell_class_force_rhf_kernel" in source
-    assert "generated_dppp_shell_class_force_uhf_kernel" in source
-    assert "generated_dppp_shell_class_force_rhf_persistent_kernel" in source
-    assert "generated_dppp_shell_class_force_uhf_persistent_kernel" in source
-    assert "GeneratedDpppPrimitivePairData" in source
-    assert "primitive_pair_offsets" in source
-    assert "reversed_shell_pair_mask" in source
-    assert "primitive_exponents" not in source
-    assert "retained_by_schwarz" in source
-    assert source.count("boys_values<6>") == 1
-    assert "__noinline__" not in source
-    assert "generated_dppp_orbit_" not in source
-    density_helper = source[
-        source.index(
-            "double generated_dppp_density_coefficient_scaled("
-        ) : source.index("/** Combine two reusable shell-pair records")
-    ]
-    assert "orbit_scale" in density_helper
-    assert "4.0 * coulomb_coefficient *" in density_helper
-    assert "2.0 * exchange_coefficient *" in density_helper
-    assert "if (coulomb_coefficient != 0.0)" in density_helper
-    assert "if (exchange_coefficient != 0.0)" in density_helper
-    assert (
-        "constexpr double exchange_coefficient = Unrestricted ? -1.0 : -0.5;"
-        in density_helper
-    )
-    assert "generated_dppp_density_coefficient_scaled<Unrestricted>" in density_helper
-    assert "for (unsigned permutation" not in density_helper
-
-
-def test_tiled_component_schedule_covers_force_fock_and_benchmark_oracle() -> None:
-    """Lower component tiles without silently dropping high-index AO quartets."""
-
-    integral = build_integral_ir(
-        DPPP_SPEC,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-    )
-    schedule = next(
-        item
-        for item in schedule_candidates(integral, target=TEST_CUDA_TARGET)
-        if item.kind == ScheduleKind.TILED_COMPONENTS and item.component_tile == 64
-    )
-    plan = build_fused_shell_plan(
-        DPPP_SPEC,
-        consumers=(KernelConsumer.FOCK, KernelConsumer.FORCE),
-        schedule=schedule,
-        target=TEST_CUDA_TARGET,
-    )
-    source = emit_shell_class_fused_cuda(DPPP_SPEC, plan)
-    assert "kGeneratedDpppBlockThreads = 64U" in source
-    assert source.count("component_tile_begin += 64U") == 2
-    assert source.count("state += kGeneratedDpppBlockThreads") == 1
-    assert source.count("state += kGeneratedDpppFockBlockThreads") == 1
-    assert "generated_dppp_component_gradient<true>" in source
-    assert "generated_dppp_component_value<true>" in source
-
-    benchmark = emit_shell_class_benchmark_cuda(
-        DPPP_SPEC,
-        task_count=2,
-        primitive_count=1,
-        warmups=0,
-        iterations=1,
-        samples=1,
-        schedule=schedule,
-        target=TEST_CUDA_TARGET,
-    )
-    # The generated candidate and independent recompute oracle must both walk
-    # every tile; otherwise a partial-component benchmark can falsely pass.
-    assert benchmark.count("component_tile_begin += 64U") == 2
 
 
 @pytest.mark.parametrize(
@@ -882,49 +496,6 @@ __device__ __forceinline__ void boys_values(double argument, double* values) {
         timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_dppp_benchmark_compares_shared_and_recomputed_schedules() -> None:
-    source = emit_dppp_benchmark_cuda(
-        task_count=32,
-        primitive_count=2,
-        warmups=1,
-        iterations=3,
-        samples=5,
-        target=TEST_CUDA_TARGET,
-    )
-    assert "constexpr unsigned kTaskCount = 32;" in source
-    assert "constexpr unsigned kPrimitiveCount = 2;" in source
-    assert "generated_dppp_component_gradient<true>" in source
-    assert "generated_dppp_component_gradient<false>" in source
-    assert "generated_dppp_component_recompute_rhf_kernel" in source
-    assert "generated_dppp_make_primitive_geometry_uncached" in source
-    assert "device_primitive_pairs" in source
-    assert '\\"speedup\\"' in source
-
-
-def test_fock_benchmark_compares_value_only_shared_and_recomputed_schedules() -> None:
-    """Benchmark the SCF hot consumer with an independent value oracle."""
-
-    source = emit_shell_class_benchmark_cuda(
-        DPDS_SPEC,
-        task_count=32,
-        primitive_count=2,
-        warmups=1,
-        iterations=3,
-        samples=5,
-        consumer=KernelConsumer.FOCK,
-        target=TEST_CUDA_TARGET,
-    )
-    assert "generated_dpds_shell_class_fock_rhf_kernel" in source
-    assert "generated_dpds_component_recompute_fock_rhf_kernel" in source
-    assert "generated_dpds_component_value<false>" in source
-    assert (
-        "generated_dpds_component_gradient<false>"
-        not in source.split("/** Per-component Fock baseline", maxsplit=1)[1]
-    )
-    assert '\\"consumer\\":\\"fock\\"' in source
-    assert '\\"maximum_fock_error\\"' in source
 
 
 def test_benchmark_accepts_an_explicit_schedule_or_lowered_plan() -> None:

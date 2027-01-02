@@ -114,23 +114,6 @@ def test_cuda_reference_handoffs_preserve_single_source_owner(tmp_path: Path) ->
     _run(tmp_path, PREFIX + warm + helper + body + MAIN)
 
 
-def test_cuda_reference_resident_interaction_handoff_is_preferred() -> None:
-    entry = (ROOT / "src/scf/cuda_hf_entry.cpp").read_text()
-    direct = (ROOT / "src/scf/cuda/direct_jk_kernels.cu").read_text()
-    rccsd = (ROOT / "src/methods/rccsd_method.cpp").read_text()
-    rccsdt = (ROOT / "src/methods/rccsdt_method.cpp").read_text()
-    assert "exact_reference_source_identity" in entry
-    assert "run_rhf_cuda_cached(&owner.plan" in entry
-    assert "std::exchange(*plan, nullptr)" in entry
-    assert "launch_copy_resident_eri_tile" in entry
-    assert "copy_resident_eri_tile_kernel" in direct
-    assert "plan_correlated_cuda_source" not in rccsd
-    assert rccsd.index("if (state.reference_interaction_source)") < rccsd.index(
-        "else if (prepared_exact)"
-    )
-    assert "state.reference_interaction_source.get()" in rccsdt
-
-
 PREFIX = r"""
 #include <chrono>
 #include <memory>

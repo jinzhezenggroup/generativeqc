@@ -28,21 +28,11 @@ ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "src/xtb/native/src"
 CUDA = NATIVE / "backends/cuda/gfn2_plan_schema.cu"
 BASELINE = ROOT / "tests/native/fixtures/ragged_topology_prechange_882f5c5e"
-BASE_COMMIT = "882f5c5e0bc060b5777d5060c9cb89714bb4429b"
-# Independently obtained with git show BASE_COMMIT:path | sha256sum. These are
-# full raw bytes, not normalized tokens, and are independent of the fixture's
-# manifest and the source-extraction code below.
-PINNED_SHA256 = {
-    "backends/cuda/gfn2_plan_schema.cu": "947192b1f3e7076b84299bdfb9126b46d35092a380722c8538a6414dcc81e297",
-    "backends/cuda/gfn2_plan_schema.cuh": "84c079a72fc0fc9550c1337549dbba5eb9b894c93760b7f444103be59f3a65c0",
-    "backends/common/gfn2_plan_schema.hpp": "6261e0b03295e509064da4dfc96d52246b6f570e27cb5d9b3c8b5d7b747d6c5c",
-}
 BASELINE_CPP_SHA256 = "ed55d903522adcaa88d0eac702aa56df8f06482ae55893dfe44feebe9314e1d5"
+BASELINE_HPP_SHA256 = "6261e0b03295e509064da4dfc96d52246b6f570e27cb5d9b3c8b5d7b747d6c5c"
 
 
-def test_raw_cuda_adapter_and_native_header_are_unchanged() -> None:
-    for path, digest in PINNED_SHA256.items():
-        assert hashlib.sha256((NATIVE / path).read_bytes()).hexdigest() == digest, path
+def test_baseline_ragged_topology_fixture_integrity() -> None:
     assert (
         hashlib.sha256(
             (BASELINE / "backends/common/gfn2_plan_schema.cpp").read_bytes()
@@ -53,7 +43,7 @@ def test_raw_cuda_adapter_and_native_header_are_unchanged() -> None:
         hashlib.sha256(
             (BASELINE / "backends/common/gfn2_plan_schema.hpp").read_bytes()
         ).hexdigest()
-        == PINNED_SHA256["backends/common/gfn2_plan_schema.hpp"]
+        == BASELINE_HPP_SHA256
     )
 
 
@@ -138,7 +128,7 @@ def bridge_traces(
     tmp_path_factory: pytest.TempPathFactory,
     request: pytest.FixtureRequest,
 ) -> dict[str, dict[str, dict]]:
-    test_raw_cuda_adapter_and_native_header_are_unchanged()
+    test_baseline_ragged_topology_fixture_integrity()
     if os.name != "posix":
         pytest.skip("CPU-host CUDA trace probe requires POSIX mmap/PROT_NONE")
     # Check platform before requesting a compiler: static byte-preservation

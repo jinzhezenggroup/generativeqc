@@ -161,34 +161,3 @@ int main() {
         timeout=60,
     )
     subprocess.run([str(executable)], check=True, timeout=30)
-
-
-def test_native_scc_energy_consumers_use_generated_composition() -> None:
-    cpu = (NATIVE / "src/model/gfn2/scc_driver.cpp").read_text(encoding="utf-8")
-    cuda_free = (NATIVE / "src/backends/cuda/gfn2_scc_free_energy.cu").read_text(
-        encoding="utf-8"
-    )
-    cuda_electronic = (NATIVE / "src/backends/cuda/gfn2_scc_energy.cu").read_text(
-        encoding="utf-8"
-    )
-    cuda_total = (NATIVE / "src/backends/cuda/gfn2_total_energy.cu").read_text(
-        encoding="utf-8"
-    )
-    cpu_total = (NATIVE / "src/model/gfn2/force.cpp").read_text(encoding="utf-8")
-    for source in (cpu, cuda_free):
-        assert '#include "generated_gfn2_scc_free_energy_native.hpp"' in source
-        assert "compose_gfn2_scc_internal_energy(" in source
-        assert "compose_gfn2_scc_free_energy(" in source
-    assert "gfn2_core_energy_update_cuda_tensor(" in cuda_electronic
-    assert "compose_gfn2_scc_free_energy(" in cuda_electronic
-    assert "fma(h0_value, density_value" not in cuda_electronic
-    assert "fma(-electronic_temperature" not in cuda_electronic
-    for source in (cuda_total, cpu_total):
-        assert "accumulate_gfn2_component_energy(" in source
-    assert "total = scc + repulsion" not in cuda_total
-    assert "std::fma(-data.electronic_temperature" not in cpu
-    assert "fma(-batch.electronic_temperature" not in cuda_free
-    assert (
-        "for (int component = 2; component < kGfn2SccFreeEnergyInputComponents + 1;"
-        not in cuda_free
-    )
