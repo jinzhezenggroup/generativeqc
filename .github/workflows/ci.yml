@@ -231,7 +231,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        compiler: [gcc, clang]
+        # Routine PR iterations validate all three GCC CTest shards; full
+        # GCC+Clang qualification runs on merge_group, schedule, and dispatch.
+        compiler: ${{ github.event_name == 'pull_request' && fromJson('["gcc"]') || fromJson('["gcc", "clang"]') }}
         ctest_shard: [1, 2, 3]
     runs-on: ubuntu-24.04
     env:
@@ -260,6 +262,7 @@ jobs:
           scope=full
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" || "$GITHUB_EVENT_NAME" == "merge_group" ]] && \
             candidate="$(timeout 75s python3 tools/ci_prose_scope.py \
+              --scope-mode native \
               --event "$GITHUB_EVENT_NAME" --base-sha "$PROSE_BASE_SHA" \
               --head-sha "$GITHUB_SHA" --target-ref="$PROSE_TARGET_REF" \
               --pr-head-sha="$PROSE_PR_HEAD_SHA")" && [[ "$candidate" == "prose" ]]; then
@@ -435,6 +438,7 @@ jobs:
           scope=full
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" || "$GITHUB_EVENT_NAME" == "merge_group" ]] && \
             candidate="$(timeout 75s python3 tools/ci_prose_scope.py \
+              --scope-mode native \
               --event "$GITHUB_EVENT_NAME" --base-sha "$PROSE_BASE_SHA" \
               --head-sha "$GITHUB_SHA" --target-ref="$PROSE_TARGET_REF" \
               --pr-head-sha="$PROSE_PR_HEAD_SHA")" && [[ "$candidate" == "prose" ]]; then
@@ -981,6 +985,7 @@ jobs:
           scope=full
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" || "$GITHUB_EVENT_NAME" == "merge_group" ]] && \
             candidate="$(timeout 75s python3 tools/ci_prose_scope.py \
+              --scope-mode native \
               --event "$GITHUB_EVENT_NAME" --base-sha "$PROSE_BASE_SHA" \
               --head-sha "$GITHUB_SHA" --target-ref="$PROSE_TARGET_REF" \
               --pr-head-sha="$PROSE_PR_HEAD_SHA")" && [[ "$candidate" == "prose" ]]; then
@@ -1226,6 +1231,7 @@ jobs:
           scope=full
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" || "$GITHUB_EVENT_NAME" == "merge_group" ]] && \
             candidate="$(timeout 75s python3 tools/ci_prose_scope.py \
+              --scope-mode native \
               --event "$GITHUB_EVENT_NAME" --base-sha "$PROSE_BASE_SHA" \
               --head-sha "$GITHUB_SHA" --target-ref="$PROSE_TARGET_REF" \
               --pr-head-sha="$PROSE_PR_HEAD_SHA")" && [[ "$candidate" == "prose" ]]; then

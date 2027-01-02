@@ -296,9 +296,15 @@ class ProseWorkflowTests(unittest.TestCase):
                         self.assertFalse((root / "injected").exists())
                         if eligible:
                             args = json.loads((root / "args.json").read_text())
+                            expected_prefix = (
+                                ["--scope-mode", "native"]
+                                if name != "python-native"
+                                else []
+                            )
                             self.assertEqual(
                                 args,
                                 [
+                                    *expected_prefix,
                                     "--event",
                                     event,
                                     "--base-sha",

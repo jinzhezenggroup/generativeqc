@@ -164,9 +164,10 @@ jobs:
           scope = "full"
           event = os.environ.get("GITHUB_EVENT_NAME", "")
           head = os.environ.get("GITHUB_SHA", "")
-          # Metadata only rejects work. It can never grant the prose tier.
+          # Metadata only rejects work. It can never grant the skip tier.
+          changed_files = os.environ.get("PROSE_PR_CHANGED_FILES", "")
           candidate = event == "merge_group" or (
-              event == "pull_request" and os.environ.get("PROSE_PR_CHANGED_FILES") == "1"
+              event == "pull_request" and bool(re.fullmatch(r"[1-9][0-9]*", changed_files))
           )
           if candidate and re.fullmatch(r"[0-9a-f]{40}", head):
               try:
@@ -178,7 +179,8 @@ jobs:
                       "+" + head + ":refs/ci/prose-event",
                   ])
                   result = bounded([
-                      "python3", "tools/ci_prose_scope.py", "--event", event,
+                      "python3", "tools/ci_prose_scope.py", "--scope-mode", "cumetal",
+                      "--event", event,
                       "--base-sha", os.environ.get("PROSE_BASE_SHA", ""),
                       "--head-sha", head,
                       "--target-ref=" + os.environ.get("PROSE_TARGET_REF", ""),

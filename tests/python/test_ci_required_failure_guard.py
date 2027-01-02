@@ -626,7 +626,8 @@ def test_required_sibling_inventory_matches_aggregate_workflow() -> None:
     for name in needed - {"native-cli-artifact", "native-cli-qualification"}:
         body = _job(name)
         if name == "cpu":
-            compilers = re.search(r"compiler: \[([^\]]+)\]", body).group(1).split(",")
+            compiler_line = re.search(r"compiler: (.+)", body).group(1)
+            compilers = sorted(set(re.findall(r"\b(gcc|clang)\b", compiler_line)))
             ctest_shards = (
                 re.search(r"ctest_shard: \[([^\]]+)\]", body).group(1).split(",")
             )
