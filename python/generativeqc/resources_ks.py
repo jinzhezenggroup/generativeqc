@@ -1740,15 +1740,23 @@ def _resolve_ks_request_policy(
         )
     automatic_name = None if cpu_fitted else _automatic_semilocal_name(model.method_ir)
     automatic = automatic_name is not None
+    from ._ks_capabilities import basis_is_ecp_free, classify_cuda_host_range
+
     libxc_point = (
         find_host_range_point(model.execution_plan) if backend == "cuda" else None
     )
-    libxc_recipe = libxc_point is not None
-    wb97x_rks = (
-        libxc_point is not None
-        and libxc_point.plan.method.identifier == "WB97X"
-        and model.method_ir.spin == "unpolarized"
+    host_range_policy = classify_cuda_host_range(
+        libxc_point=libxc_point,
+        spin=model.method_ir.spin,
+        is_cuda_df=fitted is not None,
+        has_dispersion=False,
+        has_explicit_auxiliary=fitted is not None and fitted[0] is not None,
+        auxiliary_ecp_free=fitted is None
+        or fitted[0] is None
+        or basis_is_ecp_free(fitted[0]),
     )
+    libxc_recipe = host_range_policy.is_host_range
+    wb97x_rks = host_range_policy.is_wb97x_rks
     wb97x_df = wb97x_rks and fitted is not None
     host_range_df = libxc_recipe and fitted is not None
     automatic_df = backend == "cuda" and automatic and fitted is not None
@@ -2182,14 +2190,13 @@ def _build_ks_request_items(
                 )
             # Hessians prepare only fitted values; the stationary package
             # checks second-order closure independently of this SCF envelope.
-            orbital_limit, auxiliary_limit = (
-                (3, 3)
-                if policy.cpu_fitted
-                else (3, 4)
-                if (policy.automatic_df or policy.host_range_df)
-                else (1, 1)
-                if policy.include_forces
-                else (3, 4)
+            from ._ks_capabilities import fitted_angular_limits
+
+            orbital_limit, auxiliary_limit = fitted_angular_limits(
+                cpu_fitted=policy.cpu_fitted,
+                automatic_df=policy.automatic_df,
+                host_range_df=policy.host_range_df,
+                include_forces=policy.include_forces,
             )
             if policy.host_range_df and (
                 orbital.get("ecp_terms")
@@ -2882,6 +2889,16 @@ def _resolve_ks_cuda_device_inventory(
                 or direct_hybrid_energy
             )
             if radial_fock:
+                from ._ks_capabilities import cuda_radial_fock_model
+
+                radial_model = cuda_radial_fock_model(
+                    wb97mv=policy.wb97mv,
+                    gqc_rxn3c=policy.gqc_rxn3c,
+                    range_pbe=policy.range_pbe,
+                    wb97x_rks=policy.wb97x_rks,
+                    host_range_df=policy.host_range_df,
+                    has_range_exchange=model.has_range_exchange,
+                )
                 try:
                     entries = [
                         _native_radial_fock_inventory(
@@ -2890,21 +2907,7 @@ def _resolve_ks_cuda_device_inventory(
                             memory_budget=item_ctx.fitted_budget
                             if fitted is not None
                             else 0,
-                            radial_model=1
-                            if (
-                                policy.wb97mv
-                                or policy.gqc_rxn3c
-                                or (
-                                    policy.host_range_df
-                                    and model.has_range_exchange
-                                    and not policy.wb97x_rks
-                                )
-                            )
-                            else 2
-                            if policy.range_pbe
-                            else 3
-                            if policy.wb97x_rks
-                            else 0,
+                            radial_model=radial_model,
                         )
                         for item in items
                     ]
