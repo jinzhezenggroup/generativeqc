@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from generativeqc._stationary_cuda import _ExclusiveWallTimeline
+from generativeqc._stationary_cuda_policies import _ExclusiveWallTimeline
 
 
 def test_exclusive_stationary_cuda_timeline_reconciles_without_overlap() -> None:

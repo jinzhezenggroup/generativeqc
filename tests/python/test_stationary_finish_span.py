@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from generativeqc._stationary_cuda import _CudaSources
+from generativeqc._stationary_cuda_sources import _CudaSources
 
 ROOT = Path(__file__).resolve().parents[2]
 

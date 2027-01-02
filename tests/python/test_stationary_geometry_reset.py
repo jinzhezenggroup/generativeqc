@@ -28,7 +28,7 @@ COUNTERS = (
 
 
 def _owner() -> ast.ClassDef:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+    source = (ROOT / "python/generativeqc/_stationary_cuda_sources.py").read_text()
     return next(
         node
         for node in ast.parse(source).body
@@ -135,7 +135,7 @@ def test_geometry_only_owner_does_not_encode_cartesian_derivative_kinds(
     integral_derivatives: bool,
 ) -> None:
     """Nuclear-only binaries dispatch plain kinds even when the AO basis has f."""
-    from generativeqc._stationary_cuda import _component_mode
+    from generativeqc._stationary_cuda_policies import _component_mode
 
     init = next(
         node for node in _owner().body if getattr(node, "name", None) == "__init__"
@@ -163,7 +163,7 @@ def test_geometry_only_nuclear_dispatch_matches_actual_primitive(
     component: str, tmp_path: Path
 ) -> None:
     """Host-execute the emitted nuclear dispatcher with the real owner's kind."""
-    from generativeqc._stationary_cuda import _component_mode
+    from generativeqc._stationary_cuda_policies import _component_mode
     from generativeqc_compiler.integral.first_derivative_native import (
         emit_first_derivative_cuda,
     )

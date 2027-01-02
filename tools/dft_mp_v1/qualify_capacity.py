@@ -107,11 +107,10 @@ from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import Atom
 from generativeqc import _generated_methods as generated_methods
 from generativeqc._model_resolution import snapshot_basis
-from generativeqc._stationary_cuda import (
-    COMPONENT_LABELS,
+from generativeqc._stationary_cuda import complete_rks_cuda_gradient_diagnostic
+from generativeqc._stationary_cuda_policies import (
     _resolve_becke_primitive_policy,
     _resolve_phased_becke_policy,
-    complete_rks_cuda_gradient_diagnostic,
 )
 from generativeqc.basis import BasisSet
 from generativeqc.basis_capabilities import resolved_basis_metadata
@@ -127,6 +126,7 @@ from generativeqc.ks import (
 from generativeqc_compiler.dft.ao import jet_indices
 from generativeqc_compiler.dft.grid import GridSpec, MolecularGrid
 from generativeqc_compiler.dft.plan import plan_tiles
+from generativeqc_compiler.integral.first_derivative_schedule import COMPONENT_LABELS
 from generativeqc_compiler.method.stationary_cuda import (
     QUALIFIED_SPD_COMPONENTS,
     QUALIFIED_STATIONARY_AOT_PROFILE_NAMES,
@@ -511,10 +511,12 @@ def _fitted_geometry_policy_contract(
     expression. Equivalent refactors must retain the same bounded behavior.
     """
     from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_planning as planning
 
     from tools.dft_mp_v1.prepared_contracts import check_fitted_geometry
 
     module = ModuleType("generativeqc._capacity_fitted_geometry")
+    module.__dict__.update(vars(planning))
     module.__dict__.update(vars(runtime))
     exec(  # noqa: S102 - inspected current owners, no native/compiler execution
         compile(
@@ -595,7 +597,7 @@ def _optional_ao_schedule_contract(tree: ast.Module) -> None:
     must not alter that route or consume a native failure as a capacity retry.
     These behavioral witnesses allow equivalent implementation refactors.
     """
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_planning as planning
 
     helpers = [
         node
@@ -605,7 +607,7 @@ def _optional_ao_schedule_contract(tree: ast.Module) -> None:
     ]
     if len(helpers) != 1:
         raise RuntimeError("stationary CUDA optional AO schedule owner is ambiguous")
-    namespace = dict(vars(runtime))
+    namespace = dict(vars(planning))
     exec(  # noqa: S102 - current dry helper, resource admission replaced below
         compile(ast.Module(body=helpers, type_ignores=[]), "<AO schedule>", "exec"),
         namespace,
@@ -1028,7 +1030,24 @@ def _source_limits(repository: Path) -> dict[str, Any]:
     source_path = repository / STATIONARY_OWNER["file"]
     source = source_path.read_text(encoding="utf-8")
     tree = ast.parse(source)
-    _optional_ao_schedule_contract(tree)
+    policies_source = (
+        repository / "python/generativeqc/_stationary_cuda_policies.py"
+    ).read_text(encoding="utf-8")
+    policies_tree = ast.parse(policies_source)
+    sources_source = (
+        repository / "python/generativeqc/_stationary_cuda_sources.py"
+    ).read_text(encoding="utf-8")
+    sources_tree = ast.parse(sources_source)
+    prepared_source = (
+        repository / "python/generativeqc/_stationary_cuda_prepared.py"
+    ).read_text(encoding="utf-8")
+    prepared_tree = ast.parse(prepared_source)
+    planning_source = (
+        repository / "python/generativeqc/_stationary_cuda_planning.py"
+    ).read_text(encoding="utf-8")
+    planning_tree = ast.parse(planning_source)
+
+    _optional_ao_schedule_contract(planning_tree)
     functions = [
         node
         for node in tree.body
@@ -1050,48 +1069,86 @@ def _source_limits(repository: Path) -> dict[str, Any]:
 
     # Record measured provenance for runtime policy helpers without pinning their
     # source bodies; behavioral checks execute below and in dedicated unit tests.
-    policy_helper_names = {
-        "phased_becke_policy_sha256": "_resolve_phased_becke_policy",
-        "becke_primitive_policy_sha256": "_resolve_becke_primitive_policy",
-        "density_jet_policy_sha256": "_stationary_density_jet_count",
-        "restricted_point_policy_sha256": "_resolve_restricted_point_policy",
-        "becke_zero_seed_policy_sha256": "_resolve_becke_zero_seed_policy",
-        "metric_delta_sha256": "_metric_delta",
-        "component_mode_sha256": "_component_mode",
-        "ao_map_reserve_sha256": "_stationary_ao_map_reserve",
-        "device_ao_map_reserve_sha256": "_stationary_device_ao_map_reserve",
-        "resident_ao_cache_sha256": "_stationary_resident_ao_cache",
+    policy_helper_sources = {
+        "phased_becke_policy_sha256": (
+            "_resolve_phased_becke_policy",
+            policies_source,
+            policies_tree,
+        ),
+        "becke_primitive_policy_sha256": (
+            "_resolve_becke_primitive_policy",
+            policies_source,
+            policies_tree,
+        ),
+        "density_jet_policy_sha256": (
+            "_stationary_density_jet_count",
+            policies_source,
+            policies_tree,
+        ),
+        "restricted_point_policy_sha256": (
+            "_resolve_restricted_point_policy",
+            policies_source,
+            policies_tree,
+        ),
+        "becke_zero_seed_policy_sha256": (
+            "_resolve_becke_zero_seed_policy",
+            policies_source,
+            policies_tree,
+        ),
+        "metric_delta_sha256": ("_metric_delta", prepared_source, prepared_tree),
+        "component_mode_sha256": ("_component_mode", policies_source, policies_tree),
+        "ao_map_reserve_sha256": (
+            "_stationary_ao_map_reserve",
+            planning_source,
+            planning_tree,
+        ),
+        "device_ao_map_reserve_sha256": (
+            "_stationary_device_ao_map_reserve",
+            planning_source,
+            planning_tree,
+        ),
+        "resident_ao_cache_sha256": (
+            "_stationary_resident_ao_cache",
+            planning_source,
+            planning_tree,
+        ),
     }
     policy_digests: dict[str, str] = {}
-    for label, name in policy_helper_names.items():
+    for label, (name, helper_source, helper_tree) in policy_helper_sources.items():
         helpers = [
             node
-            for node in tree.body
+            for node in helper_tree.body
             if isinstance(node, ast.FunctionDef) and node.name == name
         ]
         if len(helpers) != 1:
             raise RuntimeError(f"stationary CUDA {label} owner is ambiguous")
-        policy_digests[label] = _source_node_sha256(source, helpers[0])
+        policy_digests[label] = _source_node_sha256(helper_source, helpers[0])
 
     if _resolve_phased_becke_policy(47, None) or not _resolve_phased_becke_policy(
         48, None
     ):
         raise RuntimeError("stationary CUDA phased Becke auto threshold changed")
 
-    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
     resource_owners = [
         node
-        for node in tree.body
+        for node in planning_tree.body
         if isinstance(node, ast.FunctionDef)
         and node.name == "_plan_stationary_cuda_tile"
     ]
     if len(resource_owners) != 1:
         raise RuntimeError("stationary CUDA tile admission owner is ambiguous")
     resource_owner = resource_owners[0]
-    layout_node = classes.get("_StationaryCudaTileLayout")
+    planning_classes = {
+        node.name: node for node in planning_tree.body if isinstance(node, ast.ClassDef)
+    }
+    layout_node = planning_classes.get("_StationaryCudaTileLayout")
     if layout_node is None:
         raise RuntimeError("stationary CUDA tile layout owner is missing")
 
+    class_owners = {
+        "_CudaSources": (sources_source, sources_tree),
+        "_BoundedStationaryTaskExecutor": (policies_source, policies_tree),
+    }
     page_methods = {
         "kind_table": ("_CudaSources", "_kind_table"),
         "component_arrays": ("_CudaSources", "_component_arrays"),
@@ -1124,13 +1181,23 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         "exact_ao_map_resources_sha256": exact_ao_map_digest,
         "public_wrapper_sha256": wrapper_digest,
         "geometry_resources_sha256": resource_digest,
-        "ordinary_tile_layout_sha256": _source_node_sha256(source, layout_node),
-        "ordinary_tile_resources_sha256": _source_node_sha256(source, resource_owner),
+        "ordinary_tile_layout_sha256": _source_node_sha256(
+            planning_source, layout_node
+        ),
+        "ordinary_tile_resources_sha256": _source_node_sha256(
+            planning_source, resource_owner
+        ),
         "endpoint_owner_sha256": _source_node_sha256(source, owner),
         **policy_digests,
     }
     for label, (class_name, method_name) in page_methods.items():
-        class_node = classes.get(class_name)
+        owner_source, owner_tree = class_owners[class_name]
+        owner_classes = {
+            node.name: node
+            for node in owner_tree.body
+            if isinstance(node, ast.ClassDef)
+        }
+        class_node = owner_classes.get(class_name)
         methods = (
             []
             if class_node is None
@@ -1142,7 +1209,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
         )
         if len(methods) != 1:
             raise RuntimeError(f"stationary CUDA {label} page owner is ambiguous")
-        page_contract[f"{label}_sha256"] = _source_node_sha256(source, methods[0])
+        page_contract[f"{label}_sha256"] = _source_node_sha256(owner_source, methods[0])
 
     submit_pages = [
         node
@@ -1231,7 +1298,7 @@ def _source_limits(repository: Path) -> dict[str, Any]:
             raise RuntimeError(f"stationary CUDA {name} default is not an integer")
         return value
 
-    _resident_ao_policy_contract(tree)
+    _resident_ao_policy_contract(planning_tree)
     _fitted_geometry_policy_contract(resource_owner, owner)
 
     return {
@@ -2258,7 +2325,7 @@ def _spd_expansion_contract(repository: Path) -> dict[str, Any]:
     )
 
     stationary_source = (
-        repository / "python/generativeqc/_stationary_cuda.py"
+        repository / "python/generativeqc/_stationary_cuda_policies.py"
     ).read_text(encoding="utf-8")
     stationary_tree = ast.parse(stationary_source)
     layouts = [
@@ -2286,7 +2353,7 @@ def _spd_expansion_contract(repository: Path) -> dict[str, Any]:
         "spd_expansion_owner": (
             "basis.cpp::cartesian_components+ao_expansions -> "
             "ao_grid.cpp::AoBasis -> bridge.cpp::generativeqc_grid_basis_pack_v1 -> "
-            "_stationary_cuda.py::_layout"
+            "_stationary_cuda_policies.py::_layout"
         ),
     }
 
@@ -2918,9 +2985,8 @@ def _grid_count_contract(repository: Path) -> dict[str, str]:
 def _prepared_aot_route_contract(repository: Path) -> str:
     """Bind no-runtime-compilation claims to the prepared production owner."""
 
-    source = (repository / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
+    prepared_path = repository / "python/generativeqc/_stationary_cuda_prepared.py"
+    source = prepared_path.read_text(encoding="utf-8")
     tree = ast.parse(source)
     classes = [
         node
@@ -2949,9 +3015,7 @@ def _prepared_aot_route_contract(repository: Path) -> str:
     previous = sys.modules.get(module.__name__)
     sys.modules[module.__name__] = module
     try:
-        _DftMpSourceOnlyLoader(
-            module.__name__, str(repository / "python/generativeqc/_stationary_cuda.py")
-        ).exec_module(module)
+        _DftMpSourceOnlyLoader(module.__name__, str(prepared_path)).exec_module(module)
         check_prepared_selection(module)
     except RuntimeError:
         raise
@@ -2964,7 +3028,12 @@ def _prepared_aot_route_contract(repository: Path) -> str:
             sys.modules.pop(module.__name__, None)
         else:
             sys.modules[module.__name__] = previous
-    _resident_ao_policy_contract(tree)
+    planning_tree = ast.parse(
+        (repository / "python/generativeqc/_stationary_cuda_planning.py").read_text(
+            encoding="utf-8"
+        )
+    )
+    _resident_ao_policy_contract(planning_tree)
     return digest
 
 
@@ -3496,6 +3565,10 @@ def _build_report(
 
     owner_files = (
         "python/generativeqc/_stationary_cuda.py",
+        "python/generativeqc/_stationary_cuda_planning.py",
+        "python/generativeqc/_stationary_cuda_policies.py",
+        "python/generativeqc/_stationary_cuda_prepared.py",
+        "python/generativeqc/_stationary_cuda_sources.py",
         "python/generativeqc/_ks_snapshot.py",
         "python/generativeqc/_snapshot_grid_cache.py",
         "python/generativeqc/resources_ks.py",

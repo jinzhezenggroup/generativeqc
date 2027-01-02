@@ -75,6 +75,7 @@ def check_fitted_geometry(module: ModuleType) -> None:
     from generative_compiler.common.cuda_target import cuda_target_info
     from generativeqc._ks_snapshot import _integral_source_resources
     from generativeqc_compiler.method import resolve_method
+    from generativeqc_compiler.method.stationary_cuda import qualified_sp_requests
     from generativeqc_compiler.method.stationary_resources import (
         stationary_cuda_allocation_bytes,
         stationary_native_pair_reserve,
@@ -180,7 +181,7 @@ def check_fitted_geometry(module: ModuleType) -> None:
         np.array([[1.0, 1.0]]),
         np.array([[0, 0, 1]]),
         ((("", 1.0),),),
-        module.qualified_sp_requests(),
+        qualified_sp_requests(),
     )
     layout = ns(
         grid_plan=ns(

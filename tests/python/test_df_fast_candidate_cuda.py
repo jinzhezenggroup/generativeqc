@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from generativeqc import Calculator, GridSpec, KsOptions
 from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_sources as sources
 
 from benchmarks._cases import benchmark_cases
 from benchmarks._retained_basis import load_retained_comparison_basis
@@ -144,7 +145,7 @@ def test_fitted_pending_mixed_work_retries_without_contaminating_neighbor(
     auxiliary, reference_auxiliary = auxiliary_bases(case)
     oracle = reference(case_name, GRID, 4, auxiliary_basis=reference_auxiliary)
     original_execute = runtime.complete_rks_cuda_gradient_diagnostic
-    original_call = runtime._CudaSources._call
+    original_call = sources._CudaSources._call
     injected = False
     records = []
 
@@ -171,7 +172,7 @@ def test_fitted_pending_mixed_work_retries_without_contaminating_neighbor(
         records.append(result.work)
         return result
 
-    monkeypatch.setattr(runtime._CudaSources, "_call", call)
+    monkeypatch.setattr(sources._CudaSources, "_call", call)
     monkeypatch.setattr(runtime, "complete_rks_cuda_gradient_diagnostic", execute)
     calculator = Calculator(
         method="pbe0-rks",

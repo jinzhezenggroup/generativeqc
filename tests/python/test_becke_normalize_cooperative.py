@@ -51,7 +51,7 @@ def test_normalize_control_rejects_non_boolean_before_allocation(
     selection: Any,
 ) -> None:
     """A malformed qualification control cannot create a native owner."""
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
 
     with pytest.raises(TypeError, match="normalization selection"):
         _CudaSources(
@@ -63,7 +63,7 @@ def test_normalize_explicit_control_requires_versioned_abi(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Legacy artifacts fail explicit requests before their allocation ABI."""
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_sources as runtime
 
     artifact = SimpleNamespace(
         library=tmp_path / "legacy.so", metadata={"binary_sha256": "legacy"}
@@ -98,7 +98,7 @@ def physical_normalizer(monkeypatch: pytest.MonkeyPatch, request: Any) -> Any:
 
     from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
     from generative_compiler.common.cuda_target import cuda_target_info
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_sources as runtime
 
     original = runtime._CudaSources.__init__
     selected = request.param

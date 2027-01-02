@@ -29,7 +29,7 @@ def _d_shell_basis() -> SimpleNamespace:
 
 
 def test_stationary_cuda_d_shell_layout_uses_canonical_component_inventory() -> None:
-    from generativeqc._stationary_cuda import (
+    from generativeqc._stationary_cuda_policies import (
         _component_domain,
         _component_mode,
         _layout,
@@ -47,7 +47,7 @@ def test_stationary_cuda_d_shell_layout_uses_canonical_component_inventory() -> 
 
 
 def test_stationary_cuda_d_shell_layout_rejects_unsupported_records() -> None:
-    from generativeqc._stationary_cuda import _component_domain, _layout
+    from generativeqc._stationary_cuda_policies import _component_domain, _layout
 
     basis = _d_shell_basis()
     high_l = SimpleNamespace(
@@ -73,7 +73,8 @@ def test_stationary_cuda_d_shell_layout_rejects_unsupported_records() -> None:
 def test_stationary_cuda_component_tasks_preserve_public_ao_indices_and_weights() -> (
     None
 ):
-    from generativeqc._stationary_cuda import _CudaSources, _layout
+    from generativeqc._stationary_cuda_policies import _layout
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc_compiler.integral.first_derivative_schedule import (
         derivative_binding,
     )
@@ -117,7 +118,7 @@ def test_stationary_cuda_component_tasks_preserve_public_ao_indices_and_weights(
 
 
 def test_stationary_cuda_component_nuclear_task_encodes_binding() -> None:
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc_compiler.integral.first_derivative_schedule import (
         derivative_binding,
     )
@@ -158,7 +159,7 @@ def test_stationary_cuda_component_nuclear_task_encodes_binding() -> None:
 def test_stationary_cuda_geometry_only_rejects_integral_tasks(
     method: str, indices: tuple[int, ...] | tuple[tuple[int, ...], ...]
 ) -> None:
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
 
     owner = object.__new__(_CudaSources)
     owner.integral_derivatives = False
@@ -227,8 +228,8 @@ def test_stationary_cuda_d_shell_work_cap_is_explicit() -> None:
 def test_prepared_d_shell_execution_selects_component_aot(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from generativeqc import _stationary_cuda
-    from generativeqc._stationary_cuda import PreparedStationaryCudaExecution
+    from generativeqc import _stationary_cuda_prepared as prepared
+    from generativeqc._stationary_cuda_prepared import PreparedStationaryCudaExecution
     from generativeqc_compiler.method.stationary_cuda import QUALIFIED_SPD_COMPONENTS
 
     class StopAfterStationaryLoad(Exception):
@@ -238,7 +239,7 @@ def test_prepared_d_shell_execution_selects_component_aot(
     owner = PreparedStationaryCudaExecution()
     monkeypatch.setattr(owner, "_request", lambda **kwargs: object())
     monkeypatch.setattr(
-        _stationary_cuda,
+        prepared,
         "compile_stationary_cuda",
         lambda *args, **kwargs: pytest.fail(
             "prepared component AOT path must not JIT-compile stationary CUDA"
@@ -250,14 +251,12 @@ def test_prepared_d_shell_execution_selects_component_aot(
         captured.update(kwargs)
         return object()
 
-    monkeypatch.setattr(
-        _stationary_cuda, "load_stationary_aot_artifact", load_stationary
-    )
+    monkeypatch.setattr(prepared, "load_stationary_aot_artifact", load_stationary)
 
     def stop(*args: object, **kwargs: object) -> None:
         raise StopAfterStationaryLoad
 
-    monkeypatch.setattr(_stationary_cuda, "compile_grid", stop)
+    monkeypatch.setattr(prepared, "compile_grid", stop)
     target = SimpleNamespace(architecture="sm_90")
     plan = SimpleNamespace(spin_blocks=1)
 
@@ -306,7 +305,10 @@ def test_component_subset_loads_real_aot_contract_and_uses_packaged_kind_indices
     import json
 
     from generative_compiler.common.provenance import file_hash
-    from generativeqc._stationary_cuda import _artifact_derivative_requests, _layout
+    from generativeqc._stationary_cuda_policies import (
+        _artifact_derivative_requests,
+        _layout,
+    )
     from generativeqc_compiler.integral.first_derivative_schedule import (
         derivative_requests,
     )

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from generativeqc import ks
-from generativeqc._stationary_cuda import _CudaSources
+from generativeqc._stationary_cuda_sources import _CudaSources
 from generativeqc_compiler.dft.grid import GridSpec
 from generativeqc_compiler.method import resolve_method
 from generativeqc_compiler.xc.geometry_cuda import _functional_code

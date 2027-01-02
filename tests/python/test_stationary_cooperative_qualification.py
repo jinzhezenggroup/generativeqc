@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 def test_full_force_fixture_selects_opt_in_and_preserves_matrix_choices(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_sources as runtime
     from test_dft_complete_cuda import cooperative_becke_qualification
 
     observed = []
@@ -108,7 +108,7 @@ def test_qualification_runner_passes_explicit_cooperative_selection(
 def test_owner_options_keep_integral_and_cooperative_scopes_distinct() -> None:
     import inspect
 
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
 
     parameters = inspect.signature(_CudaSources).parameters
     assert parameters["integral_derivatives"].default is True

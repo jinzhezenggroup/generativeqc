@@ -69,7 +69,7 @@ def test_capability_requires_exact_components_not_a_functional_label(
 def test_restricted_point_policy_defaults_on_with_explicit_opt_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as runtime
 
     variable = "GENERATIVEQC_STATIONARY_PBE0_RESTRICTED_POINT"
     monkeypatch.delenv("GENERATIVEQC_STATIONARY_RESTRICTED_POINT", raising=False)
@@ -91,7 +91,7 @@ def test_restricted_point_policy_defaults_on_with_explicit_opt_out(
 def test_generic_restricted_point_policy_overrides_legacy_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as runtime
 
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_PBE0_RESTRICTED_POINT", "on")
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_RESTRICTED_POINT", "off")
@@ -117,7 +117,7 @@ def test_generic_restricted_point_policy_overrides_legacy_spelling(
 def test_runtime_passes_only_current_producer_proof_or_uses_v1(
     requested: bool, consumer: bool, producer: bool, flags: int
 ) -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_sources as runtime
 
     owner = object.__new__(runtime._CudaSources)
     owner.handle = ct.c_void_p()
@@ -161,7 +161,7 @@ def test_runtime_passes_only_current_producer_proof_or_uses_v1(
 
 
 def test_point_execution_counts_are_differenced_but_capabilities_are_not() -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_prepared as runtime
 
     required = dict.fromkeys(
         (

@@ -10,7 +10,7 @@ from generative_compiler.common.runtime_domain import (
     RuntimeTaskDomain,
     RuntimeTaskPage,
 )
-from generativeqc._stationary_cuda import _BoundedStationaryTaskExecutor
+from generativeqc._stationary_cuda_policies import _BoundedStationaryTaskExecutor
 
 
 @pytest.mark.parametrize(

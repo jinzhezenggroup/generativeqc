@@ -92,7 +92,10 @@ assert 'tau[0]' in r2scan and 'kinetic[0]' in r2scan
 for functional in (0,1):
     plan=StationaryGradientPlan(resolve_method(('LDA_XC_PW','PBE')[functional],spin='unpolarized'),StationaryMeanField(SCF_POINT_MODEL))
     assert emit_stationary_cuda(primitive,pbe=bool(functional),plan=plan) == emit_stationary_cuda(primitive,functional=functional,plan=plan)
-driver=open('python/generativeqc/_stationary_cuda.py').read()
+driver=(
+    open('python/generativeqc/_stationary_cuda.py').read()
+    + open('python/generativeqc/_stationary_cuda_sources.py').read()
+)
 assert 'stationary_records' not in driver
 assert 'for ids in product(*ranges)' not in driver
 assert '"stationary_tasks"' in driver

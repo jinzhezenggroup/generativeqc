@@ -1,7 +1,7 @@
 """Regression guards for stationary CUDA reuse of the native resident grid."""
 
 import numpy as np
-from generativeqc._stationary_cuda import _CudaSources
+from generativeqc._stationary_cuda_sources import _CudaSources
 
 
 def test_profile_owner_mapping_supports_ragged_and_legacy_tiles() -> None:

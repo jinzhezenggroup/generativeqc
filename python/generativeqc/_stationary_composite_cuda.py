@@ -65,17 +65,20 @@ from . import _native
 from ._dft_gradient import StationaryDerivativeContract, native_ao_geometry_identity
 from ._geometry_response_cache import ExactGeometryResponseCache
 from ._ks_snapshot import _integral_source_resources
-from ._stationary_cuda import (
+from ._stationary_cuda_planning import _stationary_resident_ao_cache
+from ._stationary_cuda_policies import (
     _DOUBLE,
-    _CudaSources,
     _Fp32GeometryUnavailable,
-    _metric_delta,
-    _native_grid_artifact,
     _ptr,
     _resolve_becke_primitive_policy,
     _resolve_phased_becke_policy,
-    _stationary_resident_ao_cache,
 )
+from ._stationary_cuda_prepared import (
+    _metric_delta,
+    _native_grid_artifact,
+    _prepare_force_memory,
+)
+from ._stationary_cuda_sources import _CudaSources
 from ._stationary_nonlocal_cuda import (
     resident_nonlocal_geometry,
     resident_split_nonlocal_geometry,
@@ -495,8 +498,6 @@ class PreparedCompositeStationaryCudaGradient:
             active_ao_max_active_fraction,
             fp32_semilocal_geometry,
         )
-        from ._stationary_cuda import _prepare_force_memory
-
         reused = identity == self._identity
         if not reused:
             self.close()
