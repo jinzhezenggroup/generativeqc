@@ -97,9 +97,69 @@ int resolve_f32_crt_mode() noexcept {
   return s;
 }
 
-ozaki::Config make_production_fp64_cfg() noexcept {
-  ozaki::Config cfg{};
-  cfg.enabled = !ozaki2_env_disabled() && !thread_exact_fp64_flag();
+// On GPUs with full-rate native FP64 Tensor Cores (e.g., SM80 A100, SM90 H100, SM100 B200,
+// where single-to-double perf ratio <= 4), native cublasDgemm outperforms 16-modulus INT8 CRT
+// emulation and avoids its ~256 MiB workspace, whereas 1:64 FP64 GPUs (e.g., SM89/SM120
+// workstation and inference architectures, perf ratio == 64) keep ordinary FP64 Ozaki-II CRT16.
+// Stateless per-call attribute query avoids static multi-GPU races and never consumes unrelated
+// sticky CUDA errors; query failure returns kQueryError so callers fail closed without writing
+// caller outputs.
+enum class DeviceFp64Policy : int { kUseOzakiCrt16 = 0, kPreferNativeFp64 = 1, kQueryError = 2 };
+
+DeviceFp64Policy query_device_fp64_policy() noexcept {
+  int dev = -1;
+  if (cudaGetDevice(&dev) != cudaSuccess || dev < 0) return DeviceFp64Policy::kQueryError;
+  int major = 0;
+  int fp_ratio = 0;
+  if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess ||
+      cudaDeviceGetAttribute(&fp_ratio, cudaDevAttrSingleToDoublePrecisionPerfRatio, dev) !=
+          cudaSuccess) {
+    return DeviceFp64Policy::kQueryError;
+  }
+  return (major >= 8 && fp_ratio > 0 && fp_ratio <= 4) ? DeviceFp64Policy::kPreferNativeFp64
+                                                       : DeviceFp64Policy::kUseOzakiCrt16;
+}
+
+// Non-copyable RAII guard that aligns `handle` to an explicit non-null `target` stream for the
+// duration of dispatch (both native cuBLAS bypass and Ozaki-II CRT16) and deterministically
+// restores the prior bound stream on scope exit. A null `target` inherits the handle's stream.
+class ScopedCublasStreamGuard {
+ public:
+  ScopedCublasStreamGuard(cublasHandle_t handle, cudaStream_t target) noexcept : handle_(handle) {
+    if (handle_ == nullptr || target == nullptr) return;
+    if (cublasGetStream(handle_, &prev_) != CUBLAS_STATUS_SUCCESS) {
+      ok_ = false;
+      return;
+    }
+    if (prev_ != target) {
+      if (cublasSetStream(handle_, target) != CUBLAS_STATUS_SUCCESS) {
+        ok_ = false;
+        return;
+      }
+      switched_ = true;
+    }
+  }
+  ~ScopedCublasStreamGuard() noexcept {
+    if (switched_) {
+      (void)cublasSetStream(handle_, prev_);
+    }
+  }
+  ScopedCublasStreamGuard(const ScopedCublasStreamGuard&) = delete;
+  ScopedCublasStreamGuard& operator=(const ScopedCublasStreamGuard&) = delete;
+  [[nodiscard]] bool ok() const noexcept { return ok_; }
+
+ private:
+  cublasHandle_t handle_{nullptr};
+  cudaStream_t prev_{nullptr};
+  bool switched_{false};
+  bool ok_{true};
+};
+
+// Populates the production FP64 Ozaki-II config for the current device.
+// Returns false on CUDA device/attribute query failure so entry points fail closed.
+bool make_production_fp64_cfg(ozaki::Config& cfg) noexcept {
+  ensure_stats_file_hook();
+  cfg = ozaki::Config{};
   cfg.scheme = 2;
   cfg.crt_moduli = resolve_fp64_crt_moduli();
   cfg.min_dim = 64;
@@ -112,7 +172,17 @@ ozaki::Config make_production_fp64_cfg() noexcept {
   cfg.max_k_tile = kHardMaxKTile;
   cfg.min_effective_bits = 55;  // Explicit ESC guard: guarantee >= 55 bits/op (> IEEE FP64 53 bits)
   cfg.enable_anomaly_fallback = true;
-  return cfg;
+  if (ozaki2_env_disabled() || thread_exact_fp64_flag()) {
+    cfg.enabled = false;
+    return true;
+  }
+  const DeviceFp64Policy policy = query_device_fp64_policy();
+  if (policy == DeviceFp64Policy::kQueryError) {
+    cfg.enabled = false;
+    return false;
+  }
+  cfg.enabled = (policy == DeviceFp64Policy::kUseOzakiCrt16);
+  return true;
 }
 
 }  // namespace
@@ -254,7 +324,10 @@ cublasStatus_t ozaki_ii_dgemm_if_profitable(cublasHandle_t handle, cudaStream_t 
                                             int lda, const double* d_b, int ldb, const double* beta,
                                             double* d_c, int ldc) noexcept {
   if (m <= 0 || n <= 0 || k <= 0) return CUBLAS_STATUS_SUCCESS;
-  const auto cfg = make_production_fp64_cfg();
+  ozaki::Config cfg{};
+  if (!make_production_fp64_cfg(cfg)) return CUBLAS_STATUS_EXECUTION_FAILED;
+  ScopedCublasStreamGuard stream_guard(handle, stream);
+  if (!stream_guard.ok()) return CUBLAS_STATUS_EXECUTION_FAILED;
   if (!cfg.enabled || handle == nullptr || alpha == nullptr || beta == nullptr || d_a == nullptr ||
       d_b == nullptr || d_c == nullptr || d_c == d_a || d_c == d_b ||
       (op_a != CUBLAS_OP_N && op_a != CUBLAS_OP_T) ||
@@ -293,7 +366,10 @@ cublasStatus_t ozaki_ii_dgemm_row_major_if_profitable(cublasHandle_t handle, cud
                                                       int lda, const double* d_b, int ldb,
                                                       double beta, double* d_c, int ldc) noexcept {
   if (m <= 0 || n <= 0 || k <= 0) return CUBLAS_STATUS_SUCCESS;
-  const auto cfg = make_production_fp64_cfg();
+  ozaki::Config cfg{};
+  if (!make_production_fp64_cfg(cfg)) return CUBLAS_STATUS_EXECUTION_FAILED;
+  ScopedCublasStreamGuard stream_guard(handle, stream);
+  if (!stream_guard.ok()) return CUBLAS_STATUS_EXECUTION_FAILED;
   if (!cfg.enabled || handle == nullptr || d_a == nullptr || d_b == nullptr || d_c == nullptr ||
       d_c == d_a || d_c == d_b ||
       !ozaki::should_use_ozaki(cfg, static_cast<std::size_t>(m), static_cast<std::size_t>(n),
@@ -327,7 +403,10 @@ cublasStatus_t ozaki_ii_dgemm_strided_batched_rm_if_profitable(
     double alpha, const double* d_a, int lda, long long stride_a, const double* d_b, int ldb,
     long long stride_b, double beta, double* d_c, int ldc, long long stride_c, int batch) noexcept {
   if (m <= 0 || n <= 0 || k <= 0 || batch <= 0) return CUBLAS_STATUS_SUCCESS;
-  const auto cfg = make_production_fp64_cfg();
+  ozaki::Config cfg{};
+  if (!make_production_fp64_cfg(cfg)) return CUBLAS_STATUS_EXECUTION_FAILED;
+  ScopedCublasStreamGuard stream_guard(handle, stream);
+  if (!stream_guard.ok()) return CUBLAS_STATUS_EXECUTION_FAILED;
   if (!cfg.enabled || handle == nullptr || d_a == nullptr || d_b == nullptr || d_c == nullptr ||
       d_c == d_a || d_c == d_b ||
       !ozaki::should_use_ozaki_batched(cfg, static_cast<std::size_t>(m),

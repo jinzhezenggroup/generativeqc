@@ -2322,6 +2322,361 @@ int main(int argc, char** argv) {
                        "NOT_SUPPORTED): fallback_calls="
                     << fb_calls << "\n";
         }
+
+        // --- Test D: Hardware-adaptive native FP64 policy (fp_ratio <= 4 bypasses CRT16,
+        //             1:64 keeps CRT16), explicit-stream RAII guard across all 3 FP64 entry
+        //             points, and 112-bit DD CRT30 preservation ---
+        {
+          cudaStream_t td_stream = nullptr;
+          cudaStream_t alt_stream = nullptr;
+          cublasHandle_t td_handle = nullptr;
+          check_cuda(cudaStreamCreateWithFlags(&td_stream, cudaStreamNonBlocking), "testD stream");
+          check_cuda(cudaStreamCreateWithFlags(&alt_stream, cudaStreamNonBlocking),
+                     "testD alt stream");
+          check_cublas(cublasCreate(&td_handle), "testD handle");
+          check_cublas(cublasSetStream(td_handle, td_stream), "testD bind stream");
+
+          int dev_id = -1, cc_major = 0, cc_minor = 0, fp_ratio = 0;
+          check_cuda(cudaGetDevice(&dev_id), "testD get device");
+          check_cuda(cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, dev_id),
+                     "testD major");
+          check_cuda(cudaDeviceGetAttribute(&cc_minor, cudaDevAttrComputeCapabilityMinor, dev_id),
+                     "testD minor");
+          check_cuda(cudaDeviceGetAttribute(&fp_ratio, cudaDevAttrSingleToDoublePrecisionPerfRatio,
+                                            dev_id),
+                     "testD fp_ratio");
+          const bool expect_native_fp64 = (cc_major >= 8 && fp_ratio > 0 && fp_ratio <= 4);
+          // Match ozaki2_env_disabled() in src/tensor/cuda_ozaki_ii.cu verbatim.
+          const bool env_disabled = []() {
+            for (const char* name : {"GQC_OZAKI_DISABLE", "GENERATIVEQC_OZAKI2_DISABLE"}) {
+              const char* v = std::getenv(name);
+              if (v != nullptr && v[0] != '\0') {
+                const std::string_view sv(v);
+                if (sv == "1" || sv == "true" || sv == "TRUE" || sv == "on" || sv == "ON") {
+                  return true;
+                }
+              }
+            }
+            const char* m = std::getenv("GQC_OZAKI_MODE");
+            if (m != nullptr && m[0] != '\0') {
+              const std::string_view sv(m);
+              if (sv == "0" || sv == "off" || sv == "OFF" || sv == "false" || sv == "FALSE") {
+                return true;
+              }
+            }
+            return false;
+          }();
+
+          const int m = 512, n = 512, k = 512;               // 134M MACs > 64M production threshold
+          const int bm = 384, bn = 384, bk = 384, bcnt = 2;  // 113M MACs > 64M batched threshold
+          const std::size_t sq_elems = std::size_t(m) * n;
+          const std::size_t b_elems = std::size_t(bcnt) * std::size_t(bm) * bn;
+          const std::size_t max_elems = std::max(sq_elems, b_elems);
+          std::vector<double> ha(max_elems), hb(max_elems), h_prod(max_elems), h_ref(max_elems);
+          for (double& v : ha) v = udist(rng);
+          for (double& v : hb) v = udist(rng);
+          double *da = nullptr, *db = nullptr, *dc_prod = nullptr, *dc_ref = nullptr;
+          check_cuda(cudaMalloc(&da, max_elems * sizeof(double)), "testD a");
+          check_cuda(cudaMalloc(&db, max_elems * sizeof(double)), "testD b");
+          check_cuda(cudaMalloc(&dc_prod, max_elems * sizeof(double)), "testD cprod");
+          check_cuda(cudaMalloc(&dc_ref, max_elems * sizeof(double)), "testD cref");
+          check_cuda(cudaMemcpyAsync(da, ha.data(), max_elems * sizeof(double),
+                                     cudaMemcpyHostToDevice, td_stream),
+                     "testD h2d a");
+          check_cuda(cudaMemcpyAsync(db, hb.data(), max_elems * sizeof(double),
+                                     cudaMemcpyHostToDevice, td_stream),
+                     "testD h2d b");
+          check_cuda(cudaStreamSynchronize(td_stream), "testD sync h2d");
+
+          const double alpha = 1.0, beta = 0.0;
+          const long long b_stride = static_cast<long long>(bm) * bn;
+          auto check_ws_policy = [&](std::size_t ws_b, const char* msg) {
+            if (expect_native_fp64 || env_disabled) {
+              require(ws_b == 0, msg);
+            } else {
+              require(ws_b > 0, msg);
+            }
+          };
+
+          // 1a) Row-major FP64 entry point
+          check_cuda(cudaMemsetAsync(dc_prod, 0, sq_elems * sizeof(double), td_stream),
+                     "testD zero rm");
+          check_cublas(cublasDgemm(td_handle, CUBLAS_OP_N, CUBLAS_OP_N, n, m, k, &alpha, db, n, da,
+                                   k, &beta, dc_ref, n),
+                       "testD rm ref");
+          generativeqc::tensor::ozaki_ii::release_thread_ozaki_ii_workspace();
+          check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_row_major_if_profitable(
+                           td_handle, td_stream, false, false, m, n, k, alpha, da, k, db, n, beta,
+                           dc_prod, n),
+                       "testD rm prod");
+          check_cuda(cudaMemcpyAsync(h_prod.data(), dc_prod, sq_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h rm prod");
+          check_cuda(cudaMemcpyAsync(h_ref.data(), dc_ref, sq_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h rm ref");
+          check_cuda(cudaStreamSynchronize(td_stream), "testD sync rm");
+          const std::size_t ws_after_fp64 =
+              generativeqc::tensor::ozaki_ii::thread_ozaki_ii_workspace_bytes();
+          const auto err_fp64 =
+              compute_error(std::vector<double>(h_prod.begin(), h_prod.begin() + sq_elems),
+                            std::vector<double>(h_ref.begin(), h_ref.begin() + sq_elems));
+          require(err_fp64.rel_frob <= 1.0e-13, "Test D: row-major FP64 parity failed");
+          check_ws_policy(ws_after_fp64, "Test D: row-major workspace policy mismatch");
+
+          // 1b) Col-major FP64 entry point
+          check_cuda(cudaMemsetAsync(dc_prod, 0, sq_elems * sizeof(double), td_stream),
+                     "testD zero cm");
+          check_cublas(cublasDgemm(td_handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha, da, m, db,
+                                   k, &beta, dc_ref, m),
+                       "testD cm ref");
+          generativeqc::tensor::ozaki_ii::release_thread_ozaki_ii_workspace();
+          check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_if_profitable(
+                           td_handle, td_stream, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha, da, m,
+                           db, k, &beta, dc_prod, m),
+                       "testD cm prod");
+          check_cuda(cudaMemcpyAsync(h_prod.data(), dc_prod, sq_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h cm prod");
+          check_cuda(cudaMemcpyAsync(h_ref.data(), dc_ref, sq_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h cm ref");
+          check_cuda(cudaStreamSynchronize(td_stream), "testD sync cm");
+          const auto err_cm =
+              compute_error(std::vector<double>(h_prod.begin(), h_prod.begin() + sq_elems),
+                            std::vector<double>(h_ref.begin(), h_ref.begin() + sq_elems));
+          require(err_cm.rel_frob <= 1.0e-13, "Test D: col-major FP64 parity failed");
+          check_ws_policy(generativeqc::tensor::ozaki_ii::thread_ozaki_ii_workspace_bytes(),
+                          "Test D: col-major workspace policy mismatch");
+
+          // 1c) Strided-batched FP64 entry point
+          check_cuda(cudaMemsetAsync(dc_prod, 0, b_elems * sizeof(double), td_stream),
+                     "testD zero sb");
+          check_cublas(cublasDgemmStridedBatched(td_handle, CUBLAS_OP_N, CUBLAS_OP_N, bn, bm, bk,
+                                                 &alpha, db, bn, b_stride, da, bk, b_stride, &beta,
+                                                 dc_ref, bn, b_stride, bcnt),
+                       "testD sb ref");
+          generativeqc::tensor::ozaki_ii::release_thread_ozaki_ii_workspace();
+          check_cublas(
+              generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_strided_batched_rm_if_profitable(
+                  td_handle, td_stream, false, false, bm, bn, bk, alpha, da, bk, b_stride, db, bn,
+                  b_stride, beta, dc_prod, bn, b_stride, bcnt),
+              "testD sb prod");
+          check_cuda(cudaMemcpyAsync(h_prod.data(), dc_prod, b_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h sb prod");
+          check_cuda(cudaMemcpyAsync(h_ref.data(), dc_ref, b_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h sb ref");
+          check_cuda(cudaStreamSynchronize(td_stream), "testD sync sb");
+          const auto err_sb =
+              compute_error(std::vector<double>(h_prod.begin(), h_prod.begin() + b_elems),
+                            std::vector<double>(h_ref.begin(), h_ref.begin() + b_elems));
+          require(err_sb.rel_frob <= 1.0e-13, "Test D: strided-batched FP64 parity failed");
+          check_ws_policy(generativeqc::tensor::ozaki_ii::thread_ozaki_ii_workspace_bytes(),
+                          "Test D: strided-batched workspace policy mismatch");
+
+          // 2) Cross-stream alignment & RAII restoration across all 3 FP64 entry points:
+          //    td_handle stays bound to td_stream while explicit calls execute on alt_stream.
+          cudaStream_t restored_stream = nullptr;
+
+          // 2a) Row-major on alt_stream
+          check_cublas(cublasDgemm(td_handle, CUBLAS_OP_N, CUBLAS_OP_N, n, m, k, &alpha, db, n, da,
+                                   k, &beta, dc_ref, n),
+                       "testD alt rm ref");
+          check_cuda(cudaMemcpyAsync(h_ref.data(), dc_ref, sq_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h alt rm ref");
+          check_cuda(cudaStreamSynchronize(td_stream), "testD sync alt rm ref");
+          check_cuda(cudaMemsetAsync(dc_prod, 0, sq_elems * sizeof(double), alt_stream),
+                     "testD zero alt rm");
+          check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_row_major_if_profitable(
+                           td_handle, alt_stream, false, false, m, n, k, alpha, da, k, db, n, beta,
+                           dc_prod, n),
+                       "testD alt rm prod");
+          check_cublas(cublasGetStream(td_handle, &restored_stream), "testD get restored rm");
+          require(restored_stream == td_stream,
+                  "Test D: ScopedCublasStreamGuard must restore handle stream (row-major)");
+          check_cuda(cudaMemcpyAsync(h_prod.data(), dc_prod, sq_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, alt_stream),
+                     "testD d2h alt rm prod");
+          check_cuda(cudaStreamSynchronize(alt_stream), "testD sync alt rm");
+          const auto err_alt_rm =
+              compute_error(std::vector<double>(h_prod.begin(), h_prod.begin() + sq_elems),
+                            std::vector<double>(h_ref.begin(), h_ref.begin() + sq_elems));
+          require(err_alt_rm.rel_frob <= 1.0e-13,
+                  "Test D: cross-stream explicit-stream row-major FP64 parity failed");
+
+          // 2b) Col-major on alt_stream
+          check_cublas(cublasDgemm(td_handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha, da, m, db,
+                                   k, &beta, dc_ref, m),
+                       "testD alt cm ref");
+          check_cuda(cudaMemcpyAsync(h_ref.data(), dc_ref, sq_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h alt cm ref");
+          check_cuda(cudaStreamSynchronize(td_stream), "testD sync alt cm ref");
+          check_cuda(cudaMemsetAsync(dc_prod, 0, sq_elems * sizeof(double), alt_stream),
+                     "testD zero alt cm");
+          check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_if_profitable(
+                           td_handle, alt_stream, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha, da, m,
+                           db, k, &beta, dc_prod, m),
+                       "testD alt cm prod");
+          check_cublas(cublasGetStream(td_handle, &restored_stream), "testD get restored cm");
+          require(restored_stream == td_stream,
+                  "Test D: ScopedCublasStreamGuard must restore handle stream (col-major)");
+          check_cuda(cudaMemcpyAsync(h_prod.data(), dc_prod, sq_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, alt_stream),
+                     "testD d2h alt cm prod");
+          check_cuda(cudaStreamSynchronize(alt_stream), "testD sync alt cm");
+          const auto err_alt_cm =
+              compute_error(std::vector<double>(h_prod.begin(), h_prod.begin() + sq_elems),
+                            std::vector<double>(h_ref.begin(), h_ref.begin() + sq_elems));
+          require(err_alt_cm.rel_frob <= 1.0e-13,
+                  "Test D: cross-stream explicit-stream col-major FP64 parity failed");
+
+          // 2c) Strided-batched on alt_stream
+          check_cublas(cublasDgemmStridedBatched(td_handle, CUBLAS_OP_N, CUBLAS_OP_N, bn, bm, bk,
+                                                 &alpha, db, bn, b_stride, da, bk, b_stride, &beta,
+                                                 dc_ref, bn, b_stride, bcnt),
+                       "testD alt sb ref");
+          check_cuda(cudaMemcpyAsync(h_ref.data(), dc_ref, b_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h alt sb ref");
+          check_cuda(cudaStreamSynchronize(td_stream), "testD sync alt sb ref");
+          check_cuda(cudaMemsetAsync(dc_prod, 0, b_elems * sizeof(double), alt_stream),
+                     "testD zero alt sb");
+          check_cublas(
+              generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_strided_batched_rm_if_profitable(
+                  td_handle, alt_stream, false, false, bm, bn, bk, alpha, da, bk, b_stride, db, bn,
+                  b_stride, beta, dc_prod, bn, b_stride, bcnt),
+              "testD alt sb prod");
+          check_cublas(cublasGetStream(td_handle, &restored_stream), "testD get restored sb");
+          require(restored_stream == td_stream,
+                  "Test D: ScopedCublasStreamGuard must restore handle stream (strided-batched)");
+          check_cuda(cudaMemcpyAsync(h_prod.data(), dc_prod, b_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, alt_stream),
+                     "testD d2h alt sb prod");
+          check_cuda(cudaStreamSynchronize(alt_stream), "testD sync alt sb");
+          const auto err_alt_sb =
+              compute_error(std::vector<double>(h_prod.begin(), h_prod.begin() + b_elems),
+                            std::vector<double>(h_ref.begin(), h_ref.begin() + b_elems));
+          require(err_alt_sb.rel_frob <= 1.0e-13,
+                  "Test D: cross-stream explicit-stream strided-batched FP64 parity failed");
+
+          // 3) Independent 112-bit DD CRT30 verification (random layout parity + catastrophic
+          //    cancellation).
+          const int dm = 128, dn = 128, dk = 128;
+          const std::size_t dd_elems = std::size_t(dm) * dn;
+          constexpr double kSentinel = -9876.54321;
+          std::vector<double> h_dd_out(dd_elems), h_dd_ref(dd_elems),
+              h_dd_sentinel(dd_elems, kSentinel);
+          check_cublas(cublasDgemm(td_handle, CUBLAS_OP_N, CUBLAS_OP_N, dn, dm, dk, &alpha, db, dn,
+                                   da, dk, &beta, dc_ref, dn),
+                       "testD dd rand ref");
+          check_cuda(cudaMemcpyAsync(h_dd_ref.data(), dc_ref, dd_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h dd rand ref");
+          generativeqc::tensor::ozaki_ii::release_thread_ozaki_ii_workspace();
+          check_cuda(cudaMemcpyAsync(dc_prod, h_dd_sentinel.data(), dd_elems * sizeof(double),
+                                     cudaMemcpyHostToDevice, td_stream),
+                     "testD h2d dd sentinel");
+          const cublasStatus_t dd_rand_st =
+              generativeqc::tensor::ozaki_ii::ozaki_ii_dd_gemm_row_major_pooled(
+                  td_handle, td_stream, false, false, dm, dn, dk, 1.0, da, dk, db, dn, 0.0, dc_prod,
+                  dn);
+          check_cuda(cudaMemcpyAsync(h_dd_out.data(), dc_prod, dd_elems * sizeof(double),
+                                     cudaMemcpyDeviceToHost, td_stream),
+                     "testD d2h dd rand out");
+          check_cuda(cudaStreamSynchronize(td_stream), "testD sync dd rand");
+          const std::size_t ws_after_dd =
+              generativeqc::tensor::ozaki_ii::thread_ozaki_ii_workspace_bytes();
+
+          double dd_rand_rel = -1.0;
+          double dd_cancel_rel = -1.0;
+          double fp64_cancel_err = -1.0;
+          if (!env_disabled) {
+            require(dd_rand_st == CUBLAS_STATUS_SUCCESS && ws_after_dd > 0,
+                    "Test D: DD CRT30 random GEMM must execute and succeed on all SM80+ GPUs");
+            dd_rand_rel = compute_error(h_dd_out, h_dd_ref).rel_frob;
+            require(dd_rand_rel <= 1.0e-14, "Test D: DD CRT30 random parity failed");
+
+            // Catastrophic cancellation fixture:
+            // A = [+2^28 x32, 2^-34 x64, -2^28 x32], B = +2^28 -> exact C = 1.0.
+            const double big_v = std::ldexp(1.0, 28), tiny_v = std::ldexp(1.0, -34);
+            std::vector<double> h_ca(std::size_t(dm) * dk, 0.0), h_cb(std::size_t(dk) * dn, big_v),
+                h_ce(dd_elems, 1.0);
+            for (int i = 0; i < dm; ++i) {
+              for (int kk = 0; kk < 32; ++kk) h_ca[std::size_t(i) * dk + kk] = big_v;
+              for (int kk = 32; kk < 96; ++kk) h_ca[std::size_t(i) * dk + kk] = tiny_v;
+              for (int kk = 96; kk < 128; ++kk) h_ca[std::size_t(i) * dk + kk] = -big_v;
+            }
+            check_cuda(cudaMemcpyAsync(da, h_ca.data(), h_ca.size() * sizeof(double),
+                                       cudaMemcpyHostToDevice, td_stream),
+                       "testD h2d ca");
+            check_cuda(cudaMemcpyAsync(db, h_cb.data(), h_cb.size() * sizeof(double),
+                                       cudaMemcpyHostToDevice, td_stream),
+                       "testD h2d cb");
+            check_cuda(cudaMemsetAsync(dc_ref, 0, dd_elems * sizeof(double), td_stream),
+                       "testD zero cref");
+            check_cublas(cublasDgemm(td_handle, CUBLAS_OP_N, CUBLAS_OP_N, dn, dm, dk, &alpha, db,
+                                     dn, da, dk, &beta, dc_ref, dn),
+                         "testD cancel fp64");
+            check_cuda(cudaMemcpyAsync(h_dd_ref.data(), dc_ref, dd_elems * sizeof(double),
+                                       cudaMemcpyDeviceToHost, td_stream),
+                       "testD d2h cancel fp64");
+            check_cuda(cudaMemsetAsync(dc_prod, 0, dd_elems * sizeof(double), td_stream),
+                       "testD zero cprod");
+            check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dd_gemm_row_major_pooled(
+                             td_handle, td_stream, false, false, dm, dn, dk, 1.0, da, dk, db, dn,
+                             0.0, dc_prod, dn),
+                         "testD cancel dd");
+            check_cuda(cudaMemcpyAsync(h_dd_out.data(), dc_prod, dd_elems * sizeof(double),
+                                       cudaMemcpyDeviceToHost, td_stream),
+                       "testD d2h cancel dd");
+            check_cuda(cudaStreamSynchronize(td_stream), "testD sync cancel");
+            for (double v : h_dd_ref) {
+              require(std::isfinite(v), "Test D: FP64 cancel reference must be finite");
+            }
+            fp64_cancel_err = compute_error(h_dd_ref, h_ce).rel_frob;
+            dd_cancel_rel = compute_error(h_dd_out, h_ce).rel_frob;
+            require(fp64_cancel_err >= 0.5 && fp64_cancel_err <= 2.0,
+                    "Test D: FP64 cancel reference must exhibit clean catastrophic cancellation");
+            require(dd_cancel_rel <= 1.0e-14,
+                    "Test D: DD CRT30 must recover exact 1.0 cancellation result");
+          } else {
+            require(dd_rand_st == CUBLAS_STATUS_NOT_SUPPORTED && ws_after_dd == 0,
+                    "Test D: env-disabled DD CRT30 must return NOT_SUPPORTED without workspace");
+            for (double v : h_dd_out) {
+              require(v == kSentinel, "Test D: env-disabled DD must preserve sentinel");
+            }
+          }
+
+          generativeqc::tensor::ozaki_ii::release_thread_ozaki_ii_workspace();
+          check_cuda(cudaFree(da), "testD free da");
+          check_cuda(cudaFree(db), "testD free db");
+          check_cuda(cudaFree(dc_prod), "testD free dc_prod");
+          check_cuda(cudaFree(dc_ref), "testD free dc_ref");
+          check_cublas(cublasDestroy(td_handle), "testD destroy handle");
+          check_cuda(cudaStreamDestroy(alt_stream), "testD destroy alt stream");
+          check_cuda(cudaStreamDestroy(td_stream), "testD destroy stream");
+
+          const char* fp64_path =
+              (expect_native_fp64 || env_disabled)
+                  ? (env_disabled ? "NATIVE_FP64(env_disabled)" : "NATIVE_FP64(hw_fp_ratio)")
+                  : "CRT16";
+          const char* dd_path = env_disabled ? "DISABLED_BY_ENV" : "CRT30_EXECUTED";
+          std::cout << "[PASS] Test D (SM" << cc_major << cc_minor << " fp_ratio=" << fp_ratio
+                    << " fp64_path=" << fp64_path << " ws_fp64=" << ws_after_fp64 << " B"
+                    << " alt_stream_ok=1 dd_path=" << dd_path << " rel_fp64=" << std::scientific
+                    << std::setprecision(2) << err_fp64.rel_frob;
+          if (!env_disabled) {
+            std::cout << " dd_rand=" << dd_rand_rel << " fp64_cancel=" << fp64_cancel_err
+                      << " dd_cancel=" << dd_cancel_rel;
+          } else {
+            std::cout << " dd_rand=N/A dd_cancel=N/A";
+          }
+          std::cout << ")\n";
+        }
       }
     }
 
