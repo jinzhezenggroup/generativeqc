@@ -54,19 +54,13 @@ LEGACY_ISSUE_DRIVERS: frozenset[str] = frozenset(
     {
         "benchmarks/issue1598_ks_cold_control.py",
         "benchmarks/issue174_precision_boundaries.py",
-        "benchmarks/issue174_slice_e_matrix.py",
         "benchmarks/issue206_df_force_probe.py",
         "benchmarks/issue206_df_matrix.py",
-        "benchmarks/issue206_rebuild.py",
         "benchmarks/issue206_resident_sentinel.py",
         "benchmarks/issue308_response_timeline.py",
         "benchmarks/issue308_stage_probe.py",
         "benchmarks/issue351_full_shell_cpu.py",
-        "benchmarks/issue434_fixed_density.py",
-        "benchmarks/issue437_practical_jkfit_work_ledger.py",
-        "benchmarks/issue438_practical_operator_ledger.py",
         "benchmarks/issue469_cpu_simd.py",
-        "benchmarks/issue992_pooled_direct_jk.py",
     }
 )
 
