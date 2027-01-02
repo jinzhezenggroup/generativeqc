@@ -52,6 +52,9 @@ void __syncthreads() {}
 int atomicCAS(int* p, int compare, int value) { int old=*p; if (old==compare) *p=value; return old; }
 int atomicExch(int* p, int value) { int old=*p; *p=value; return old; }
 double atomic_add_fp64(double* p, double value) { double old=*p; *p+=value; return old; }
+namespace cuda_detail {
+double atomic_add_f64(double* p, double value) { return atomic_add_fp64(p, value); }
+}
 """
     header = (ROOT / "src/dft/dispersion/d4_cuda.hpp").read_text()
     prefix += header[
