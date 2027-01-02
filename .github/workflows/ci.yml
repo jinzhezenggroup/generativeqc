@@ -368,13 +368,13 @@ jobs:
         # scheduled/manual coverage runs; Codecov merges the three shard reports.
         run: python3 .github/scripts/ci_run_ctest_shard.py --test-dir build --shards 3 --shard "${{ matrix.ctest_shard }}" --parallel 2
       - name: Generate current CUDA ownership report
-        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1
+        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         run: |
           mkdir -p .artifacts
           python3 tools/report_cuda_ownership.py --check \
             --output .artifacts/cuda-ownership-current.json
       - name: Preserve current CUDA ownership report
-        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1
+        if: matrix.compiler == 'gcc' && matrix.ctest_shard == 1 && (steps.prose_scope.outcome != 'success' || steps.prose_scope.outputs.scope != 'prose')
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: cuda-ownership-current-${{ github.run_id }}
