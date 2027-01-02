@@ -26,134 +26,6 @@ namespace generativeqc::f12::detail {
 using namespace cc_cuda;
 namespace {
 
-__global__ void k_cc_cast_f64_to_f32(const double* src, float* dst, std::size_t n) {
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (i < n) dst[i] = static_cast<float>(src[i]);
-}
-
-__global__ void k_cc_accum_f32_to_f64(double* dst, const float* src, std::size_t n) {
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (i < n) dst[i] += static_cast<double>(src[i]);
-}
-
-__global__ void k_cc_sub_f64(const double* a, const double* b, double* dst, std::size_t n) {
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (i < n) dst[i] = a[i] - b[i];
-}
-
-inline void launch_sub_f64(const double* a, const double* b, double* dst, std::size_t n,
-                           cudaStream_t stream) {
-  if (n == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
-  k_cc_sub_f64<<<blocks, kThreads, 0, stream>>>(a, b, dst, n);
-}
-
-inline void cc_rm_gemm_f64(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
-                           std::size_t n, std::size_t k, double alpha, const double* a,
-                           const double* b, double beta, double* c, const char* context) {
-  if (m == 0 || n == 0 || k == 0) return;
-  const int lda = static_cast<int>(trans_a ? m : k);
-  const int ldb = static_cast<int>(trans_b ? k : n);
-  const int ldc = static_cast<int>(n);
-#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  check_cublas(tensor::borrowed_dgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
-                                      static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
-               context);
-#else
-  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_row_major_if_profitable(
-                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
-                   static_cast<int>(k), alpha, a, lda, b, ldb, beta, c, ldc),
-               context);
-#endif
-}
-
-inline void cc_rm_gemm_f32(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
-                           std::size_t n, std::size_t k, float alpha, const float* a,
-                           const float* b, float beta, float* c, const char* context) {
-  if (m == 0 || n == 0 || k == 0) return;
-  const int lda = static_cast<int>(trans_a ? m : k);
-  const int ldb = static_cast<int>(trans_b ? k : n);
-  const int ldc = static_cast<int>(n);
-#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  check_cublas(tensor::borrowed_sgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
-                                      static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
-               context);
-#else
-  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_sgemm_row_major_if_enabled(
-                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
-                   static_cast<int>(k), alpha, a, lda, b, ldb, beta, c, ldc),
-               context);
-#endif
-}
-
-inline void cc_rm_gemm_batched_f64(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
-                                   std::size_t n, std::size_t k, double alpha, const double* a,
-                                   long long stride_a, const double* b, long long stride_b,
-                                   double beta, double* c, long long stride_c, std::size_t batch,
-                                   const char* context) {
-  if (m == 0 || n == 0 || k == 0 || batch == 0) return;
-  const int lda = static_cast<int>(trans_a ? m : k);
-  const int ldb = static_cast<int>(trans_b ? k : n);
-  const int ldc = static_cast<int>(n);
-#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  check_cublas(
-      tensor::borrowed_dgemm_strided_batched(
-          handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha,
-          b, ldb, stride_b, a, lda, stride_a, beta, c, ldc, stride_c, static_cast<int>(batch)),
-      context);
-#else
-  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_strided_batched_rm_if_profitable(
-                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
-                   static_cast<int>(k), alpha, a, lda, stride_a, b, ldb, stride_b, beta, c, ldc,
-                   stride_c, static_cast<int>(batch)),
-               context);
-#endif
-}
-
-inline void cc_rm_gemm_batched_f32(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
-                                   std::size_t n, std::size_t k, float alpha, const float* a,
-                                   long long stride_a, const float* b, long long stride_b,
-                                   float beta, float* c, long long stride_c, std::size_t batch,
-                                   const char* context) {
-  if (m == 0 || n == 0 || k == 0 || batch == 0) return;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const int lda = static_cast<int>(trans_a ? m : k);
-  const int ldb = static_cast<int>(trans_b ? k : n);
-  const int ldc = static_cast<int>(n);
-  check_cublas(
-      tensor::borrowed_sgemm_strided_batched(
-          handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha,
-          b, ldb, stride_b, a, lda, stride_a, beta, c, ldc, stride_c, static_cast<int>(batch)),
-      context);
-}
-
-inline void launch_cast_f64_to_f32(const double* src, float* dst, std::size_t n,
-                                   cudaStream_t stream) {
-  if (n == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
-  k_cc_cast_f64_to_f32<<<blocks, kThreads, 0, stream>>>(src, dst, n);
-}
-
-inline void launch_accum_f32_to_f64(double* dst, const float* src, std::size_t n,
-                                    cudaStream_t stream) {
-  if (n == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
-  k_cc_accum_f32_to_f64<<<blocks, kThreads, 0, stream>>>(dst, src, n);
-}
-
 __device__ inline void decode_upper_pair(std::size_t p, std::size_t o, std::size_t& i_out,
                                          std::size_t& j_out) {
   const std::size_t n_pair = o * (o + 1) / 2;
@@ -308,29 +180,6 @@ inline void launch_scale_upper_offdiag(const Scalar* src_p, Scalar* dst_w, std::
       <<<blocks, kThreads, 0, stream>>>(src_p, dst_w, p0, pb, o, stride);
 }
 
-template <typename SrcScalar>
-__global__ void k_cc_reduce_sum_p_to_f64(const SrcScalar* src_p, double* dst_accum,
-                                         std::size_t pblk, std::size_t stride, double alpha) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx >= stride) return;
-  double sum = 0.0;
-  for (std::size_t p = 0; p < pblk; ++p) {
-    sum += static_cast<double>(src_p[p * stride + idx]);
-  }
-  dst_accum[idx] += alpha * sum;
-}
-
-template <typename SrcScalar>
-inline void launch_reduce_sum_p_to_f64(const SrcScalar* src_p, double* dst_accum, std::size_t pblk,
-                                       std::size_t stride, double alpha, cudaStream_t stream) {
-  if (pblk == 0 || stride == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((stride + kThreads - 1) / kThreads);
-  k_cc_reduce_sum_p_to_f64<SrcScalar>
-      <<<blocks, kThreads, 0, stream>>>(src_p, dst_accum, pblk, stride, alpha);
-}
-
 template <typename Scalar>
 __global__ void k_cc_transpose_p_m_n(const Scalar* src, Scalar* dst, std::size_t pblk,
                                      std::size_t m, std::size_t n) {
@@ -372,18 +221,6 @@ inline void launch_accum_symmetrized_vv(double* dst, const double* src, std::siz
   constexpr unsigned int kThreads = 256;
   const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
   k_cc_accum_symmetrized_vv<<<blocks, kThreads, 0, stream>>>(dst, src, v);
-}
-
-template <typename Scalar>
-__global__ void k_cc_transpose_q_vv_to_vv_q(const Scalar* src, Scalar* dst, std::size_t n_aux,
-                                            std::size_t vv) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  const std::size_t total = n_aux * vv;
-  if (idx >= total) return;
-  const std::size_t q = idx / vv;
-  const std::size_t ab = idx % vv;
-  dst[ab * n_aux + q] = src[idx];
 }
 
 template <typename Scalar>
@@ -470,16 +307,6 @@ __global__ void k_cc_unpack_vv_sym_asym(const SrcScalar* y_sym, const SrcScalar*
 }
 
 template <typename Scalar>
-inline void launch_transpose_q_vv_to_vv_q(const Scalar* src, Scalar* dst, std::size_t n_aux,
-                                          std::size_t vv, cudaStream_t stream) {
-  const std::size_t total = n_aux * vv;
-  if (total == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
-  k_cc_transpose_q_vv_to_vv_q<Scalar><<<blocks, kThreads, 0, stream>>>(src, dst, n_aux, vv);
-}
-
-template <typename Scalar>
 inline void launch_scatter_ka_to_vvvv(const Scalar* ka, Scalar* w_sym, Scalar* w_asym,
                                       std::size_t a, std::size_t v, std::size_t n_sym,
                                       std::size_t n_asym, cudaStream_t stream) {
@@ -489,49 +316,6 @@ inline void launch_scatter_ka_to_vvvv(const Scalar* ka, Scalar* w_sym, Scalar* w
   const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
   k_cc_scatter_ka_to_vvvv<Scalar>
       <<<blocks, kThreads, 0, stream>>>(ka, w_sym, w_asym, a, v, n_sym, n_asym);
-}
-
-// --- Non-inverted q-batched cross-term transposes for RHF Lambda vvvv_f32 ---
-
-__global__ void k_cc_tr_q_p_ov_to_p_q_ov(const float* src, float* dst, std::size_t qblk,
-                                         std::size_t pblk, std::size_t ov) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  const std::size_t total = qblk * pblk * ov;
-  if (idx >= total) return;
-  const std::size_t rem0 = idx % (pblk * ov);
-  const std::size_t q = idx / (pblk * ov);
-  const std::size_t p = rem0 / ov;
-  const std::size_t x = rem0 % ov;
-  dst[(p * qblk + q) * ov + x] = src[idx];
-}
-
-__global__ void k_cc_tr_p_v_o_to_v_p_o(const float* src, float* dst, std::size_t pblk,
-                                       std::size_t v, std::size_t o) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  const std::size_t total = pblk * v * o;
-  if (idx >= total) return;
-  const std::size_t k = idx % o;
-  const std::size_t rem = idx / o;
-  const std::size_t a = rem % v;
-  const std::size_t p = rem / v;
-  dst[(a * pblk + p) * o + k] = src[idx];
-}
-
-__global__ void k_cc_tr_q_v_p_o_to_p_v_q_o(const float* src, float* dst, std::size_t qblk,
-                                           std::size_t v, std::size_t pblk, std::size_t o) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  const std::size_t total = qblk * v * pblk * o;
-  if (idx >= total) return;
-  const std::size_t k = idx % o;
-  const std::size_t r1 = idx / o;
-  const std::size_t p = r1 % pblk;
-  const std::size_t r2 = r1 / pblk;
-  const std::size_t c = r2 % v;
-  const std::size_t q = r2 / v;
-  dst[((p * v + c) * qblk + q) * o + k] = src[idx];
 }
 
 // --- Batched abcijk RHF (T) kernels ---
@@ -880,29 +664,6 @@ inline void launch_symmetrize_r2_oovv(double* r2, std::size_t o, std::size_t v,
   constexpr unsigned int kThreads = 256;
   const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
   k_cc_symmetrize_r2_oovv<<<blocks, kThreads, 0, stream>>>(r2, o, v);
-}
-
-__global__ void k_cc_accum_occ_slice(double* dst_aux_occ_ri, const double* src_aux_ri,
-                                     std::size_t n_aux, std::size_t n_occ_full, std::size_t n_ri,
-                                     std::size_t occ_idx) {
-  const std::size_t total = n_aux * n_ri;
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx < total) {
-    const std::size_t p = idx / n_ri;
-    const std::size_t r = idx % n_ri;
-    dst_aux_occ_ri[(p * n_occ_full + occ_idx) * n_ri + r] += src_aux_ri[idx];
-  }
-}
-
-inline void launch_accum_occ_slice(double* dst, const double* src, std::size_t n_aux,
-                                   std::size_t n_occ_full, std::size_t n_ri, std::size_t occ_idx,
-                                   cudaStream_t stream) {
-  const std::size_t total = n_aux * n_ri;
-  if (total == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
-  k_cc_accum_occ_slice<<<blocks, kThreads, 0, stream>>>(dst, src, n_aux, n_occ_full, n_ri, occ_idx);
 }
 
 __global__ void k_cc_accum_triple_energy(const double* e_triple, double mult, std::size_t i,
@@ -2961,7 +2722,6 @@ struct RhfCcsdCudaEngine::Impl {
       CcDeviceBuffer<float> d_z1_t(q_cross_cap * plan.p_d05 * ov);
       CcDeviceBuffer<float> d_ur_t(plan.p_d05 * ov);
       StreamSyncOnUnwind lam_vvvv_guard(ctx.stream);
-      constexpr unsigned int kThreads = 256;
       for (std::size_t p0 = 0; p0 < n_pair; p0 += plan.p_d05) {
         const std::size_t pblk = std::min(plan.p_d05, n_pair - p0);
         const float* const byp = d_lam_f32_bar_yp.data() + p0 * vv;
@@ -2984,8 +2744,7 @@ struct RhfCcsdCudaEngine::Impl {
                                pblk, "d05_vjp_vvvv_f32 tilde_UL");
         cc_rm_gemm_f32(bh, false, true, pblk * v, o, v, 1.0f, byp, d_lam_f32_t1.data(), 0.0f, w_buf,
                        "d05_vjp_vvvv_f32 tilde_UR");
-        k_cc_tr_p_v_o_to_v_p_o<<<static_cast<unsigned>((pblk * ov + kThreads - 1) / kThreads),
-                                 kThreads, 0, ctx.stream>>>(w_buf, d_ur_t.data(), pblk, v, o);
+        launch_tr_p_v_o_to_v_p_o(w_buf, d_ur_t.data(), pblk, v, o, ctx.stream);
 
         check_cuda(cudaMemsetAsync(btau_tile, 0, pblk * vv * sizeof(float), ctx.stream),
                    "zero btau_tile_vvvv_f32");
@@ -2993,16 +2752,13 @@ struct RhfCcsdCudaEngine::Impl {
           const std::size_t qblk = std::min(q_cross_cap, n_aux - q0);
           const float* const bov_q0 = d_lam_f32_bov.data() + q0 * ov;
           const float* const bvv_q0 = d_lam_f32_bvv.data() + q0 * vv;
-          const std::size_t n_qpo = qblk * pblk * ov;
-          const unsigned int blk_qpo = static_cast<unsigned>((n_qpo + kThreads - 1) / kThreads);
           // Term 1: Z1[q, p, o, v] = tilde_UL[p*o, v] * B_vv[q, v, v] -> Z1_t[p, q*o, v] ->
           // -B_ov^T * Z1_t
           cc_rm_gemm_batched_f32(bh, false, false, pblk * o, v, v, 1.0f, g_buf, 0, bvv_q0,
                                  static_cast<long long>(vv), 0.0f, d_z1.data(),
                                  static_cast<long long>(pblk * ov), qblk,
                                  "d05_vjp_vvvv_f32 qbatched UL*Bvv");
-          k_cc_tr_q_p_ov_to_p_q_ov<<<blk_qpo, kThreads, 0, ctx.stream>>>(d_z1.data(), d_z1_t.data(),
-                                                                         qblk, pblk, ov);
+          launch_tr_q_p_ov_to_p_q_ov(d_z1.data(), d_z1_t.data(), qblk, pblk, ov, ctx.stream);
           cc_rm_gemm_batched_f32(bh, true, false, v, v, qblk * o, -1.0f, bov_q0, 0, d_z1_t.data(),
                                  static_cast<long long>(qblk * ov), 1.0f, btau_tile,
                                  static_cast<long long>(vv), pblk,
@@ -3012,8 +2768,7 @@ struct RhfCcsdCudaEngine::Impl {
                                  static_cast<long long>(vv), d_ur_t.data(), 0, 0.0f, d_z1.data(),
                                  static_cast<long long>(pblk * ov), qblk,
                                  "d05_vjp_vvvv_f32 qbatched BvvT*UR");
-          k_cc_tr_q_v_p_o_to_p_v_q_o<<<blk_qpo, kThreads, 0, ctx.stream>>>(
-              d_z1.data(), d_z1_t.data(), qblk, v, pblk, o);
+          launch_tr_q_v_p_o_to_p_v_q_o(d_z1.data(), d_z1_t.data(), qblk, v, pblk, o, ctx.stream);
           cc_rm_gemm_f32(bh, false, false, pblk * v, v, qblk * o, -1.0f, d_z1_t.data(), bov_q0,
                          1.0f, btau_tile, "d05_vjp_vvvv_f32 qbatched -Z2*Bov");
         }
