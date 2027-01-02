@@ -213,6 +213,7 @@ def _promoted(
         "semilocal_force": False,
         # This probe does not request explicit fitted WB97X or automatic Libxc routes.
         "wb97x_df": False,
+        "host_range_df": False,
         "automatic_cuda_df": False,
         "automatic_cpu_direct_force": False,
         "automatic_cpu_df_force": False,
