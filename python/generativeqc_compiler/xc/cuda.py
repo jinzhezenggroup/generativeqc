@@ -11,7 +11,10 @@ from generative_compiler.common.cuda_resources import (
     KernelResources,
     compiled_gpu_profitability,
 )
-from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK, _Metrics
+from generative_compiler.common.cuda_runtime import (
+    CUDA_PREPARATION_LOCK,
+    CudaRuntimeMetrics,
+)
 from generative_compiler.common.cuda_target import cuda_target_info
 from generative_compiler.common.native_call import checked_native_call
 from generative_compiler.common.native_runtime import compile_runtime
@@ -205,14 +208,14 @@ class CudaXC:
         ]
         lib.xc_metrics_v1.argtypes = [
             ct.c_void_p,
-            ct.POINTER(_Metrics),
+            ct.POINTER(CudaRuntimeMetrics),
             ct.POINTER(ct.c_int),
             ct.c_char_p,
             ct.c_size_t,
         ]
         architecture = runtime.metadata["identity"]["target"]["architecture"]
         number = int(architecture.removeprefix("sm_"))
-        with _PREPARATION_LOCK:
+        with CUDA_PREPARATION_LOCK:
             self._call(
                 "xc_create_v1",
                 device_id,
@@ -258,7 +261,7 @@ class CudaXC:
         """Synchronized cumulative timings, capacities and actual CUDA versions."""
         with self._lock:
             self._check_open()
-            metrics = _Metrics()
+            metrics = CudaRuntimeMetrics()
             versions = (ct.c_int * 2)()
             self._call("xc_metrics_v1", self._handle, ct.byref(metrics), versions)
             return {
@@ -269,7 +272,7 @@ class CudaXC:
 
     def close(self) -> None:
         """Release the arena and stream; repeated closure is harmless."""
-        with self._lock, _PREPARATION_LOCK:
+        with self._lock, CUDA_PREPARATION_LOCK:
             if self._handle:
                 self._library.xc_destroy_v1(self._handle)
                 self._handle = ct.c_void_p()

@@ -13,9 +13,9 @@ from time import perf_counter
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generative_compiler.common.cuda_runtime import (
-    _PREPARATION_LOCK,
+    CUDA_PREPARATION_LOCK,
     CudaArtifact,
-    _Metrics,
+    CudaRuntimeMetrics,
 )
 from generative_compiler.common.native_call import checked_native_call
 from generative_compiler.common.native_runtime import compile_runtime
@@ -702,7 +702,7 @@ class CudaGrid:
         ]
         lib.grid_cuda_metrics_v1.argtypes = [
             ct.c_void_p,
-            ct.POINTER(_Metrics),
+            ct.POINTER(CudaRuntimeMetrics),
             ct.POINTER(ct.c_int),
             ct.c_char_p,
             ct.c_size_t,
@@ -723,7 +723,7 @@ class CudaGrid:
             ]
         architecture = artifact.metadata["identity"]["target"]["architecture"]
         number = int(architecture.removeprefix("sm_"))
-        with _PREPARATION_LOCK:
+        with CUDA_PREPARATION_LOCK:
             self._call(
                 "grid_cuda_create_v3",
                 device_id,
@@ -1647,7 +1647,7 @@ class CudaGrid:
         """Synchronized cumulative timings, owned allocations and loaded versions."""
         with self._lock:
             self._check_open()
-            metrics = _Metrics()
+            metrics = CudaRuntimeMetrics()
             versions = (ct.c_int * 3)()
             self._call(
                 "grid_cuda_metrics_v1", self._handle, ct.byref(metrics), versions
@@ -1701,7 +1701,7 @@ class CudaGrid:
             return result
 
     def close(self) -> None:
-        with self._lock, _PREPARATION_LOCK:
+        with self._lock, CUDA_PREPARATION_LOCK:
             if self._borrowed:
                 raise RuntimeError("CUDA grid buffers are leased to a task consumer")
             if self._handle:

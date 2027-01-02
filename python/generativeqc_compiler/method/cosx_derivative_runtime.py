@@ -8,8 +8,8 @@ the explicit-point and molecular derivative consumers.
 from __future__ import annotations
 
 from generative_compiler.tensor.ad_program import (
-    _rebuild,
     linearize,
+    substitute_program,
     transpose_program,
 )
 from generative_compiler.tensor.ir import Node, add, constant, input_tensor, multiply
@@ -49,7 +49,7 @@ def _directional(value: Node, seeds: dict[str, str]) -> tuple[Node, str]:
         for node in derivative.program.nodes
         if node.op == "input" and node.attrs["name"] in {f"d_{name}" for name in seeds}
     }
-    bound = _rebuild(derivative.program, replacements)
+    bound = substitute_program(derivative.program, replacements)
     return bound.outputs["d_value"], derivative.derivative_hash
 
 
@@ -158,7 +158,7 @@ def build_cosx_molecular_ao_update_program() -> Program:
     derivative = transpose_program(
         Program({"value": primal}), ("value",), inputs=("left_ao", "right_ao")
     )
-    bound = _rebuild(
+    bound = substitute_program(
         derivative.program,
         {
             node: constant(1)

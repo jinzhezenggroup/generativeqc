@@ -27,9 +27,9 @@ import numpy as np
 from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generative_compiler.common.cuda_runtime import (
-    _PREPARATION_LOCK,
+    CUDA_PREPARATION_LOCK,
     CudaArtifact,
-    _Metrics,
+    CudaRuntimeMetrics,
 )
 from generative_compiler.common.native_runtime import compile_runtime
 from generative_compiler.common.provenance import canonical_hash, file_hash
@@ -454,7 +454,7 @@ class PreparedSecondDerivative:
         if artifact.backend == "cuda":
             lib.generativeqc_second_metrics_v1.argtypes = [
                 ct.c_void_p,
-                ct.POINTER(_Metrics),
+                ct.POINTER(CudaRuntimeMetrics),
                 ct.c_char_p,
                 ct.c_size_t,
             ]
@@ -469,7 +469,7 @@ class PreparedSecondDerivative:
             else (0, 0)
         )
         try:
-            with _PREPARATION_LOCK:
+            with CUDA_PREPARATION_LOCK:
                 self._call(
                     "generativeqc_second_create_v1",
                     device_id,
@@ -589,7 +589,7 @@ class PreparedSecondDerivative:
                     np.add(result, chunk_buffer[:tile_count], out=result)
                 chunks += 1
                 if profile and self.artifact.backend == "cuda":
-                    metrics = _Metrics()
+                    metrics = CudaRuntimeMetrics()
                     self._call(
                         "generativeqc_second_metrics_v1",
                         self._handle,
@@ -719,7 +719,7 @@ class PreparedSecondDerivative:
                 consumer(int(pointer), self.artifact.output_indices)
                 chunks += 1
                 if profile:
-                    metrics = _Metrics()
+                    metrics = CudaRuntimeMetrics()
                     self._call(
                         "generativeqc_second_metrics_v1",
                         self._handle,
@@ -767,7 +767,7 @@ class PreparedSecondDerivative:
 
     def close(self) -> None:
         """Release the shared native arena once, respecting its preparation lock."""
-        with self._lock, _PREPARATION_LOCK:
+        with self._lock, CUDA_PREPARATION_LOCK:
             if self._handle.value:
                 if self._library is None:
                     raise RuntimeError("second derivative library is unavailable")

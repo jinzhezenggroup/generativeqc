@@ -1,17 +1,6 @@
 {
   "schema": 1,
   "files": {
-    "python/generativeqc_compiler/cc/f12_runtime_aot.py": {
-      "classification": "provider",
-      "contract": "python/generativeqc_compiler/cc/f12_runtime_aot.py",
-      "reason": "QC-local CUDA AOT lowering extension over generative_compiler.tensor.runtime_aot for FP32/FP64 DF-CCSD hoisted kernels, ordered outer-product sums, and optional FP64 DGEMM hook dispatch.",
-      "references": {
-        "cublasDgemm": 1,
-        "cublasDgemmStridedBatched": 1,
-        "cublasSgemm": 1,
-        "cublasSgemmStridedBatched": 1
-      }
-    },
     "src/dft/cuda_xc_transition_integer.cuh": {
       "classification": "provider",
       "contract": "src/dft/cuda_xc_transition_integer.cuh",

@@ -20,6 +20,7 @@ from generative_compiler.array_api import (
     input_array,
 )
 from generative_compiler.array_api import namespace as _namespace
+from generative_compiler.array_api import validation as _validation
 from generative_compiler.array_api.trace import active_capture as _active_capture
 from generative_compiler.tensor import (
     Index,
@@ -159,7 +160,7 @@ def _eager_compute(
 
 
 def _eager_scalar(value: object, dtype: np.dtype, name: str) -> np.ndarray:
-    factor = _namespace._generic_scalar(value, name)
+    factor = _validation.validate_generic_scalar(value, name)
     with np.errstate(all="ignore"):
         return _finite_eager(np.asarray(float(factor), dtype=dtype))
 
@@ -347,7 +348,7 @@ def pow(x: object, exponent: object) -> typing.Any:
     array = _eager_array(x)
     if np.any(array <= 0):
         raise ValueError("tensor power domain requires strictly positive input")
-    factor = _namespace._generic_scalar(exponent, "exponent")
+    factor = _validation.validate_generic_scalar(exponent, "exponent")
     rounded = _eager_scalar(factor, array.dtype, "exponent")
     if factor and rounded == 0:
         raise ValueError("power exponent is not representable")
@@ -438,7 +439,7 @@ def reshape(
     if indices is not None:
         raise ValueError("explicit TensorIR indices require a symbolic array")
     array = _eager_data_array(x)
-    return np.reshape(array, _namespace._reshape_shape(shape, array.size))
+    return np.reshape(array, _validation.validate_reshape_shape(shape, array.size))
 
 
 def broadcast_to(
@@ -459,7 +460,7 @@ def broadcast_to(
             "explicit TensorIR broadcast metadata requires a symbolic array"
         )
     return np.broadcast_to(
-        _eager_data_array(x), _namespace._shape(shape, "broadcast_to")
+        _eager_data_array(x), _validation.validate_shape(shape, "broadcast_to")
     )
 
 
@@ -497,7 +498,7 @@ def expand_dims(x: object, axis: int | tuple[int, ...]) -> typing.Any:
     if isinstance(x, SymbolicArray):
         return _namespace.expand_dims(x, axis)
     array = _eager_data_array(x)
-    _namespace._expand_shape(array.shape, axis)
+    _validation.validate_expand_shape(array.shape, axis)
     return np.expand_dims(array, axis)
 
 
@@ -506,7 +507,7 @@ def squeeze(x: object, axis: int | tuple[int, ...]) -> typing.Any:
     if isinstance(x, SymbolicArray):
         return _namespace.squeeze(x, axis)
     array = _eager_data_array(x)
-    _namespace._squeezed_shape(array.shape, axis)
+    _validation.validate_squeezed_shape(array.shape, axis)
     return np.squeeze(array, axis=axis)
 
 
@@ -517,7 +518,7 @@ def moveaxis(
     if isinstance(x, SymbolicArray):
         return _namespace.moveaxis(x, source, destination)
     array = _eager_data_array(x)
-    order = _namespace._moveaxis_order(array.ndim, source, destination)
+    order = _validation.validate_moveaxis_order(array.ndim, source, destination)
     return np.transpose(array, order)
 
 
@@ -533,7 +534,7 @@ def flip(x: object, *, axis: int | tuple[int, ...] | None = None) -> typing.Any:
     axes = (
         tuple(range(array.ndim))
         if axis is None
-        else _namespace._normalized_axes(axis, array.ndim, "flip")
+        else _validation.normalize_axes(axis, array.ndim, "flip")
     )
     return np.flip(array, axis=axes)
 
@@ -594,14 +595,14 @@ def take(x: object, indices: object, *, axis: int | None = None) -> typing.Any:
     if _symbolic(x, indices):
         return _namespace.take(x, indices, axis=axis)
     array = _eager_data_array(x)
-    normalized_axis = _namespace._take_axis(axis, array.ndim)
+    normalized_axis = _validation.validate_take_axis(axis, array.ndim)
     if isinstance(indices, np.ndarray) and indices.dtype == np.dtype("int64"):
         if indices.ndim != 1:
             raise TypeError("runtime take indices must be one-dimensional int64")
         if np.any(indices < 0) or np.any(indices >= array.shape[normalized_axis]):
             raise ValueError("gather position is outside its input axis")
         return np.take(array, indices, axis=normalized_axis)
-    positions = _namespace._take_indices(indices, array.shape[normalized_axis])
+    positions = _validation.validate_take_indices(indices, array.shape[normalized_axis])
     return np.take(array, positions, axis=normalized_axis)
 
 
@@ -620,7 +621,7 @@ def scatter_add(
     src = _eager_array(updates)
     if idx.dtype != np.dtype("int64") or idx.ndim != 1:
         raise TypeError("scatter_add indices must be a one-dimensional int64 array")
-    pos = _namespace._axis(axis, dst.ndim, "scatter_add")
+    pos = _validation.validate_axis(axis, dst.ndim, "scatter_add")
     expected_shape = (*dst.shape[:pos], idx.shape[0], *dst.shape[pos + 1 :])
     if src.shape != expected_shape:
         raise ValueError(
@@ -651,7 +652,7 @@ def scatter_max(
     src = _eager_array(updates)
     if idx.dtype != np.dtype("int64") or idx.ndim != 1:
         raise TypeError("scatter_max indices must be a one-dimensional int64 array")
-    pos = _namespace._axis(axis, dst.ndim, "scatter_max")
+    pos = _validation.validate_axis(axis, dst.ndim, "scatter_max")
     expected_shape = (*dst.shape[:pos], idx.shape[0], *dst.shape[pos + 1 :])
     if src.shape != expected_shape:
         raise ValueError(
@@ -694,7 +695,7 @@ def sum(
         raise ValueError("frontend sum does not insert dtype conversions")
     if type(keepdims) is not builtins.bool:
         raise TypeError("keepdims must be a bool")
-    axes = _namespace._reduction_axes(axis, array.ndim, "sum")
+    axes = _validation.validate_reduction_axes(axis, array.ndim, "sum")
     return _eager_compute(np.sum, array, axis=axes, keepdims=keepdims)
 
 
@@ -760,7 +761,7 @@ def mean(
     array = _eager_array(x)
     if type(keepdims) is not builtins.bool:
         raise TypeError("keepdims must be a bool")
-    axes = _namespace._reduction_axes(axis, array.ndim, "mean")
+    axes = _validation.validate_reduction_axes(axis, array.ndim, "mean")
     count = 1
     for position in axes:
         count *= array.shape[position]
@@ -774,7 +775,7 @@ def permute_dims(x: object, axes: tuple[int, ...]) -> typing.Any:
     if isinstance(x, SymbolicArray):
         return _namespace.permute_dims(x, axes)
     array = _eager_data_array(x)
-    return np.transpose(array, _namespace._permutation(axes, array.ndim))
+    return np.transpose(array, _validation.validate_permutation(axes, array.ndim))
 
 
 def matrix_transpose(x: object) -> typing.Any:
@@ -841,7 +842,7 @@ def einsum(
         ),
         coefficient=coefficient,
     )
-    factor = _namespace._exact(coefficient, "einsum coefficient")
+    factor = _validation.validate_exact_scalar(coefficient, "einsum coefficient")
     result = _eager_compute(np.einsum, equation, *arrays, optimize=False)
     return _eager_compute(
         np.multiply, result, _eager_scalar(factor, result.dtype, "einsum coefficient")
@@ -1093,7 +1094,7 @@ def full(
 ) -> typing.Any:
     """Create a uniform Boolean or finite real array with an exact constant."""
     _creation_device(device)
-    target = _namespace._creation_shape(shape)
+    target = _validation.validate_creation_shape(shape)
     name = (
         "bool"
         if dtype is None and type(fill_value) is builtins.bool
@@ -1109,7 +1110,7 @@ def full(
             raise TypeError("bool full requires a bool fill value")
         factor = fill_value
     else:
-        factor = _namespace._generic_scalar(fill_value, "full fill value")
+        factor = _validation.validate_generic_scalar(fill_value, "full fill value")
     if _active_capture():
         return _namespace.full(target, factor, dtype=name)
     return _eager_compute(
@@ -1152,7 +1153,9 @@ def full_like(
                 raise TypeError("bool full_like requires a bool fill value")
             factor = fill_value
         else:
-            factor = _namespace._generic_scalar(fill_value, "full_like fill value")
+            factor = _validation.validate_generic_scalar(
+                fill_value, "full_like fill value"
+            )
         return _namespace.full_like(x, factor, dtype=name)
     array = _finite_eager(asarray(x))
     assert isinstance(array, np.ndarray)
@@ -1162,7 +1165,7 @@ def full_like(
             raise TypeError("bool full_like requires a bool fill value")
         factor = fill_value
     else:
-        factor = _namespace._generic_scalar(fill_value, "full_like fill value")
+        factor = _validation.validate_generic_scalar(fill_value, "full_like fill value")
     return _eager_compute(
         np.full_like,
         array,
@@ -1199,7 +1202,7 @@ bool = np.dtype("bool")
 def _generic_spec(array: np.ndarray, *, differentiable: builtins.bool) -> TensorSpec:
     """Represent generic dimensions without erasing scientific index domains."""
     return TensorSpec(
-        _namespace._generic_indices(tuple(int(extent) for extent in array.shape)),
+        _validation.generic_indices(tuple(int(extent) for extent in array.shape)),
         dtype=array.dtype.name,
         role="parameter" if differentiable else "input",
         differentiable=differentiable,

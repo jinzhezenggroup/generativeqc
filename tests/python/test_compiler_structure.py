@@ -7,7 +7,10 @@ import typing
 from pathlib import Path
 
 import pytest
-from generativeqc_compiler.common.structure import audit_structure
+from generativeqc_compiler.common.structure import (
+    audit_external_compiler_public_api,
+    audit_structure,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -321,3 +324,43 @@ assert all(isinstance(name, str) for name in spec.SOURCE_NONLOCAL_COMPONENTS)
         capture_output=True,
         text=True,
     )
+
+
+def test_external_compiler_public_api_boundary_is_clean() -> None:
+    """Production python/ and tools/ must use only public generative_compiler APIs."""
+    assert (
+        audit_external_compiler_public_api(
+            (ROOT / "python", ROOT / "tools"), base_dir=ROOT
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "from generative_compiler.common.cuda_runtime import _Metrics\n",
+            "private generative_compiler symbol import",
+        ),
+        (
+            "import generative_compiler.array_api._symbolic_int\n",
+            "private generative_compiler module import",
+        ),
+        (
+            "from generative_compiler.array_api._symbolic_int import DeferredIntGather\n",
+            "private generative_compiler module import",
+        ),
+        (
+            "from generative_compiler.tensor import ad_program\nad_program._rebuild_node(1, 2)\n",
+            "private generative_compiler attribute access",
+        ),
+    ],
+)
+def test_external_compiler_public_api_gate_rejects_private_usage(
+    tmp_path: Path, source: str, expected: str
+) -> None:
+    bad = tmp_path / "bad.py"
+    bad.write_text(source, encoding="utf-8")
+    errors = audit_external_compiler_public_api((tmp_path,), base_dir=tmp_path)
+    assert any(expected in err for err in errors), errors

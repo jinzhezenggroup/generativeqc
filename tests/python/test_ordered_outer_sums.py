@@ -20,12 +20,12 @@ from generative_compiler.tensor.native_arena import plan_symbolic_arena
 from generative_compiler.tensor.runtime_aot import (
     RuntimeAotFunction,
     RuntimeShapeSpec,
-    _execution_nodes,
+    execution_nodes,
+    ordered_outer_products,
     prepare_runtime_program,
 )
 from generativeqc_compiler.cc.f12_runtime_aot import (
     F12RuntimeAotFunction,
-    _ordered_outer_products,
     emit_f12_runtime_aot_cuda,
 )
 
@@ -51,7 +51,7 @@ def _plan(
     first = add(product, coefficients=(scale,))
     total = einsum(f"{permutation}->cadb", add(first))
     p = Program({"r": total, **({"extra": first} if expose else {})})
-    nodes = _execution_nodes(p)
+    nodes = execution_nodes(p)
     shape = RuntimeShapeSpec.from_spaces(
         dimensions=("v", "aux"), simple_spaces={"orbitals": "v", "aux": "aux"}
     )
@@ -63,7 +63,7 @@ def _plan(
         slots = dict(arena.node_slots)
         slots[nodes.index(total)] = slots[nodes.index(source)]
         arena = replace(arena, node_slots=slots)
-    return _ordered_outer_products(p, nodes, arena)
+    return ordered_outer_products(p, nodes, arena)
 
 
 def test_private_leading_axis_chains_are_eligible() -> None:

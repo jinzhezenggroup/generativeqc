@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 from generative_compiler.common.arrays import immutable
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
-from generative_compiler.common.cuda_runtime import _PREPARATION_LOCK, CudaArtifact
+from generative_compiler.common.cuda_runtime import CUDA_PREPARATION_LOCK, CudaArtifact
 from generative_compiler.common.native_runtime import compile_runtime
 from generative_compiler.common.provenance import canonical_hash, file_hash
 from generative_compiler.common.resources import byte_product, checked_bytes
@@ -272,7 +272,7 @@ class DirectionalFirstAccumulator:
             artifact.native.metadata["key"]: (self._library, artifact.program_identity)
         }
         self.records = np.empty((capacity, 17), dtype=np.float64)
-        with _PREPARATION_LOCK:
+        with CUDA_PREPARATION_LOCK:
             self._call(
                 self._library,
                 "create",
@@ -423,7 +423,7 @@ class DirectionalFirstAccumulator:
     def close(self) -> None:
         with self._lock:
             if self._handle:
-                with _PREPARATION_LOCK:
+                with CUDA_PREPARATION_LOCK:
                     self._library.generativeqc_directional_destroy_v1(self._handle)
                 self._handle = ct.c_void_p()
 

@@ -26,9 +26,9 @@ import numpy as np
 from generative_compiler.common.cpp_adapter import CppCompilerAdapter
 from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
 from generative_compiler.common.cuda_runtime import (
-    _PREPARATION_LOCK,
+    CUDA_PREPARATION_LOCK,
     CudaArtifact,
-    _Metrics,
+    CudaRuntimeMetrics,
 )
 from generative_compiler.common.native_runtime import compile_runtime
 from generative_compiler.common.provenance import canonical_hash, file_hash
@@ -498,7 +498,7 @@ class PreparedWeightedEri:
         if artifact.backend == "cuda":
             entry("metrics").argtypes = [
                 ct.c_void_p,
-                ct.POINTER(_Metrics),
+                ct.POINTER(CudaRuntimeMetrics),
                 ct.c_char_p,
                 ct.c_size_t,
             ]
@@ -514,7 +514,7 @@ class PreparedWeightedEri:
         major = target["compute_capability_major"] if artifact.backend == "cuda" else 0
         minor = target["compute_capability_minor"] if artifact.backend == "cuda" else 0
         try:
-            with _PREPARATION_LOCK:
+            with CUDA_PREPARATION_LOCK:
                 self._call(
                     "generativeqc_weighted_create_v2",
                     device_id,
@@ -647,7 +647,7 @@ class PreparedWeightedEri:
                     np.add(result, chunk_buffer[:tile_count], out=result)
                 chunks += 1
                 if profile and self.artifact.backend == "cuda":
-                    metrics = _Metrics()
+                    metrics = CudaRuntimeMetrics()
                     self._call(
                         "generativeqc_weighted_metrics_v2",
                         self._handle,
@@ -708,7 +708,7 @@ class PreparedWeightedEri:
 
     def close(self) -> None:
         """Release native resources once, with the shared allocation snapshot lock."""
-        with self._lock, _PREPARATION_LOCK:
+        with self._lock, CUDA_PREPARATION_LOCK:
             if self._handle.value:
                 getattr(
                     self._library,

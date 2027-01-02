@@ -20,10 +20,10 @@ from pathlib import Path
 import numpy as np
 from generative_compiler.array_api.array import SymbolicArray
 from generative_compiler.mlip.array_api_trace import (
-    _TRACE_PATCH_LOCK,
+    TRACE_PATCH_LOCK,
     ArrayApiTracer,
+    DeferredIntGather,
     TracedMlipProgram,
-    _DeferredIntGather,
     build_edge_energy_and_grad_program,
     build_energy_and_forces_program,
     tabulate_1d_subprogram,
@@ -297,7 +297,7 @@ def _patch_dpa4_helpers(
 
     d4_att = sys.modules.get("deepmd.dpmodel.descriptor.dpa4_nn.attention")
 
-    with _TRACE_PATCH_LOCK:
+    with TRACE_PATCH_LOCK:
         saved: list[tuple[object, str, object]] = []
         orig_add_at = dp_aa.xp_add_at
         orig_max_at = getattr(d4_att, "xp_maximum_at", None)
@@ -337,7 +337,7 @@ def _patch_dpa4_helpers(
             return orig_sig(x)
 
         def _remap(atype: object, ntypes_plus_1: int) -> object:
-            if isinstance(atype, (SymbolicArray, _DeferredIntGather)):
+            if isinstance(atype, (SymbolicArray, DeferredIntGather)):
                 return atype
             if orig_remap is None:
                 raise RuntimeError(
@@ -1028,7 +1028,7 @@ def _trace_dpa3_sparse_checkpointed(
     # 1-float static weight input (0.0f) for causal checkpoint gating under full optimize().
     chk_zero = tracer.register_input("_w_chk_zero", (), dtype="float32")
 
-    with _TRACE_PATCH_LOCK, tracer.activate():
+    with TRACE_PATCH_LOCK, tracer.activate():
         saved: list[tuple[object, str, object]] = []
 
         def _save_set(obj: object, attr: str, value: object) -> None:
@@ -1442,7 +1442,7 @@ def _trace_dpa3_sparse_checkpointed(
                 repl[nd] = nd
                 all_nodes.append(nd)
             else:
-                new_nd = ad_program._rebuild_node(
+                new_nd = ad_program.rebuild_node(
                     nd, tuple(repl[ch] for ch in nd.inputs)
                 )
                 repl[nd] = new_nd
@@ -1691,7 +1691,7 @@ def trace_dpa3_model(
         else None
     )
 
-    with _TRACE_PATCH_LOCK, tracer.activate():
+    with TRACE_PATCH_LOCK, tracer.activate():
         saved: list[tuple[object, str, object]] = []
 
         # 1. Replace _make_nei_g1 with a direct 1D take over nlist_flat (nf=1).

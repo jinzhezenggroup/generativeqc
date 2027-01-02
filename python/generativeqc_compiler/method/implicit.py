@@ -26,7 +26,7 @@ from generative_compiler.tensor import (
     multiply,
     transpose_program,
 )
-from generative_compiler.tensor.ad_program import _rebuild
+from generative_compiler.tensor.ad_program import substitute_program
 
 if typing.TYPE_CHECKING:
     from collections.abc import Mapping
@@ -87,7 +87,7 @@ def _substitute(program: Program, name: str, replacement: typing.Any) -> Program
         for node in program.nodes
         if node.op == "input" and node.attrs["name"] == name
     }
-    rebuilt = _rebuild(program, substitutions)
+    rebuilt = substitute_program(program, substitutions)
     return Program(rebuilt.outputs, provenance=program.provenance)
 
 
