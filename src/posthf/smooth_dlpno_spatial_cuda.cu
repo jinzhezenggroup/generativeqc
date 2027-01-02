@@ -12,74 +12,16 @@
 
 #include "f12/generated_smooth_spatial_cpu.hpp"
 #include "f12/generated_smooth_spatial_cuda.cuh"
+#include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/smooth_dlpno_spatial.hpp"
 
 namespace generativeqc::local_cc {
 namespace {
 
-void check_cuda(cudaError_t status, const char* context) {
-  if (status != cudaSuccess) {
-    throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
-  }
-}
-
-template <typename T>
-class DeviceBuffer {
- public:
-  DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) : count_(count) {
-    if (count_ > 0) {
-      check_cuda(cudaMalloc(&ptr_, count_ * sizeof(T)), "cudaMalloc");
-    }
-  }
-  ~DeviceBuffer() noexcept {
-    if (ptr_ != nullptr) {
-      (void)cudaFree(ptr_);
-    }
-  }
-  DeviceBuffer(const DeviceBuffer&) = delete;
-  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  DeviceBuffer(DeviceBuffer&& other) noexcept
-      : ptr_(std::exchange(other.ptr_, nullptr)), count_(std::exchange(other.count_, 0)) {}
-  DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
-    if (this != &other) {
-      if (ptr_ != nullptr) {
-        (void)cudaFree(ptr_);
-      }
-      ptr_ = std::exchange(other.ptr_, nullptr);
-      count_ = std::exchange(other.count_, 0);
-    }
-    return *this;
-  }
-  T* data() noexcept { return ptr_; }
-  const T* data() const noexcept { return ptr_; }
-  std::size_t size() const noexcept { return count_; }
-
- private:
-  T* ptr_{nullptr};
-  std::size_t count_{0};
-};
-
-DeviceBuffer<double> upload(const std::vector<double>& host, cudaStream_t stream) {
-  DeviceBuffer<double> dev(host.size());
-  if (!host.empty()) {
-    check_cuda(cudaMemcpyAsync(dev.data(), host.data(), host.size() * sizeof(double),
-                               cudaMemcpyHostToDevice, stream),
-               "cudaMemcpyAsync H2D");
-  }
-  return dev;
-}
-
-std::vector<double> download(const double* dev, std::size_t count, cudaStream_t stream) {
-  std::vector<double> host(count, 0.0);
-  if (count > 0) {
-    check_cuda(
-        cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost, stream),
-        "cudaMemcpyAsync D2H");
-    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
-  }
-  return host;
-}
+using f12::detail::cc_cuda::CcDeviceBuffer;
+using f12::detail::cc_cuda::check_cuda;
+using f12::detail::cc_cuda::download_sync;
+using f12::detail::cc_cuda::upload_span;
 
 double max_abs_diff(const double* a, const std::vector<double>& b) {
   double worst = 0.0;
@@ -158,17 +100,17 @@ double verify_smooth_spatial_cuda_kernels_device(cublasHandle_t handle, cudaStre
   });
 
   std::vector<double> cpu_arena(cpu_sz, 0.0);
-  DeviceBuffer<double> gpu_arena(gpu_sz);
-  DeviceBuffer<int> nonfinite_flag(1);
+  CcDeviceBuffer<double> gpu_arena(gpu_sz);
+  CcDeviceBuffer<int> nonfinite_flag(1);
   check_cuda(cudaMemsetAsync(nonfinite_flag.data(), 0, sizeof(int), stream), "cudaMemsetAsync");
 
-  const auto d_uv = upload(u_v, stream);
-  const auto d_wpao = upload(w_pao, stream);
-  const auto d_bg = upload(bar_gram, stream);
-  const auto d_fsp = upload(f_sp, stream);
-  const auto d_wpno = upload(w_pno, stream);
-  const auto d_wpair = upload(w_pair, stream);
-  const auto d_bweff = upload(bar_w_eff, stream);
+  const auto d_uv = upload_span(u_v, stream);
+  const auto d_wpao = upload_span(w_pao, stream);
+  const auto d_bg = upload_span(bar_gram, stream);
+  const auto d_fsp = upload_span(f_sp, stream);
+  const auto d_wpno = upload_span(w_pno, stream);
+  const auto d_wpair = upload_span(w_pair, stream);
+  const auto d_bweff = upload_span(bar_w_eff, stream);
 
   double max_err = 0.0;
 
@@ -180,7 +122,7 @@ double verify_smooth_spatial_cuda_kernels_device(cublasHandle_t handle, cudaStre
     cuda_aot::smooth_spatial_pao_gram_Inputs gi{d_uv.data(), d_wpao.data()};
     const auto go = cuda_aot::run_smooth_spatial_pao_gram_cuda(
         n_ao, n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.gram, download(go.gram, vv, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.gram, download_sync(go.gram, vv, stream)));
   }
 
   // 2. PAO Gram VJP.
@@ -191,9 +133,10 @@ double verify_smooth_spatial_cuda_kernels_device(cublasHandle_t handle, cudaStre
     cuda_aot::smooth_spatial_pao_gram_vjp_Inputs gi{d_bg.data(), d_uv.data(), d_wpao.data()};
     const auto go = cuda_aot::run_smooth_spatial_pao_gram_vjp_cuda(
         n_ao, n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
+    max_err = std::max(max_err,
+                       max_abs_diff(co.bar_u_v, download_sync(go.bar_u_v, n_ao * n_vir, stream)));
     max_err =
-        std::max(max_err, max_abs_diff(co.bar_u_v, download(go.bar_u_v, n_ao * n_vir, stream)));
-    max_err = std::max(max_err, max_abs_diff(co.bar_w_pao, download(go.bar_w_pao, n_ao, stream)));
+        std::max(max_err, max_abs_diff(co.bar_w_pao, download_sync(go.bar_w_pao, n_ao, stream)));
   }
 
   // 3. Combine filter primal.
@@ -204,7 +147,7 @@ double verify_smooth_spatial_cuda_kernels_device(cublasHandle_t handle, cudaStre
     cuda_aot::smooth_spatial_combine_filter_Inputs gi{d_fsp.data(), d_wpair.data(), d_wpno.data()};
     const auto go = cuda_aot::run_smooth_spatial_combine_filter_cuda(
         n_ao, n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.w_eff, download(go.w_eff, vv, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.w_eff, download_sync(go.w_eff, vv, stream)));
   }
 
   // 4. Combine filter VJP.
@@ -217,9 +160,11 @@ double verify_smooth_spatial_cuda_kernels_device(cublasHandle_t handle, cudaStre
                                                           d_wpair.data(), d_wpno.data()};
     const auto go = cuda_aot::run_smooth_spatial_combine_filter_vjp_cuda(
         n_ao, n_vir, gi, gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.bar_f_sp, download(go.bar_f_sp, vv, stream)));
-    max_err = std::max(max_err, max_abs_diff(co.bar_w_pno, download(go.bar_w_pno, vv, stream)));
-    max_err = std::max(max_err, max_abs_diff(co.bar_w_pair, download(go.bar_w_pair, 1, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.bar_f_sp, download_sync(go.bar_f_sp, vv, stream)));
+    max_err =
+        std::max(max_err, max_abs_diff(co.bar_w_pno, download_sync(go.bar_w_pno, vv, stream)));
+    max_err =
+        std::max(max_err, max_abs_diff(co.bar_w_pair, download_sync(go.bar_w_pair, 1, stream)));
   }
 
   int host_flag = 0;

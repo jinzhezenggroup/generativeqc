@@ -101,23 +101,7 @@ __device__ inline std::size_t encode_strict_upper_pair(std::size_t i, std::size_
   return i * om1 - i * (i - 1) / 2 + (j - i - 1);
 }
 
-__global__ void k_uhf_cast_f64_to_f32(const double* src, float* dst, std::size_t n) {
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (i < n) dst[i] = static_cast<float>(src[i]);
-}
-
 // --- UHF resident FP32 vvvv (aa/bb antisymmetric + ab) & q-batched cross kernels ---
-
-__global__ void k_uhf_transpose_q_vv_to_vv_q(const float* src, float* dst, std::size_t n_aux,
-                                             std::size_t vv) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx >= n_aux * vv) return;
-  const std::size_t q = idx / vv;
-  const std::size_t ab = idx - q * vv;
-  dst[ab * n_aux + q] = src[idx];
-}
 
 // Given K_a[(b - a) * v + c, d] = sum_q B_vv[q, a, c] * B_vv[q, b, d] for b in [a+1, v-1],
 // scatter W_asym[(a<b), (c<d)] = K_a[(b-a)*v + d, c] - K_a[(b-a)*v + c, d].
@@ -185,44 +169,6 @@ __global__ void k_uhf_scatter_ab_slice(const float* kab_a, float* w_ab, std::siz
   const std::size_t b = rem / vb;
   const std::size_t d = rem - b * vb;
   w_ab[(a * vb + b) * vab + (c * vb + d)] = kab_a[idx];
-}
-
-__global__ void k_uhf_tr_q_p_ov_to_p_q_ov(const float* src, float* dst, std::size_t qblk,
-                                          std::size_t pblk, std::size_t ov) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx >= qblk * pblk * ov) return;
-  const std::size_t q = idx / (pblk * ov);
-  const std::size_t rem = idx - q * (pblk * ov);
-  const std::size_t p = rem / ov;
-  const std::size_t x = rem - p * ov;
-  dst[(p * qblk + q) * ov + x] = src[idx];
-}
-
-__global__ void k_uhf_tr_p_v_o_to_v_p_o(const float* src, float* dst, std::size_t pblk,
-                                        std::size_t v, std::size_t o) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx >= pblk * v * o) return;
-  const std::size_t k = idx % o;
-  const std::size_t rem = idx / o;
-  const std::size_t a = rem % v;
-  const std::size_t p = rem / v;
-  dst[(a * pblk + p) * o + k] = src[idx];
-}
-
-__global__ void k_uhf_tr_q_v_p_o_to_p_v_q_o(const float* src, float* dst, std::size_t qblk,
-                                            std::size_t v, std::size_t pblk, std::size_t o) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx >= qblk * v * pblk * o) return;
-  const std::size_t k = idx % o;
-  const std::size_t r1 = idx / o;
-  const std::size_t p = r1 % pblk;
-  const std::size_t r2 = r1 / pblk;
-  const std::size_t c = r2 % v;
-  const std::size_t q = r2 / v;
-  dst[((p * v + c) * qblk + q) * o + k] = src[idx];
 }
 
 // --- Batched abcijk UHF (T) kernels (aaa/bbb and aab/abb) ---
@@ -638,57 +584,10 @@ __global__ void k_uhf_tri_aab_energy_vjp_batch(
   }
 }
 
-__global__ void k_uhf_accum_f32_to_f64(double* dst, const float* src, std::size_t n) {
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (i < n) dst[i] += static_cast<double>(src[i]);
-}
-
-__global__ void k_uhf_sub_f64(const double* a, const double* b, double* dst, std::size_t n) {
-  const std::size_t i =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (i < n) dst[i] = a[i] - b[i];
-}
-
 __global__ void k_uhf_sub_f64_to_f32(const double* a, const double* b, float* dst, std::size_t n) {
   const std::size_t i =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
   if (i < n) dst[i] = static_cast<float>(a[i] - b[i]);
-}
-
-__global__ void k_uhf_reduce_sum_p(const double* src, double* dst, std::size_t p_count,
-                                   std::size_t inner_len) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx >= inner_len) return;
-  double acc = 0.0;
-  for (std::size_t p = 0; p < p_count; ++p) acc += src[p * inner_len + idx];
-  dst[idx] += acc;
-}
-
-__global__ void k_uhf_reduce_sum_p_f32_to_f64(const float* src, double* dst, std::size_t p_count,
-                                              std::size_t inner_len) {
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx >= inner_len) return;
-  double acc = 0.0;
-  for (std::size_t p = 0; p < p_count; ++p) acc += static_cast<double>(src[p * inner_len + idx]);
-  dst[idx] += acc;
-}
-
-inline void launch_uhf_reduce_sum_p_f32_to_f64(const float* src, double* dst, std::size_t p_count,
-                                               std::size_t inner_len, cudaStream_t stream) {
-  if (p_count == 0 || inner_len == 0) return;
-  constexpr unsigned int kT = 256;
-  k_uhf_reduce_sum_p_f32_to_f64<<<static_cast<unsigned int>((inner_len + kT - 1) / kT), kT, 0,
-                                  stream>>>(src, dst, p_count, inner_len);
-}
-
-inline void launch_uhf_sub_f64(const double* a, const double* b, double* dst, std::size_t n,
-                               cudaStream_t stream) {
-  if (n == 0) return;
-  constexpr unsigned int kT = 256;
-  k_uhf_sub_f64<<<static_cast<unsigned int>((n + kT - 1) / kT), kT, 0, stream>>>(a, b, dst, n);
 }
 
 inline void launch_uhf_sub_f64_to_f32(const double* a, const double* b, float* dst, std::size_t n,
@@ -697,83 +596,6 @@ inline void launch_uhf_sub_f64_to_f32(const double* a, const double* b, float* d
   constexpr unsigned int kT = 256;
   k_uhf_sub_f64_to_f32<<<static_cast<unsigned int>((n + kT - 1) / kT), kT, 0, stream>>>(a, b, dst,
                                                                                         n);
-}
-
-inline void launch_uhf_reduce_sum_p(const double* src, double* dst, std::size_t p_count,
-                                    std::size_t inner_len, cudaStream_t stream) {
-  if (p_count == 0 || inner_len == 0) return;
-  constexpr unsigned int kT = 256;
-  k_uhf_reduce_sum_p<<<static_cast<unsigned int>((inner_len + kT - 1) / kT), kT, 0, stream>>>(
-      src, dst, p_count, inner_len);
-}
-
-inline void uhf_rm_gemm_f64(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
-                            std::size_t n, std::size_t k, double alpha, const double* a,
-                            const double* b, double beta, double* c, const char* context) {
-  if (m == 0 || n == 0 || k == 0) return;
-  const int lda = static_cast<int>(trans_a ? m : k);
-  const int ldb = static_cast<int>(trans_b ? k : n);
-  const int ldc = static_cast<int>(n);
-#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  check_cublas(tensor::borrowed_dgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
-                                      static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
-               context);
-#else
-  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_row_major_if_profitable(
-                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
-                   static_cast<int>(k), alpha, a, lda, b, ldb, beta, c, ldc),
-               context);
-#endif
-}
-
-inline void uhf_rm_gemm_f32(cublasHandle_t handle, bool trans_a, bool trans_b, std::size_t m,
-                            std::size_t n, std::size_t k, float alpha, const float* a,
-                            const float* b, float beta, float* c, const char* context) {
-  if (m == 0 || n == 0 || k == 0) return;
-  const int lda = static_cast<int>(trans_a ? m : k);
-  const int ldb = static_cast<int>(trans_b ? k : n);
-  const int ldc = static_cast<int>(n);
-#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  check_cublas(tensor::borrowed_sgemm(handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m),
-                                      static_cast<int>(k), alpha, b, ldb, a, lda, beta, c, ldc),
-               context);
-#else
-  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_sgemm_row_major_if_enabled(
-                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
-                   static_cast<int>(k), alpha, a, lda, b, ldb, beta, c, ldc),
-               context);
-#endif
-}
-
-inline void uhf_rm_gemm_batched_f64(cublasHandle_t handle, bool trans_a, bool trans_b,
-                                    std::size_t m, std::size_t n, std::size_t k, double alpha,
-                                    const double* a, long long stride_a, const double* b,
-                                    long long stride_b, double beta, double* c, long long stride_c,
-                                    std::size_t batch, const char* context, int row_pitch_a = 0,
-                                    int row_pitch_b = 0) {
-  if (m == 0 || n == 0 || k == 0 || batch == 0) return;
-  const int lda = row_pitch_a ? row_pitch_a : static_cast<int>(trans_a ? m : k);
-  const int ldb = row_pitch_b ? row_pitch_b : static_cast<int>(trans_b ? k : n);
-  const int ldc = static_cast<int>(n);
-#if defined(GENERATIVEQC_CUDA_PROVIDER_CUMETAL) && GENERATIVEQC_CUDA_PROVIDER_CUMETAL
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  check_cublas(
-      tensor::borrowed_dgemm_strided_batched(
-          handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha,
-          b, ldb, stride_b, a, lda, stride_a, beta, c, ldc, stride_c, static_cast<int>(batch)),
-      context);
-#else
-  check_cublas(generativeqc::tensor::ozaki_ii::ozaki_ii_dgemm_strided_batched_rm_if_profitable(
-                   handle, nullptr, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
-                   static_cast<int>(k), alpha, a, lda, stride_a, b, ldb, stride_b, beta, c, ldc,
-                   stride_c, static_cast<int>(batch)),
-               context);
-#endif
 }
 
 // [Q, row, col] -> [row, Q, col]. Inputs are resident DF slices. Outputs
@@ -785,24 +607,6 @@ __global__ void k_uhf_pack_aux_rows(const double* src, double* dst, std::size_t 
   for (std::size_t col = threadIdx.x; col < cols; col += blockDim.x) {
     dst[(row * q + aux) * cols + col] = src[(aux * rows + row) * cols + col];
   }
-}
-
-inline void uhf_rm_gemm_batched_f32(cublasHandle_t handle, bool trans_a, bool trans_b,
-                                    std::size_t m, std::size_t n, std::size_t k, float alpha,
-                                    const float* a, long long stride_a, const float* b,
-                                    long long stride_b, float beta, float* c, long long stride_c,
-                                    std::size_t batch, const char* context) {
-  if (m == 0 || n == 0 || k == 0 || batch == 0) return;
-  const cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
-  const int lda = static_cast<int>(trans_a ? m : k);
-  const int ldb = static_cast<int>(trans_b ? k : n);
-  const int ldc = static_cast<int>(n);
-  check_cublas(
-      tensor::borrowed_sgemm_strided_batched(
-          handle, op_b, op_a, static_cast<int>(n), static_cast<int>(m), static_cast<int>(k), alpha,
-          b, ldb, stride_b, a, lda, stride_a, beta, c, ldc, stride_c, static_cast<int>(batch)),
-      context);
 }
 
 // Accumulate the upper triangle of lhs^T * rhs in wide column panels. The
@@ -987,22 +791,6 @@ __global__ void k_uhf_pullback_bar_tau_ab_t1b(const double* bar_tau_ab, const do
     for (std::size_t e = 0; e < va; ++e) acc += base[e * vb + f] * ta[e];
   }
   bar_t1b[idx] += acc;
-}
-
-inline void launch_uhf_cast_f64_to_f32(const double* src, float* dst, std::size_t n,
-                                       cudaStream_t stream) {
-  if (n == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
-  k_uhf_cast_f64_to_f32<<<blocks, kThreads, 0, stream>>>(src, dst, n);
-}
-
-inline void launch_uhf_accum_f32_to_f64(double* dst, const float* src, std::size_t n,
-                                        cudaStream_t stream) {
-  if (n == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((n + kThreads - 1) / kThreads);
-  k_uhf_accum_f32_to_f64<<<blocks, kThreads, 0, stream>>>(dst, src, n);
 }
 
 void build_uhf_tau_host(std::size_t oa, std::size_t ob, std::size_t va, std::size_t vb,
@@ -1201,16 +989,13 @@ struct UhfCcsdCudaEngine::Impl {
       CcDeviceBuffer<float> d_ka(v_s * vv_s);
       StreamSyncOnUnwind build_guard(ctx.stream);
       constexpr unsigned int kThreads = 256;
-      k_uhf_transpose_q_vv_to_vv_q<<<static_cast<unsigned>((n_aux * vv_s + kThreads - 1) /
-                                                           kThreads),
-                                     kThreads, 0, ctx.stream>>>(d_bvv_f32, d_bt.data(), n_aux,
-                                                                vv_s);
+      launch_transpose_q_vv_to_vv_q<float>(d_bvv_f32, d_bt.data(), n_aux, vv_s, ctx.stream);
       cublasHandle_t bh = ctx.blas_ctx.handle();
       for (std::size_t a = 0; a + 1 < v_s; ++a) {
         const std::size_t n_b = v_s - a;
         const float* bt_a = d_bt.data() + a * v_s * n_aux;
-        uhf_rm_gemm_f32(bh, false, true, n_b * v_s, v_s, n_aux, 1.0f, bt_a, bt_a, 0.0f, d_ka.data(),
-                        "uhf_build_vvvv_ss K_a");
+        cc_rm_gemm_f32(bh, false, true, n_b * v_s, v_s, n_aux, 1.0f, bt_a, bt_a, 0.0f, d_ka.data(),
+                       "uhf_build_vvvv_ss K_a");
         const std::size_t n_out = (v_s - 1 - a) * n_asym;
         k_uhf_scatter_ka_to_vvvv_asym<<<static_cast<unsigned>((n_out + kThreads - 1) / kThreads),
                                         kThreads, 0, ctx.stream>>>(d_ka.data(), w_asym.data(), a,
@@ -1250,18 +1035,14 @@ struct UhfCcsdCudaEngine::Impl {
       CcDeviceBuffer<float> d_kab_a(va * vbb);
       StreamSyncOnUnwind build_guard(ctx.stream);
       constexpr unsigned int kThreads = 256;
-      k_uhf_transpose_q_vv_to_vv_q<<<static_cast<unsigned>((n_aux * vaa + kThreads - 1) / kThreads),
-                                     kThreads, 0, ctx.stream>>>(d_ba_vv_f32, d_bta.data(), n_aux,
-                                                                vaa);
-      k_uhf_transpose_q_vv_to_vv_q<<<static_cast<unsigned>((n_aux * vbb + kThreads - 1) / kThreads),
-                                     kThreads, 0, ctx.stream>>>(d_bb_vv_f32, d_btb.data(), n_aux,
-                                                                vbb);
+      launch_transpose_q_vv_to_vv_q<float>(d_ba_vv_f32, d_bta.data(), n_aux, vaa, ctx.stream);
+      launch_transpose_q_vv_to_vv_q<float>(d_bb_vv_f32, d_btb.data(), n_aux, vbb, ctx.stream);
       cublasHandle_t bh = ctx.blas_ctx.handle();
       const unsigned int blk_s = static_cast<unsigned>((va * vbb + kThreads - 1) / kThreads);
       for (std::size_t a = 0; a < va; ++a) {
         const float* bta_a = d_bta.data() + a * va * n_aux;
-        uhf_rm_gemm_f32(bh, false, true, va, vbb, n_aux, 1.0f, bta_a, d_btb.data(), 0.0f,
-                        d_kab_a.data(), "uhf_build_vvvv_ab K_a");
+        cc_rm_gemm_f32(bh, false, true, va, vbb, n_aux, 1.0f, bta_a, d_btb.data(), 0.0f,
+                       d_kab_a.data(), "uhf_build_vvvv_ab K_a");
         k_uhf_scatter_ab_slice<<<blk_s, kThreads, 0, ctx.stream>>>(d_kab_a.data(), w_ab.data(), a,
                                                                    va, vb);
       }
@@ -1298,8 +1079,8 @@ struct UhfCcsdCudaEngine::Impl {
       const unsigned int blk = static_cast<unsigned>((pb * n_asym + kThreads - 1) / kThreads);
       k_uhf_pack_vv_asym<<<blk, kThreads, 0, ctx.stream>>>(x_p + p0 * vv_s, d_xa.data(), pb, v_s,
                                                            n_asym);
-      uhf_rm_gemm_f32(bh, false, transpose_w, pb, n_asym, n_asym, 1.0f, d_xa.data(), w_asym, 0.0f,
-                      d_ya.data(), "uhf_vvvv_f32 ss");
+      cc_rm_gemm_f32(bh, false, transpose_w, pb, n_asym, n_asym, 1.0f, d_xa.data(), w_asym, 0.0f,
+                     d_ya.data(), "uhf_vvvv_f32 ss");
       if (!accum) {
         check_cuda(cudaMemsetAsync(y_p_f64 + p0 * vv_s, 0, pb * vv_s * sizeof(double), ctx.stream),
                    "zero uhf_vvvv_ss diag");
@@ -1324,13 +1105,13 @@ struct UhfCcsdCudaEngine::Impl {
     cublasHandle_t bh = ctx.blas_ctx.handle();
     for (std::size_t p0 = 0; p0 < n_p; p0 += p_chunk) {
       const std::size_t pb = std::min(p_chunk, n_p - p0);
-      uhf_rm_gemm_f32(bh, false, transpose_w, pb, vab, vab, 1.0f, x_p + p0 * vab,
-                      d_f32_vvvv_ab.data(), 0.0f, d_y_tmp.data(), "uhf_vvvv_f32 ab");
+      cc_rm_gemm_f32(bh, false, transpose_w, pb, vab, vab, 1.0f, x_p + p0 * vab,
+                     d_f32_vvvv_ab.data(), 0.0f, d_y_tmp.data(), "uhf_vvvv_f32 ab");
       if (!accum) {
         check_cuda(cudaMemsetAsync(y_p_f64 + p0 * vab, 0, pb * vab * sizeof(double), ctx.stream),
                    "zero uhf_vvvv_ab");
       }
-      launch_uhf_accum_f32_to_f64(y_p_f64 + p0 * vab, d_y_tmp.data(), pb * vab, ctx.stream);
+      launch_accum_f32_to_f64(y_p_f64 + p0 * vab, d_y_tmp.data(), pb * vab, ctx.stream);
     }
     check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_vvvv_f32 ab");
     contract_guard.dismiss();
@@ -1361,31 +1142,31 @@ struct UhfCcsdCudaEngine::Impl {
       for (std::size_t q = 0; q < n_aux; ++q) {
         const float* bov_q = bov_f32 + q * ov_s;
         const float* bvv_q = bvv_f32 + q * vv_s;
-        uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tp,
-                                static_cast<long long>(vv_s), 0.0f, d_gl.data(),
-                                static_cast<long long>(ov_s), pb, "uhf_vvvv_ss GL");
-        uhf_rm_gemm_f32(bh, false, true, pb * o_s, o_s, v_s, 1.0f, d_gl.data(), bov_q, 1.0f,
-                        d_dh.data(), "uhf_vvvv_ss dH");
-        uhf_rm_gemm_f32(bh, false, true, pb * o_s, v_s, v_s, 1.0f, d_gl.data(), bvv_q, 1.0f,
-                        d_ul.data(), "uhf_vvvv_ss UL");
-        uhf_rm_gemm_f32(bh, false, true, pb * v_s, o_s, v_s, 1.0f, tp, bov_q, 0.0f, d_gr.data(),
-                        "uhf_vvvv_ss GR");
-        uhf_rm_gemm_batched_f32(bh, false, false, v_s, o_s, v_s, 1.0f, bvv_q, 0, d_gr.data(),
-                                static_cast<long long>(ov_s), 1.0f, d_ur.data(),
-                                static_cast<long long>(ov_s), pb, "uhf_vvvv_ss UR");
+        cc_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tp,
+                               static_cast<long long>(vv_s), 0.0f, d_gl.data(),
+                               static_cast<long long>(ov_s), pb, "uhf_vvvv_ss GL");
+        cc_rm_gemm_f32(bh, false, true, pb * o_s, o_s, v_s, 1.0f, d_gl.data(), bov_q, 1.0f,
+                       d_dh.data(), "uhf_vvvv_ss dH");
+        cc_rm_gemm_f32(bh, false, true, pb * o_s, v_s, v_s, 1.0f, d_gl.data(), bvv_q, 1.0f,
+                       d_ul.data(), "uhf_vvvv_ss UL");
+        cc_rm_gemm_f32(bh, false, true, pb * v_s, o_s, v_s, 1.0f, tp, bov_q, 0.0f, d_gr.data(),
+                       "uhf_vvvv_ss GR");
+        cc_rm_gemm_batched_f32(bh, false, false, v_s, o_s, v_s, 1.0f, bvv_q, 0, d_gr.data(),
+                               static_cast<long long>(ov_s), 1.0f, d_ur.data(),
+                               static_cast<long long>(ov_s), pb, "uhf_vvvv_ss UR");
       }
-      launch_uhf_accum_f32_to_f64(hp_f64 + p0 * oo_s, d_dh.data(), pb * oo_s, ctx.stream);
-      uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1, 0, d_ul.data(),
-                              static_cast<long long>(ov_s), 0.0f, d_dy.data(),
-                              static_cast<long long>(vv_s), pb, "uhf_vvvv_ss -t1T*UL");
-      uhf_rm_gemm_f32(bh, false, false, pb * v_s, v_s, o_s, -1.0f, d_ur.data(), t1, 1.0f,
-                      d_dy.data(), "uhf_vvvv_ss -UR*t1");
-      uhf_rm_gemm_f32(bh, false, false, pb * o_s, v_s, o_s, 1.0f, d_dh.data(), t1, 0.0f,
-                      d_gl.data(), "uhf_vvvv_ss dH*t1");
-      uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, 1.0f, t1, 0, d_gl.data(),
-                              static_cast<long long>(ov_s), 1.0f, d_dy.data(),
-                              static_cast<long long>(vv_s), pb, "uhf_vvvv_ss +t1T*dH*t1");
-      launch_uhf_accum_f32_to_f64(yp_f64 + p0 * vv_s, d_dy.data(), pb * vv_s, ctx.stream);
+      launch_accum_f32_to_f64(hp_f64 + p0 * oo_s, d_dh.data(), pb * oo_s, ctx.stream);
+      cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1, 0, d_ul.data(),
+                             static_cast<long long>(ov_s), 0.0f, d_dy.data(),
+                             static_cast<long long>(vv_s), pb, "uhf_vvvv_ss -t1T*UL");
+      cc_rm_gemm_f32(bh, false, false, pb * v_s, v_s, o_s, -1.0f, d_ur.data(), t1, 1.0f,
+                     d_dy.data(), "uhf_vvvv_ss -UR*t1");
+      cc_rm_gemm_f32(bh, false, false, pb * o_s, v_s, o_s, 1.0f, d_dh.data(), t1, 0.0f, d_gl.data(),
+                     "uhf_vvvv_ss dH*t1");
+      cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, 1.0f, t1, 0, d_gl.data(),
+                             static_cast<long long>(ov_s), 1.0f, d_dy.data(),
+                             static_cast<long long>(vv_s), pb, "uhf_vvvv_ss +t1T*dH*t1");
+      launch_accum_f32_to_f64(yp_f64 + p0 * vv_s, d_dy.data(), pb * vv_s, ctx.stream);
     }
     check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_vvvv_ss cross");
     cross_guard.dismiss();
@@ -1423,31 +1204,31 @@ struct UhfCcsdCudaEngine::Impl {
         const float* bva_q = ba_vv + q * vaa;
         const float* bb_q = bb_ov + q * s1b;
         const float* bvb_q = bb_vv + q * vbb;
-        uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tp,
-                                static_cast<long long>(vab), 0.0f, d_gl.data(),
-                                static_cast<long long>(oavb), pb, "uhf_vvvv_ab GL");
-        uhf_rm_gemm_f32(bh, false, true, pb * oa, ob, vb, 1.0f, d_gl.data(), bb_q, 1.0f,
-                        d_dh.data(), "uhf_vvvv_ab dH");
-        uhf_rm_gemm_f32(bh, false, true, pb * oa, vb, vb, 1.0f, d_gl.data(), bvb_q, 1.0f,
-                        d_ul.data(), "uhf_vvvv_ab UL");
-        uhf_rm_gemm_f32(bh, false, true, pb * va, ob, vb, 1.0f, tp, bb_q, 0.0f, d_gr.data(),
-                        "uhf_vvvv_ab GR");
-        uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, bva_q, 0, d_gr.data(),
-                                static_cast<long long>(vaob), 1.0f, d_ur.data(),
-                                static_cast<long long>(vaob), pb, "uhf_vvvv_ab UR");
+        cc_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tp,
+                               static_cast<long long>(vab), 0.0f, d_gl.data(),
+                               static_cast<long long>(oavb), pb, "uhf_vvvv_ab GL");
+        cc_rm_gemm_f32(bh, false, true, pb * oa, ob, vb, 1.0f, d_gl.data(), bb_q, 1.0f, d_dh.data(),
+                       "uhf_vvvv_ab dH");
+        cc_rm_gemm_f32(bh, false, true, pb * oa, vb, vb, 1.0f, d_gl.data(), bvb_q, 1.0f,
+                       d_ul.data(), "uhf_vvvv_ab UL");
+        cc_rm_gemm_f32(bh, false, true, pb * va, ob, vb, 1.0f, tp, bb_q, 0.0f, d_gr.data(),
+                       "uhf_vvvv_ab GR");
+        cc_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, bva_q, 0, d_gr.data(),
+                               static_cast<long long>(vaob), 1.0f, d_ur.data(),
+                               static_cast<long long>(vaob), pb, "uhf_vvvv_ab UR");
       }
-      launch_uhf_accum_f32_to_f64(hp_f64 + p0 * oaob, d_dh.data(), pb * oaob, ctx.stream);
-      uhf_rm_gemm_batched_f32(bh, true, false, va, vb, oa, -1.0f, t1a, 0, d_ul.data(),
-                              static_cast<long long>(oavb), 0.0f, d_dy.data(),
-                              static_cast<long long>(vab), pb, "uhf_vvvv_ab -t1aT*UL");
-      uhf_rm_gemm_f32(bh, false, false, pb * va, vb, ob, -1.0f, d_ur.data(), t1b, 1.0f, d_dy.data(),
-                      "uhf_vvvv_ab -UR*t1b");
-      uhf_rm_gemm_f32(bh, false, false, pb * oa, vb, ob, 1.0f, d_dh.data(), t1b, 0.0f, d_gl.data(),
-                      "uhf_vvvv_ab dH*t1b");
-      uhf_rm_gemm_batched_f32(bh, true, false, va, vb, oa, 1.0f, t1a, 0, d_gl.data(),
-                              static_cast<long long>(oavb), 1.0f, d_dy.data(),
-                              static_cast<long long>(vab), pb, "uhf_vvvv_ab +t1aT*dH*t1b");
-      launch_uhf_accum_f32_to_f64(yp_f64 + p0 * vab, d_dy.data(), pb * vab, ctx.stream);
+      launch_accum_f32_to_f64(hp_f64 + p0 * oaob, d_dh.data(), pb * oaob, ctx.stream);
+      cc_rm_gemm_batched_f32(bh, true, false, va, vb, oa, -1.0f, t1a, 0, d_ul.data(),
+                             static_cast<long long>(oavb), 0.0f, d_dy.data(),
+                             static_cast<long long>(vab), pb, "uhf_vvvv_ab -t1aT*UL");
+      cc_rm_gemm_f32(bh, false, false, pb * va, vb, ob, -1.0f, d_ur.data(), t1b, 1.0f, d_dy.data(),
+                     "uhf_vvvv_ab -UR*t1b");
+      cc_rm_gemm_f32(bh, false, false, pb * oa, vb, ob, 1.0f, d_dh.data(), t1b, 0.0f, d_gl.data(),
+                     "uhf_vvvv_ab dH*t1b");
+      cc_rm_gemm_batched_f32(bh, true, false, va, vb, oa, 1.0f, t1a, 0, d_gl.data(),
+                             static_cast<long long>(oavb), 1.0f, d_dy.data(),
+                             static_cast<long long>(vab), pb, "uhf_vvvv_ab +t1aT*dH*t1b");
+      launch_accum_f32_to_f64(yp_f64 + p0 * vab, d_dy.data(), pb * vab, ctx.stream);
     }
     check_cuda(cudaStreamSynchronize(ctx.stream), "sync uhf_vvvv_ab cross");
     cross_guard.dismiss();
@@ -2046,10 +1827,10 @@ struct UhfCcsdCudaEngine::Impl {
         d_f32_ba_vv.ensure_capacity(n_aux * vaa);
         d_f32_bb_ov.ensure_capacity(n_aux * s1b);
         d_f32_bb_vv.ensure_capacity(n_aux * vbb);
-        launch_uhf_cast_f64_to_f32(d_ba_ov.data(), d_f32_ba_ov.data(), n_aux * s1a, ctx.stream);
-        launch_uhf_cast_f64_to_f32(d_ba_vv.data(), d_f32_ba_vv.data(), n_aux * vaa, ctx.stream);
-        launch_uhf_cast_f64_to_f32(d_bb_ov.data(), d_f32_bb_ov.data(), n_aux * s1b, ctx.stream);
-        launch_uhf_cast_f64_to_f32(d_bb_vv.data(), d_f32_bb_vv.data(), n_aux * vbb, ctx.stream);
+        launch_cast_f64_to_f32(d_ba_ov.data(), d_f32_ba_ov.data(), n_aux * s1a, ctx.stream);
+        launch_cast_f64_to_f32(d_ba_vv.data(), d_f32_ba_vv.data(), n_aux * vaa, ctx.stream);
+        launch_cast_f64_to_f32(d_bb_ov.data(), d_f32_bb_ov.data(), n_aux * s1b, ctx.stream);
+        launch_cast_f64_to_f32(d_bb_vv.data(), d_f32_bb_vv.data(), n_aux * vbb, ctx.stream);
         f32_cache_ready = true;
       }
       d_h_tau_aa_p.ensure_capacity(paa * vaa);
@@ -2111,8 +1892,8 @@ struct UhfCcsdCudaEngine::Impl {
         // One-time per-anchor prep: build U_{L,0}/U_{R,0} in FP32 (multiplied by dt1,
         // O(eps_f32*||dt1||)).
         if (!anchor_delta_prep_ready) {
-          launch_uhf_cast_f64_to_f32(d_anch_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
-          launch_uhf_cast_f64_to_f32(d_anch_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
+          launch_cast_f64_to_f32(d_anch_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
+          launch_cast_f64_to_f32(d_anch_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
 
           auto prep_ss_u0 = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot,
                                 const float* bov_f32, const float* bvv_f32, const float* t1_0_f32,
@@ -2122,7 +1903,7 @@ struct UhfCcsdCudaEngine::Impl {
             const std::size_t vv_s = v_s * v_s, ov_s = o_s * v_s;
             tau32_buf.ensure_capacity(p_tot * vv_s);
             ul_buf.ensure_capacity(p_tot * ov_s);
-            launch_uhf_cast_f64_to_f32(anch_tau, tau32_buf.data(), p_tot * vv_s, ctx.stream);
+            launch_cast_f64_to_f32(anch_tau, tau32_buf.data(), p_tot * vv_s, ctx.stream);
             check_cuda(cudaMemsetAsync(ul_buf.data(), 0, p_tot * ov_s * sizeof(double), ctx.stream),
                        "zero ss ul0");
             const std::size_t p_max = std::min(plan.p_ss, p_tot);
@@ -2134,10 +1915,10 @@ struct UhfCcsdCudaEngine::Impl {
               check_cuda(cudaMemcpyAsync(m0_f32, bvv_f32 + q0 * vv_s, qblk * vv_s * sizeof(float),
                                          cudaMemcpyDeviceToDevice, ctx.stream),
                          "copy ss m0_prep");
-              uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_0_f32, 0,
-                                      bov_f32 + q0 * ov_s, static_cast<long long>(ov_s), 1.0f,
-                                      m0_f32, static_cast<long long>(vv_s), qblk,
-                                      "uhf_ss_delta m0_prep");
+              cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_0_f32, 0,
+                                     bov_f32 + q0 * ov_s, static_cast<long long>(ov_s), 1.0f,
+                                     m0_f32, static_cast<long long>(vv_s), qblk,
+                                     "uhf_ss_delta m0_prep");
               for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
                 const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
                 check_cuda(cudaMemsetAsync(ul_tile, 0, pblk * ov_s * sizeof(float), ctx.stream),
@@ -2146,14 +1927,14 @@ struct UhfCcsdCudaEngine::Impl {
                 for (std::size_t qi = 0; qi < qblk; ++qi) {
                   const float* const m32 = m0_f32 + qi * vv_s;
                   const float* const bov_q = bov_f32 + (q0 + qi) * ov_s;
-                  uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau0_sl,
-                                          static_cast<long long>(vv_s), 0.0f, g_f32,
-                                          static_cast<long long>(ov_s), pblk, "uhf_ss_delta GL0");
-                  uhf_rm_gemm_f32(bh, false, true, pblk * o_s, v_s, v_s, 1.0f, g_f32, m32, 1.0f,
-                                  ul_tile, "uhf_ss_delta UL0");
+                  cc_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau0_sl,
+                                         static_cast<long long>(vv_s), 0.0f, g_f32,
+                                         static_cast<long long>(ov_s), pblk, "uhf_ss_delta GL0");
+                  cc_rm_gemm_f32(bh, false, true, pblk * o_s, v_s, v_s, 1.0f, g_f32, m32, 1.0f,
+                                 ul_tile, "uhf_ss_delta UL0");
                 }
-                launch_uhf_accum_f32_to_f64(ul_buf.data() + p0 * ov_s, ul_tile, pblk * ov_s,
-                                            ctx.stream);
+                launch_accum_f32_to_f64(ul_buf.data() + p0 * ov_s, ul_tile, pblk * ov_s,
+                                        ctx.stream);
               }
             }
           };
@@ -2166,8 +1947,8 @@ struct UhfCcsdCudaEngine::Impl {
             d_f32_tau_ab.ensure_capacity(pab * vab);
             d_u_l_ab.ensure_capacity(pab * oavb);
             d_u_r_ab.ensure_capacity(pab * vaob);
-            launch_uhf_cast_f64_to_f32(d_anch_tau_ab.data(), d_f32_tau_ab.data(), pab * vab,
-                                       ctx.stream);
+            launch_cast_f64_to_f32(d_anch_tau_ab.data(), d_f32_tau_ab.data(), pab * vab,
+                                   ctx.stream);
             check_cuda(cudaMemsetAsync(d_u_l_ab.data(), 0, pab * oavb * sizeof(double), ctx.stream),
                        "zero ab ul0");
             check_cuda(cudaMemsetAsync(d_u_r_ab.data(), 0, pab * vaob * sizeof(double), ctx.stream),
@@ -2189,14 +1970,14 @@ struct UhfCcsdCudaEngine::Impl {
                   cudaMemcpyAsync(mb0_f32, d_f32_bb_vv.data() + q0 * vbb,
                                   qblk * vbb * sizeof(float), cudaMemcpyDeviceToDevice, ctx.stream),
                   "copy ab mb0_prep");
-              uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
-                                      d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a),
-                                      1.0f, ma0_f32, static_cast<long long>(vaa), qblk,
-                                      "uhf_ab_delta ma0_prep");
-              uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
-                                      d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b),
-                                      1.0f, mb0_f32, static_cast<long long>(vbb), qblk,
-                                      "uhf_ab_delta mb0_prep");
+              cc_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
+                                     d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a),
+                                     1.0f, ma0_f32, static_cast<long long>(vaa), qblk,
+                                     "uhf_ab_delta ma0_prep");
+              cc_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
+                                     d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b),
+                                     1.0f, mb0_f32, static_cast<long long>(vbb), qblk,
+                                     "uhf_ab_delta mb0_prep");
               for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
                 const std::size_t pblk = std::min(plan.p_ab, pab - p0);
                 check_cuda(cudaMemsetAsync(ul_tile, 0, pblk * oavb * sizeof(float), ctx.stream),
@@ -2209,21 +1990,21 @@ struct UhfCcsdCudaEngine::Impl {
                   const float* const mb32 = mb0_f32 + qi * vbb;
                   const float* const ba_q = d_f32_ba_ov.data() + (q0 + qi) * s1a;
                   const float* const bb_q = d_f32_bb_ov.data() + (q0 + qi) * s1b;
-                  uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tau0_sl,
-                                          static_cast<long long>(vab), 0.0f, gl_f32,
-                                          static_cast<long long>(oavb), pblk, "uhf_ab_delta GL0");
-                  uhf_rm_gemm_f32(bh, false, true, pblk * oa, vb, vb, 1.0f, gl_f32, mb32, 1.0f,
-                                  ul_tile, "uhf_ab_delta UL0");
-                  uhf_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, tau0_sl, bb_q, 0.0f,
-                                  gr_f32, "uhf_ab_delta GR0");
-                  uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, ma32, 0, gr_f32,
-                                          static_cast<long long>(vaob), 1.0f, ur_tile,
-                                          static_cast<long long>(vaob), pblk, "uhf_ab_delta UR0");
+                  cc_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tau0_sl,
+                                         static_cast<long long>(vab), 0.0f, gl_f32,
+                                         static_cast<long long>(oavb), pblk, "uhf_ab_delta GL0");
+                  cc_rm_gemm_f32(bh, false, true, pblk * oa, vb, vb, 1.0f, gl_f32, mb32, 1.0f,
+                                 ul_tile, "uhf_ab_delta UL0");
+                  cc_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, tau0_sl, bb_q, 0.0f,
+                                 gr_f32, "uhf_ab_delta GR0");
+                  cc_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, ma32, 0, gr_f32,
+                                         static_cast<long long>(vaob), 1.0f, ur_tile,
+                                         static_cast<long long>(vaob), pblk, "uhf_ab_delta UR0");
                 }
-                launch_uhf_accum_f32_to_f64(d_u_l_ab.data() + p0 * oavb, ul_tile, pblk * oavb,
-                                            ctx.stream);
-                launch_uhf_accum_f32_to_f64(d_u_r_ab.data() + p0 * vaob, ur_tile, pblk * vaob,
-                                            ctx.stream);
+                launch_accum_f32_to_f64(d_u_l_ab.data() + p0 * oavb, ul_tile, pblk * oavb,
+                                        ctx.stream);
+                launch_accum_f32_to_f64(d_u_r_ab.data() + p0 * vaob, ur_tile, pblk * vaob,
+                                        ctx.stream);
               }
             }
           }
@@ -2232,8 +2013,8 @@ struct UhfCcsdCudaEngine::Impl {
 
         // 3b. Exact-anchored 4-GEMM FP32-delta zero-transpose batched ss & ab ladders
         // (error strictly O(eps_f32 * ||dt||) with zero cancellation floor).
-        launch_uhf_cast_f64_to_f32(d_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
-        launch_uhf_cast_f64_to_f32(d_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
+        launch_cast_f64_to_f32(d_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
+        launch_cast_f64_to_f32(d_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
         auto run_ss_delta_f32 = [&](bool is_alpha, std::size_t o_s, std::size_t v_s,
                                     std::size_t p_tot, const float* bov_f32, const float* bvv_f32,
                                     const float* t1_f32, const double* tau_p,
@@ -2272,10 +2053,10 @@ struct UhfCcsdCudaEngine::Impl {
             check_cuda(cudaMemcpyAsync(m_cur_f32, bvv_f32 + q0 * vv_s, qblk * vv_s * sizeof(float),
                                        cudaMemcpyDeviceToDevice, ctx.stream),
                        "copy ss m_cur");
-            uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, 0,
-                                    bov_f32 + q0 * ov_s, static_cast<long long>(ov_s), 1.0f,
-                                    m_cur_f32, static_cast<long long>(vv_s), qblk,
-                                    "uhf_ss_delta m_cur");
+            cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, 0,
+                                   bov_f32 + q0 * ov_s, static_cast<long long>(ov_s), 1.0f,
+                                   m_cur_f32, static_cast<long long>(vv_s), qblk,
+                                   "uhf_ss_delta m_cur");
             for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
               const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
               check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vv_s * sizeof(float), ctx.stream),
@@ -2286,19 +2067,19 @@ struct UhfCcsdCudaEngine::Impl {
               for (std::size_t qi = 0; qi < qblk; ++qi) {
                 const float* const m32 = m_cur_f32 + qi * vv_s;
                 const float* const bov_q = bov_f32 + (q0 + qi) * ov_s;
-                uhf_rm_gemm_f32(bh, false, true, pblk * v_s, v_s, v_s, 1.0f, dtau_sl, m32, 0.0f,
-                                z_f32, "uhf_ss_delta Z");
-                uhf_rm_gemm_batched_f32(bh, false, false, v_s, v_s, v_s, 1.0f, m32, 0, z_f32,
-                                        static_cast<long long>(vv_s), 1.0f, yp_tile,
-                                        static_cast<long long>(vv_s), pblk, "uhf_ss_delta Y");
-                uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, dtau_sl,
-                                        static_cast<long long>(vv_s), 0.0f, g_f32,
-                                        static_cast<long long>(ov_s), pblk, "uhf_ss_delta Gd");
-                uhf_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, g_f32, bov_q, 1.0f,
-                                hp_tile, "uhf_ss_delta dH");
+                cc_rm_gemm_f32(bh, false, true, pblk * v_s, v_s, v_s, 1.0f, dtau_sl, m32, 0.0f,
+                               z_f32, "uhf_ss_delta Z");
+                cc_rm_gemm_batched_f32(bh, false, false, v_s, v_s, v_s, 1.0f, m32, 0, z_f32,
+                                       static_cast<long long>(vv_s), 1.0f, yp_tile,
+                                       static_cast<long long>(vv_s), pblk, "uhf_ss_delta Y");
+                cc_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, dtau_sl,
+                                       static_cast<long long>(vv_s), 0.0f, g_f32,
+                                       static_cast<long long>(ov_s), pblk, "uhf_ss_delta Gd");
+                cc_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, g_f32, bov_q, 1.0f,
+                               hp_tile, "uhf_ss_delta dH");
               }
-              launch_uhf_accum_f32_to_f64(yp + p0 * vv_s, yp_tile, pblk * vv_s, ctx.stream);
-              launch_uhf_accum_f32_to_f64(hp + p0 * oo_s, hp_tile, pblk * oo_s, ctx.stream);
+              launch_accum_f32_to_f64(yp + p0 * vv_s, yp_tile, pblk * vv_s, ctx.stream);
+              launch_accum_f32_to_f64(hp + p0 * oo_s, hp_tile, pblk * oo_s, ctx.stream);
               work_acc += ss_aot::df_uccsd_ladder_ss_tile_contraction_work(pblk, o_s, v_s, qblk);
             }
           }
@@ -2354,14 +2135,14 @@ struct UhfCcsdCudaEngine::Impl {
                   cudaMemcpyAsync(mb_cur, d_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
                                   cudaMemcpyDeviceToDevice, ctx.stream),
                   "copy ab mb_cur");
-              uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
-                                      d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a),
-                                      1.0f, ma_cur, static_cast<long long>(vaa), qblk,
-                                      "uhf_ab_delta ma_cur");
-              uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
-                                      d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b),
-                                      1.0f, mb_cur, static_cast<long long>(vbb), qblk,
-                                      "uhf_ab_delta mb_cur");
+              cc_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
+                                     d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a),
+                                     1.0f, ma_cur, static_cast<long long>(vaa), qblk,
+                                     "uhf_ab_delta ma_cur");
+              cc_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
+                                     d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b),
+                                     1.0f, mb_cur, static_cast<long long>(vbb), qblk,
+                                     "uhf_ab_delta mb_cur");
               for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
                 const std::size_t pblk = std::min(plan.p_ab, pab - p0);
                 check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vab * sizeof(float), ctx.stream),
@@ -2374,21 +2155,21 @@ struct UhfCcsdCudaEngine::Impl {
                   const float* const mb32 = mb_cur + qi * vbb;
                   const float* const ba_q = d_f32_ba_ov.data() + (q0 + qi) * s1a;
                   const float* const bb_q = d_f32_bb_ov.data() + (q0 + qi) * s1b;
-                  uhf_rm_gemm_f32(bh, false, true, pblk * va, vb, vb, 1.0f, dtau_sl, mb32, 0.0f,
-                                  z_f32, "uhf_ab_delta Z");
-                  uhf_rm_gemm_batched_f32(bh, false, false, va, vb, va, 1.0f, ma32, 0, z_f32,
-                                          static_cast<long long>(vab), 1.0f, yp_tile,
-                                          static_cast<long long>(vab), pblk, "uhf_ab_delta Y");
-                  uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, dtau_sl,
-                                          static_cast<long long>(vab), 0.0f, g_f32,
-                                          static_cast<long long>(oavb), pblk, "uhf_ab_delta Gd");
-                  uhf_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, g_f32, bb_q, 1.0f,
-                                  hp_tile, "uhf_ab_delta dH");
+                  cc_rm_gemm_f32(bh, false, true, pblk * va, vb, vb, 1.0f, dtau_sl, mb32, 0.0f,
+                                 z_f32, "uhf_ab_delta Z");
+                  cc_rm_gemm_batched_f32(bh, false, false, va, vb, va, 1.0f, ma32, 0, z_f32,
+                                         static_cast<long long>(vab), 1.0f, yp_tile,
+                                         static_cast<long long>(vab), pblk, "uhf_ab_delta Y");
+                  cc_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, dtau_sl,
+                                         static_cast<long long>(vab), 0.0f, g_f32,
+                                         static_cast<long long>(oavb), pblk, "uhf_ab_delta Gd");
+                  cc_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, g_f32, bb_q, 1.0f,
+                                 hp_tile, "uhf_ab_delta dH");
                 }
-                launch_uhf_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, yp_tile, pblk * vab,
-                                            ctx.stream);
-                launch_uhf_accum_f32_to_f64(d_h_h_ab.data() + p0 * oaob, hp_tile, pblk * oaob,
-                                            ctx.stream);
+                launch_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, yp_tile, pblk * vab,
+                                        ctx.stream);
+                launch_accum_f32_to_f64(d_h_h_ab.data() + p0 * oaob, hp_tile, pblk * oaob,
+                                        ctx.stream);
                 work_acc +=
                     ab_aot::df_uccsd_ladder_ab_tile_contraction_work(pblk, oa, ob, va, vb, qblk);
               }
@@ -2399,27 +2180,27 @@ struct UhfCcsdCudaEngine::Impl {
 
       // Exact FP64 dt1 cross-terms against cached anchor (U_{L,0}, U_{R,0}, H_0).
       // For antisymmetric same-spin tau_0 (tau_0^T = -tau_0), U_{R,0} == -U_{L,0}^T identically.
-      launch_uhf_sub_f64(d_t1a.data(), d_anch_t1a.data(), d_dt1a.data(), s1a, ctx.stream);
-      launch_uhf_sub_f64(d_t1b.data(), d_anch_t1b.data(), d_dt1b.data(), s1b, ctx.stream);
+      launch_sub_f64(d_t1a.data(), d_anch_t1a.data(), d_dt1a.data(), s1a, ctx.stream);
+      launch_sub_f64(d_t1b.data(), d_anch_t1b.data(), d_dt1b.data(), s1b, ctx.stream);
       auto finish_ss_cross = [&](std::size_t o_s, std::size_t v_s, std::size_t p_tot,
                                  const double* dt1, const double* anch_h, double* yp,
                                  const double* ul0) {
         if (p_tot == 0 || v_s == 0) return;
         const std::size_t vv_s = v_s * v_s, oo_s = o_s * o_s, ov_s = o_s * v_s;
-        uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, dt1, 0, ul0,
-                                static_cast<long long>(ov_s), 1.0, yp, static_cast<long long>(vv_s),
-                                p_tot, "uhf_ss_delta -dt1T*UL0");
-        uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, 1.0, ul0,
-                                static_cast<long long>(ov_s), dt1, 0, 1.0, yp,
-                                static_cast<long long>(vv_s), p_tot, "uhf_ss_delta +UL0T*dt1");
+        cc_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, dt1, 0, ul0,
+                               static_cast<long long>(ov_s), 1.0, yp, static_cast<long long>(vv_s),
+                               p_tot, "uhf_ss_delta -dt1T*UL0");
+        cc_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, 1.0, ul0,
+                               static_cast<long long>(ov_s), dt1, 0, 1.0, yp,
+                               static_cast<long long>(vv_s), p_tot, "uhf_ss_delta +UL0T*dt1");
         double* const g_tmp_f64 = d_arena.data();
         for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
           const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
-          uhf_rm_gemm_f64(bh, false, false, pblk * o_s, v_s, o_s, 1.0, anch_h + p0 * oo_s, dt1, 0.0,
-                          g_tmp_f64, "uhf_ss_delta H0*dt1");
-          uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, 1.0, dt1, 0, g_tmp_f64,
-                                  static_cast<long long>(ov_s), 1.0, yp + p0 * vv_s,
-                                  static_cast<long long>(vv_s), pblk, "uhf_ss_delta +dt1T*H0*dt1");
+          cc_rm_gemm_f64(bh, false, false, pblk * o_s, v_s, o_s, 1.0, anch_h + p0 * oo_s, dt1, 0.0,
+                         g_tmp_f64, "uhf_ss_delta H0*dt1");
+          cc_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, 1.0, dt1, 0, g_tmp_f64,
+                                 static_cast<long long>(ov_s), 1.0, yp + p0 * vv_s,
+                                 static_cast<long long>(vv_s), pblk, "uhf_ss_delta +dt1T*H0*dt1");
         }
       };
       finish_ss_cross(oa, va, paa, d_dt1a.data(), d_anch_h_aa.data(), d_h_y_aa_p.data(),
@@ -2428,19 +2209,19 @@ struct UhfCcsdCudaEngine::Impl {
                       d_u_l_bb.data());
       if (pab > 0 && va > 0 && vb > 0) {
         const std::size_t oaob = oa * ob, oavb = oa * vb;
-        uhf_rm_gemm_batched_f64(bh, true, false, va, vb, oa, -1.0, d_dt1a.data(), 0,
-                                d_u_l_ab.data(), static_cast<long long>(oavb), 1.0, d_h_y_ab.data(),
-                                static_cast<long long>(vab), pab, "uhf_ab_delta -dt1aT*UL0");
-        uhf_rm_gemm_f64(bh, false, false, pab * va, vb, ob, -1.0, d_u_r_ab.data(), d_dt1b.data(),
-                        1.0, d_h_y_ab.data(), "uhf_ab_delta -UR0*dt1b");
+        cc_rm_gemm_batched_f64(bh, true, false, va, vb, oa, -1.0, d_dt1a.data(), 0, d_u_l_ab.data(),
+                               static_cast<long long>(oavb), 1.0, d_h_y_ab.data(),
+                               static_cast<long long>(vab), pab, "uhf_ab_delta -dt1aT*UL0");
+        cc_rm_gemm_f64(bh, false, false, pab * va, vb, ob, -1.0, d_u_r_ab.data(), d_dt1b.data(),
+                       1.0, d_h_y_ab.data(), "uhf_ab_delta -UR0*dt1b");
         double* const g_tmp_f64 = d_arena.data();
         for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
           const std::size_t pblk = std::min(plan.p_ab, pab - p0);
-          uhf_rm_gemm_f64(bh, false, false, pblk * oa, vb, ob, 1.0, d_anch_h_ab.data() + p0 * oaob,
-                          d_dt1b.data(), 0.0, g_tmp_f64, "uhf_ab_delta H0*dt1b");
-          uhf_rm_gemm_batched_f64(bh, true, false, va, vb, oa, 1.0, d_dt1a.data(), 0, g_tmp_f64,
-                                  static_cast<long long>(oavb), 1.0, d_h_y_ab.data() + p0 * vab,
-                                  static_cast<long long>(vab), pblk, "uhf_ab_delta +dt1aT*H0*dt1b");
+          cc_rm_gemm_f64(bh, false, false, pblk * oa, vb, ob, 1.0, d_anch_h_ab.data() + p0 * oaob,
+                         d_dt1b.data(), 0.0, g_tmp_f64, "uhf_ab_delta H0*dt1b");
+          cc_rm_gemm_batched_f64(bh, true, false, va, vb, oa, 1.0, d_dt1a.data(), 0, g_tmp_f64,
+                                 static_cast<long long>(oavb), 1.0, d_h_y_ab.data() + p0 * vab,
+                                 static_cast<long long>(vab), pblk, "uhf_ab_delta +dt1aT*H0*dt1b");
         }
       }
       hoist_state_valid = false;
@@ -2458,18 +2239,18 @@ struct UhfCcsdCudaEngine::Impl {
         d_f32_tau_aa_p.ensure_capacity(paa * vaa);
         d_f32_tau_bb_p.ensure_capacity(pbb * vbb);
         d_f32_tau_ab.ensure_capacity(pab * vab);
-        launch_uhf_cast_f64_to_f32(d_ba_ov.data(), d_f32_ba_ov.data(), n_aux * s1a, ctx.stream);
-        launch_uhf_cast_f64_to_f32(d_ba_vv.data(), d_f32_ba_vv.data(), n_aux * vaa, ctx.stream);
-        launch_uhf_cast_f64_to_f32(d_bb_ov.data(), d_f32_bb_ov.data(), n_aux * s1b, ctx.stream);
-        launch_uhf_cast_f64_to_f32(d_bb_vv.data(), d_f32_bb_vv.data(), n_aux * vbb, ctx.stream);
+        launch_cast_f64_to_f32(d_ba_ov.data(), d_f32_ba_ov.data(), n_aux * s1a, ctx.stream);
+        launch_cast_f64_to_f32(d_ba_vv.data(), d_f32_ba_vv.data(), n_aux * vaa, ctx.stream);
+        launch_cast_f64_to_f32(d_bb_ov.data(), d_f32_bb_ov.data(), n_aux * s1b, ctx.stream);
+        launch_cast_f64_to_f32(d_bb_vv.data(), d_f32_bb_vv.data(), n_aux * vbb, ctx.stream);
         f32_cache_ready = true;
       }
       d_f32_arena.ensure_capacity(plan.fp32_arena);
-      launch_uhf_cast_f64_to_f32(d_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
-      launch_uhf_cast_f64_to_f32(d_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
-      launch_uhf_cast_f64_to_f32(d_t2aa.data(), d_f32_t2aa.data(), s2aa, ctx.stream);
-      launch_uhf_cast_f64_to_f32(d_t2ab.data(), d_f32_t2ab.data(), s2ab, ctx.stream);
-      launch_uhf_cast_f64_to_f32(d_t2bb.data(), d_f32_t2bb.data(), s2bb, ctx.stream);
+      launch_cast_f64_to_f32(d_t1a.data(), d_f32_t1a.data(), s1a, ctx.stream);
+      launch_cast_f64_to_f32(d_t1b.data(), d_f32_t1b.data(), s1b, ctx.stream);
+      launch_cast_f64_to_f32(d_t2aa.data(), d_f32_t2aa.data(), s2aa, ctx.stream);
+      launch_cast_f64_to_f32(d_t2ab.data(), d_f32_t2ab.data(), s2ab, ctx.stream);
+      launch_cast_f64_to_f32(d_t2bb.data(), d_f32_t2bb.data(), s2bb, ctx.stream);
       if (paa * vaa > 0) {
         k_uhf_pack_tau_ss_strict<float>
             <<<static_cast<unsigned>((paa * vaa + kThreads - 1) / kThreads), kThreads, 0,
@@ -2503,17 +2284,17 @@ struct UhfCcsdCudaEngine::Impl {
             oa, ob, va, vb, qblk, ain, d_f32_arena.data(), d_f32_arena.size(), bh, ctx.stream,
             ctx.d_nonfinite.data());
         work_acc += hoist_f32::df_uccsd_hoist_aux_tiled_fp32_contraction_work(oa, ob, va, vb, qblk);
-        launch_uhf_accum_f32_to_f64(d_h_fvv_a.data(), aout.fvv_a, vaa, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_h_fvv_b.data(), aout.fvv_b, vbb, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_r1a.data(), aout.r1a_ovvv, s1a, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_r1b.data(), aout.r1b_ovvv, s1b, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_r2aa.data(), aout.r2aa_lin_wc, s2aa, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_r2ab.data(), aout.r2ab_lin_wc, s2ab, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_r2bb.data(), aout.r2bb_lin_wc, s2bb, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_h_wex_aa.data(), aout.wex_aa, s2aa, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_h_wex_bb.data(), aout.wex_bb, s2bb, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_h_wex_ba_b.data(), aout.wex_ba_b, ob * ob * vaa, ctx.stream);
-        launch_uhf_accum_f32_to_f64(d_h_wex_ab_a.data(), aout.wex_ab_a, oa * oa * vbb, ctx.stream);
+        launch_accum_f32_to_f64(d_h_fvv_a.data(), aout.fvv_a, vaa, ctx.stream);
+        launch_accum_f32_to_f64(d_h_fvv_b.data(), aout.fvv_b, vbb, ctx.stream);
+        launch_accum_f32_to_f64(d_r1a.data(), aout.r1a_ovvv, s1a, ctx.stream);
+        launch_accum_f32_to_f64(d_r1b.data(), aout.r1b_ovvv, s1b, ctx.stream);
+        launch_accum_f32_to_f64(d_r2aa.data(), aout.r2aa_lin_wc, s2aa, ctx.stream);
+        launch_accum_f32_to_f64(d_r2ab.data(), aout.r2ab_lin_wc, s2ab, ctx.stream);
+        launch_accum_f32_to_f64(d_r2bb.data(), aout.r2bb_lin_wc, s2bb, ctx.stream);
+        launch_accum_f32_to_f64(d_h_wex_aa.data(), aout.wex_aa, s2aa, ctx.stream);
+        launch_accum_f32_to_f64(d_h_wex_bb.data(), aout.wex_bb, s2bb, ctx.stream);
+        launch_accum_f32_to_f64(d_h_wex_ba_b.data(), aout.wex_ba_b, ob * ob * vaa, ctx.stream);
+        launch_accum_f32_to_f64(d_h_wex_ab_a.data(), aout.wex_ab_a, oa * oa * vbb, ctx.stream);
       }
       // 3b. Zero-transpose batched FP32 symmetric ss & ab ladders -> FP64 accumulators
       auto run_ss_f32 = [&](bool is_alpha, std::size_t o_s, std::size_t v_s, std::size_t p_tot,
@@ -2544,8 +2325,8 @@ struct UhfCcsdCudaEngine::Impl {
                   ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
               work_acc +=
                   ss_f32::df_uccsd_ladder_ss_tile_fp32_contraction_work(pblk, o_s, v_s, qblk);
-              launch_uhf_accum_f32_to_f64(yp + p0 * vv_s, lout.y_p, pblk * vv_s, ctx.stream);
-              launch_uhf_accum_f32_to_f64(hp + p0 * oo_s, lout.h_p, pblk * oo_s, ctx.stream);
+              launch_accum_f32_to_f64(yp + p0 * vv_s, lout.y_p, pblk * vv_s, ctx.stream);
+              launch_accum_f32_to_f64(hp + p0 * oo_s, lout.h_p, pblk * oo_s, ctx.stream);
             }
           }
           return;
@@ -2561,9 +2342,9 @@ struct UhfCcsdCudaEngine::Impl {
           check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(float),
                                      cudaMemcpyDeviceToDevice, ctx.stream),
                      "copy ss m_eff_f32");
-          uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1, 0, bov + q0 * ov_s,
-                                  static_cast<long long>(ov_s), 1.0f, m_eff,
-                                  static_cast<long long>(vv_s), qblk, "uhf_ss_f32 m_eff");
+          cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1, 0, bov + q0 * ov_s,
+                                 static_cast<long long>(ov_s), 1.0f, m_eff,
+                                 static_cast<long long>(vv_s), qblk, "uhf_ss_f32 m_eff");
           for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
             const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
             check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vv_s * sizeof(float), ctx.stream),
@@ -2574,19 +2355,19 @@ struct UhfCcsdCudaEngine::Impl {
             for (std::size_t qi = 0; qi < qblk; ++qi) {
               const float* const mq = m_eff + qi * vv_s;
               const float* const bov_q = bov + (q0 + qi) * ov_s;
-              uhf_rm_gemm_f32(bh, false, true, pblk * v_s, v_s, v_s, 1.0f, tp, mq, 0.0f, z_buf,
-                              "uhf_ss_f32 Z");
-              uhf_rm_gemm_batched_f32(bh, false, false, v_s, v_s, v_s, 1.0f, mq, 0, z_buf,
-                                      static_cast<long long>(vv_s), 1.0f, yp_tile,
-                                      static_cast<long long>(vv_s), pblk, "uhf_ss_f32 Y");
-              uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tp,
-                                      static_cast<long long>(vv_s), 0.0f, g_buf,
-                                      static_cast<long long>(ov_s), pblk, "uhf_ss_f32 G");
-              uhf_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, g_buf, bov_q, 1.0f,
-                              hp_tile, "uhf_ss_f32 H");
+              cc_rm_gemm_f32(bh, false, true, pblk * v_s, v_s, v_s, 1.0f, tp, mq, 0.0f, z_buf,
+                             "uhf_ss_f32 Z");
+              cc_rm_gemm_batched_f32(bh, false, false, v_s, v_s, v_s, 1.0f, mq, 0, z_buf,
+                                     static_cast<long long>(vv_s), 1.0f, yp_tile,
+                                     static_cast<long long>(vv_s), pblk, "uhf_ss_f32 Y");
+              cc_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tp,
+                                     static_cast<long long>(vv_s), 0.0f, g_buf,
+                                     static_cast<long long>(ov_s), pblk, "uhf_ss_f32 G");
+              cc_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, g_buf, bov_q, 1.0f,
+                             hp_tile, "uhf_ss_f32 H");
             }
-            launch_uhf_accum_f32_to_f64(yp + p0 * vv_s, yp_tile, pblk * vv_s, ctx.stream);
-            launch_uhf_accum_f32_to_f64(hp + p0 * oo_s, hp_tile, pblk * oo_s, ctx.stream);
+            launch_accum_f32_to_f64(yp + p0 * vv_s, yp_tile, pblk * vv_s, ctx.stream);
+            launch_accum_f32_to_f64(hp + p0 * oo_s, hp_tile, pblk * oo_s, ctx.stream);
             work_acc += ss_f32::df_uccsd_ladder_ss_tile_fp32_contraction_work(pblk, o_s, v_s, qblk);
           }
         }
@@ -2623,10 +2404,9 @@ struct UhfCcsdCudaEngine::Impl {
                 ctx.blas_ctx.handle(), ctx.stream, ctx.d_nonfinite.data());
             work_acc +=
                 ab_f32::df_uccsd_ladder_ab_tile_fp32_contraction_work(pblk, oa, ob, va, vb, qblk);
-            launch_uhf_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, lout.y_p, pblk * vab,
-                                        ctx.stream);
-            launch_uhf_accum_f32_to_f64(d_h_h_ab.data() + p0 * oa * ob, lout.h_p, pblk * oa * ob,
-                                        ctx.stream);
+            launch_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, lout.y_p, pblk * vab, ctx.stream);
+            launch_accum_f32_to_f64(d_h_h_ab.data() + p0 * oa * ob, lout.h_p, pblk * oa * ob,
+                                    ctx.stream);
           }
         }
       } else if (pab > 0 && va > 0 && vb > 0) {
@@ -2646,12 +2426,12 @@ struct UhfCcsdCudaEngine::Impl {
           check_cuda(cudaMemcpyAsync(mb, d_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
                                      cudaMemcpyDeviceToDevice, ctx.stream),
                      "copy ab mb_f32");
-          uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
-                                  d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a), 1.0f,
-                                  ma, static_cast<long long>(vaa), qblk, "uhf_ab_f32 ma");
-          uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
-                                  d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b), 1.0f,
-                                  mb, static_cast<long long>(vbb), qblk, "uhf_ab_f32 mb");
+          cc_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, d_f32_t1a.data(), 0,
+                                 d_f32_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a), 1.0f,
+                                 ma, static_cast<long long>(vaa), qblk, "uhf_ab_f32 ma");
+          cc_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, d_f32_t1b.data(), 0,
+                                 d_f32_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b), 1.0f,
+                                 mb, static_cast<long long>(vbb), qblk, "uhf_ab_f32 mb");
           for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
             const std::size_t pblk = std::min(plan.p_ab, pab - p0);
             check_cuda(cudaMemsetAsync(yp_tile, 0, pblk * vab * sizeof(float), ctx.stream),
@@ -2664,21 +2444,19 @@ struct UhfCcsdCudaEngine::Impl {
               const float* const mbq = mb + qi * vbb;
               const float* const ba_q = d_f32_ba_ov.data() + (q0 + qi) * s1a;
               const float* const bb_q = d_f32_bb_ov.data() + (q0 + qi) * s1b;
-              uhf_rm_gemm_f32(bh, false, true, pblk * va, vb, vb, 1.0f, tp, mbq, 0.0f, z_buf,
-                              "uhf_ab_f32 Z");
-              uhf_rm_gemm_batched_f32(bh, false, false, va, vb, va, 1.0f, maq, 0, z_buf,
-                                      static_cast<long long>(vab), 1.0f, yp_tile,
-                                      static_cast<long long>(vab), pblk, "uhf_ab_f32 Y");
-              uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tp,
-                                      static_cast<long long>(vab), 0.0f, g_buf,
-                                      static_cast<long long>(oavb), pblk, "uhf_ab_f32 G");
-              uhf_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, g_buf, bb_q, 1.0f, hp_tile,
-                              "uhf_ab_f32 H");
+              cc_rm_gemm_f32(bh, false, true, pblk * va, vb, vb, 1.0f, tp, mbq, 0.0f, z_buf,
+                             "uhf_ab_f32 Z");
+              cc_rm_gemm_batched_f32(bh, false, false, va, vb, va, 1.0f, maq, 0, z_buf,
+                                     static_cast<long long>(vab), 1.0f, yp_tile,
+                                     static_cast<long long>(vab), pblk, "uhf_ab_f32 Y");
+              cc_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tp,
+                                     static_cast<long long>(vab), 0.0f, g_buf,
+                                     static_cast<long long>(oavb), pblk, "uhf_ab_f32 G");
+              cc_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, g_buf, bb_q, 1.0f, hp_tile,
+                             "uhf_ab_f32 H");
             }
-            launch_uhf_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, yp_tile, pblk * vab,
-                                        ctx.stream);
-            launch_uhf_accum_f32_to_f64(d_h_h_ab.data() + p0 * oaob, hp_tile, pblk * oaob,
-                                        ctx.stream);
+            launch_accum_f32_to_f64(d_h_y_ab.data() + p0 * vab, yp_tile, pblk * vab, ctx.stream);
+            launch_accum_f32_to_f64(d_h_h_ab.data() + p0 * oaob, hp_tile, pblk * oaob, ctx.stream);
             work_acc +=
                 ab_f32::df_uccsd_ladder_ab_tile_fp32_contraction_work(pblk, oa, ob, va, vb, qblk);
           }
@@ -2801,9 +2579,9 @@ struct UhfCcsdCudaEngine::Impl {
           check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(double),
                                      cudaMemcpyDeviceToDevice, ctx.stream),
                      "copy ss m_eff_f64");
-          uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, t1, 0, bov + q0 * ov_s,
-                                  static_cast<long long>(ov_s), 1.0, m_eff,
-                                  static_cast<long long>(vv_s), qblk, "uhf_ss_f64 m_eff");
+          cc_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, t1, 0, bov + q0 * ov_s,
+                                 static_cast<long long>(ov_s), 1.0, m_eff,
+                                 static_cast<long long>(vv_s), qblk, "uhf_ss_f64 m_eff");
           for (std::size_t p0 = 0; p0 < p_tot; p0 += plan.p_ss) {
             const std::size_t pblk = std::min(plan.p_ss, p_tot - p0);
             const double* const tp = tau_p + p0 * vv_s;
@@ -2813,19 +2591,19 @@ struct UhfCcsdCudaEngine::Impl {
             for (std::size_t qi = 0; qi < qblk; ++qi) {
               const double* const mq = m_eff + qi * vv_s;
               const double* const bov_q = bov + (q0 + qi) * ov_s;
-              uhf_rm_gemm_f64(bh, false, true, pblk * v_s, v_s, v_s, 1.0, tp, mq, 0.0, z_buf,
-                              "uhf_ss_f64 Z");
-              uhf_rm_gemm_batched_f64(bh, false, false, v_s, v_s, v_s, 1.0, mq, 0, z_buf,
-                                      static_cast<long long>(vv_s), 1.0, yp_sl,
-                                      static_cast<long long>(vv_s), pblk, "uhf_ss_f64 Y");
-              uhf_rm_gemm_batched_f64(bh, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
-                                      static_cast<long long>(vv_s), 0.0, g_buf,
-                                      static_cast<long long>(ov_s), pblk, "uhf_ss_f64 G");
-              uhf_rm_gemm_f64(bh, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0, hp_sl,
-                              "uhf_ss_f64 H");
+              cc_rm_gemm_f64(bh, false, true, pblk * v_s, v_s, v_s, 1.0, tp, mq, 0.0, z_buf,
+                             "uhf_ss_f64 Z");
+              cc_rm_gemm_batched_f64(bh, false, false, v_s, v_s, v_s, 1.0, mq, 0, z_buf,
+                                     static_cast<long long>(vv_s), 1.0, yp_sl,
+                                     static_cast<long long>(vv_s), pblk, "uhf_ss_f64 Y");
+              cc_rm_gemm_batched_f64(bh, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
+                                     static_cast<long long>(vv_s), 0.0, g_buf,
+                                     static_cast<long long>(ov_s), pblk, "uhf_ss_f64 G");
+              cc_rm_gemm_f64(bh, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0, hp_sl,
+                             "uhf_ss_f64 H");
               if (ul_sl != nullptr) {
-                uhf_rm_gemm_f64(bh, false, true, pblk * o_s, v_s, v_s, 1.0, g_buf, mq, 1.0, ul_sl,
-                                "uhf_ss_f64 UL0");
+                cc_rm_gemm_f64(bh, false, true, pblk * o_s, v_s, v_s, 1.0, g_buf, mq, 1.0, ul_sl,
+                               "uhf_ss_f64 UL0");
               }
             }
             work_acc += ss_aot::df_uccsd_ladder_ss_tile_contraction_work(pblk, o_s, v_s, qblk);
@@ -2873,12 +2651,12 @@ struct UhfCcsdCudaEngine::Impl {
           check_cuda(cudaMemcpyAsync(mb, d_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(double),
                                      cudaMemcpyDeviceToDevice, ctx.stream),
                      "copy ab mb_f64");
-          uhf_rm_gemm_batched_f64(bh, true, false, va, va, oa, -1.0, d_t1a.data(), 0,
-                                  d_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a), 1.0, ma,
-                                  static_cast<long long>(vaa), qblk, "uhf_ab_f64 ma");
-          uhf_rm_gemm_batched_f64(bh, true, false, vb, vb, ob, -1.0, d_t1b.data(), 0,
-                                  d_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b), 1.0, mb,
-                                  static_cast<long long>(vbb), qblk, "uhf_ab_f64 mb");
+          cc_rm_gemm_batched_f64(bh, true, false, va, va, oa, -1.0, d_t1a.data(), 0,
+                                 d_ba_ov.data() + q0 * s1a, static_cast<long long>(s1a), 1.0, ma,
+                                 static_cast<long long>(vaa), qblk, "uhf_ab_f64 ma");
+          cc_rm_gemm_batched_f64(bh, true, false, vb, vb, ob, -1.0, d_t1b.data(), 0,
+                                 d_bb_ov.data() + q0 * s1b, static_cast<long long>(s1b), 1.0, mb,
+                                 static_cast<long long>(vbb), qblk, "uhf_ab_f64 mb");
           for (std::size_t p0 = 0; p0 < pab; p0 += plan.p_ab) {
             const std::size_t pblk = std::min(plan.p_ab, pab - p0);
             const double* const tp = d_h_tau_ab.data() + p0 * vab;
@@ -2891,24 +2669,24 @@ struct UhfCcsdCudaEngine::Impl {
               const double* const mbq = mb + qi * vbb;
               const double* const ba_q = d_ba_ov.data() + (q0 + qi) * s1a;
               const double* const bb_q = d_bb_ov.data() + (q0 + qi) * s1b;
-              uhf_rm_gemm_f64(bh, false, true, pblk * va, vb, vb, 1.0, tp, mbq, 0.0, z_buf,
-                              "uhf_ab_f64 Z");
-              uhf_rm_gemm_batched_f64(bh, false, false, va, vb, va, 1.0, maq, 0, z_buf,
-                                      static_cast<long long>(vab), 1.0, yp_sl,
-                                      static_cast<long long>(vab), pblk, "uhf_ab_f64 Y");
-              uhf_rm_gemm_batched_f64(bh, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
-                                      static_cast<long long>(vab), 0.0, g_buf,
-                                      static_cast<long long>(oavb), pblk, "uhf_ab_f64 G");
-              uhf_rm_gemm_f64(bh, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
-                              "uhf_ab_f64 H");
+              cc_rm_gemm_f64(bh, false, true, pblk * va, vb, vb, 1.0, tp, mbq, 0.0, z_buf,
+                             "uhf_ab_f64 Z");
+              cc_rm_gemm_batched_f64(bh, false, false, va, vb, va, 1.0, maq, 0, z_buf,
+                                     static_cast<long long>(vab), 1.0, yp_sl,
+                                     static_cast<long long>(vab), pblk, "uhf_ab_f64 Y");
+              cc_rm_gemm_batched_f64(bh, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
+                                     static_cast<long long>(vab), 0.0, g_buf,
+                                     static_cast<long long>(oavb), pblk, "uhf_ab_f64 G");
+              cc_rm_gemm_f64(bh, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
+                             "uhf_ab_f64 H");
               if (fuse_anchor_ulr) {
-                uhf_rm_gemm_f64(bh, false, true, pblk * oa, vb, vb, 1.0, g_buf, mbq, 1.0, ul_sl,
-                                "uhf_ab_f64 UL0");
-                uhf_rm_gemm_f64(bh, false, true, pblk * va, ob, vb, 1.0, tp, bb_q, 0.0, z_buf,
-                                "uhf_ab_f64 GR0");
-                uhf_rm_gemm_batched_f64(bh, false, false, va, ob, va, 1.0, maq, 0, z_buf,
-                                        static_cast<long long>(vaob), 1.0, ur_sl,
-                                        static_cast<long long>(vaob), pblk, "uhf_ab_f64 UR0");
+                cc_rm_gemm_f64(bh, false, true, pblk * oa, vb, vb, 1.0, g_buf, mbq, 1.0, ul_sl,
+                               "uhf_ab_f64 UL0");
+                cc_rm_gemm_f64(bh, false, true, pblk * va, ob, vb, 1.0, tp, bb_q, 0.0, z_buf,
+                               "uhf_ab_f64 GR0");
+                cc_rm_gemm_batched_f64(bh, false, false, va, ob, va, 1.0, maq, 0, z_buf,
+                                       static_cast<long long>(vaob), 1.0, ur_sl,
+                                       static_cast<long long>(vaob), pblk, "uhf_ab_f64 UR0");
               }
             }
             work_acc +=
@@ -3135,11 +2913,11 @@ struct UhfCcsdCudaEngine::Impl {
             double* const hp_sl = hp + p0 * oo_s;
             for (std::size_t qi = 0; qi < qblk; ++qi) {
               const double* const bov_q = bov + (q0 + qi) * ov_s;
-              uhf_rm_gemm_batched_f64(bh_hp, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
-                                      static_cast<long long>(vv_s), 0.0, g_buf,
-                                      static_cast<long long>(ov_s), pblk, "uhf_hp_ss G");
-              uhf_rm_gemm_f64(bh_hp, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0,
-                              hp_sl, "uhf_hp_ss H");
+              cc_rm_gemm_batched_f64(bh_hp, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
+                                     static_cast<long long>(vv_s), 0.0, g_buf,
+                                     static_cast<long long>(ov_s), pblk, "uhf_hp_ss G");
+              cc_rm_gemm_f64(bh_hp, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0,
+                             hp_sl, "uhf_hp_ss H");
             }
           }
         }
@@ -3158,11 +2936,11 @@ struct UhfCcsdCudaEngine::Impl {
             for (std::size_t qi = 0; qi < qblk; ++qi) {
               const double* const ba_q = d_ba_ov.data() + (q0 + qi) * s1a;
               const double* const bb_q = d_bb_ov.data() + (q0 + qi) * s1b;
-              uhf_rm_gemm_batched_f64(bh_hp, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
-                                      static_cast<long long>(vab), 0.0, g_buf,
-                                      static_cast<long long>(oavb), pblk, "uhf_hp_ab G");
-              uhf_rm_gemm_f64(bh_hp, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
-                              "uhf_hp_ab H");
+              cc_rm_gemm_batched_f64(bh_hp, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
+                                     static_cast<long long>(vab), 0.0, g_buf,
+                                     static_cast<long long>(oavb), pblk, "uhf_hp_ab G");
+              cc_rm_gemm_f64(bh_hp, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
+                             "uhf_hp_ab H");
             }
           }
         }
@@ -3516,9 +3294,9 @@ struct UhfCcsdCudaEngine::Impl {
           check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(double),
                                      cudaMemcpyDeviceToDevice, ctx.stream),
                      "copy ss_vjp m_eff");
-          uhf_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, t1, 0, bov_q0,
-                                  static_cast<long long>(ov_s), 1.0, m_eff,
-                                  static_cast<long long>(vv_s), qblk, "uhf_ss_vjp m_eff");
+          cc_rm_gemm_batched_f64(bh, true, false, v_s, v_s, o_s, -1.0, t1, 0, bov_q0,
+                                 static_cast<long long>(ov_s), 1.0, m_eff,
+                                 static_cast<long long>(vv_s), qblk, "uhf_ss_vjp m_eff");
           check_cuda(cudaMemsetAsync(bt1_q, 0, qblk * ov_s * sizeof(double), ctx.stream),
                      "zero ss_vjp bt1_q");
           for (std::size_t p = 0; p < p_tot; ++p) {
@@ -3527,42 +3305,42 @@ struct UhfCcsdCudaEngine::Impl {
             const double* const tau_sl = tau_for_t1 + p * vv_s;
             double* const btau_p = d_btau_p.data() + p * vv_s;
             // bar_tau_p += sum_q (M_q^T * bar_y_p * M_q + Bov_q^T * bar_h_p * Bov_q)
-            uhf_rm_gemm_batched_f64(bh, false, false, v_s, v_s, v_s, 1.0, byp_p, 0, m_eff,
-                                    static_cast<long long>(vv_s), 0.0, t_y,
-                                    static_cast<long long>(vv_s), qblk, "uhf_ss_vjp T_y");
+            cc_rm_gemm_batched_f64(bh, false, false, v_s, v_s, v_s, 1.0, byp_p, 0, m_eff,
+                                   static_cast<long long>(vv_s), 0.0, t_y,
+                                   static_cast<long long>(vv_s), qblk, "uhf_ss_vjp T_y");
             if (skew_tau) {
               work_acc += uhf_accumulate_skew_ladder(bh, v_s, qblk * v_s, m_eff, t_y, btau_p);
             } else {
-              uhf_rm_gemm_f64(bh, true, false, v_s, v_s, qblk * v_s, 1.0, m_eff, t_y, 1.0, btau_p,
-                              "uhf_ss_vjp btau_y");
+              cc_rm_gemm_f64(bh, true, false, v_s, v_s, qblk * v_s, 1.0, m_eff, t_y, 1.0, btau_p,
+                             "uhf_ss_vjp btau_y");
               work_acc += qblk * v_s * vv_s;
             }
-            uhf_rm_gemm_batched_f64(bh, false, false, o_s, v_s, o_s, 1.0, bhp_p, 0, bov_q0,
-                                    static_cast<long long>(ov_s), 0.0, buf_ov_1,
-                                    static_cast<long long>(ov_s), qblk, "uhf_ss_vjp T_h");
-            uhf_rm_gemm_f64(bh, true, false, v_s, v_s, qblk * o_s, 1.0, bov_q0, buf_ov_1, 1.0,
-                            btau_p, "uhf_ss_vjp btau_h");
+            cc_rm_gemm_batched_f64(bh, false, false, o_s, v_s, o_s, 1.0, bhp_p, 0, bov_q0,
+                                   static_cast<long long>(ov_s), 0.0, buf_ov_1,
+                                   static_cast<long long>(ov_s), qblk, "uhf_ss_vjp T_h");
+            cc_rm_gemm_f64(bh, true, false, v_s, v_s, qblk * o_s, 1.0, bov_q0, buf_ov_1, 1.0,
+                           btau_p, "uhf_ss_vjp btau_h");
             // For skew bar_y_p the two terms combine into -Bov (tau - tau^T) T_y^T.
-            uhf_rm_gemm_f64(bh, false, false, qblk * o_s, v_s, v_s, 1.0, bov_q0, tau_sl, 0.0,
-                            buf_ov_1, "uhf_ss_vjp GL");
-            uhf_rm_gemm_batched_f64(bh, false, true, o_s, v_s, v_s, -1.0, buf_ov_1,
-                                    static_cast<long long>(ov_s), t_y, static_cast<long long>(vv_s),
-                                    1.0, bt1_q, static_cast<long long>(ov_s), qblk,
-                                    "uhf_ss_vjp bt1_1");
+            cc_rm_gemm_f64(bh, false, false, qblk * o_s, v_s, v_s, 1.0, bov_q0, tau_sl, 0.0,
+                           buf_ov_1, "uhf_ss_vjp GL");
+            cc_rm_gemm_batched_f64(bh, false, true, o_s, v_s, v_s, -1.0, buf_ov_1,
+                                   static_cast<long long>(ov_s), t_y, static_cast<long long>(vv_s),
+                                   1.0, bt1_q, static_cast<long long>(ov_s), qblk,
+                                   "uhf_ss_vjp bt1_1");
             if (!packed_ladder) {
-              uhf_rm_gemm_batched_f64(bh, false, true, v_s, o_s, v_s, 1.0, tau_sl, 0, bov_q0,
-                                      static_cast<long long>(ov_s), 0.0, buf_ov_1,
-                                      static_cast<long long>(ov_s), qblk, "uhf_ss_vjp GR");
-              uhf_rm_gemm_batched_f64(bh, false, false, v_s, o_s, v_s, 1.0, m_eff,
-                                      static_cast<long long>(vv_s), buf_ov_1,
-                                      static_cast<long long>(ov_s), 0.0, buf_ov_2,
-                                      static_cast<long long>(ov_s), qblk, "uhf_ss_vjp S2");
-              uhf_rm_gemm_batched_f64(bh, true, false, o_s, v_s, v_s, -1.0, buf_ov_2,
-                                      static_cast<long long>(ov_s), byp_p, 0, 1.0, bt1_q,
-                                      static_cast<long long>(ov_s), qblk, "uhf_ss_vjp bt1_2");
+              cc_rm_gemm_batched_f64(bh, false, true, v_s, o_s, v_s, 1.0, tau_sl, 0, bov_q0,
+                                     static_cast<long long>(ov_s), 0.0, buf_ov_1,
+                                     static_cast<long long>(ov_s), qblk, "uhf_ss_vjp GR");
+              cc_rm_gemm_batched_f64(bh, false, false, v_s, o_s, v_s, 1.0, m_eff,
+                                     static_cast<long long>(vv_s), buf_ov_1,
+                                     static_cast<long long>(ov_s), 0.0, buf_ov_2,
+                                     static_cast<long long>(ov_s), qblk, "uhf_ss_vjp S2");
+              cc_rm_gemm_batched_f64(bh, true, false, o_s, v_s, v_s, -1.0, buf_ov_2,
+                                     static_cast<long long>(ov_s), byp_p, 0, 1.0, bt1_q,
+                                     static_cast<long long>(ov_s), qblk, "uhf_ss_vjp bt1_2");
             }
           }
-          launch_uhf_reduce_sum_p(bt1_q, d_bt1_dst, qblk, ov_s, ctx.stream);
+          launch_reduce_sum_p_to_f64<double>(bt1_q, d_bt1_dst, qblk, ov_s, ctx.stream);
           // Count GEMM summands for M, bar_tau, and the singles pullback.
           const std::size_t ovv = o_s * vv_s;
           work_acc +=
@@ -3690,8 +3468,8 @@ struct UhfCcsdCudaEngine::Impl {
               k_uhf_pack_aux_rows<<<static_cast<unsigned>(qblk * o), kThreads, 0, ctx.stream>>>(
                   ov, t_y, o, v, qblk);
               check_cuda(cudaGetLastError(), "pack ab occupied factors");
-              uhf_rm_gemm_f64(bh, true, false, v, qblk * v, o, -1.0, t1, t_y, 1.0, m,
-                              "uhf_ab_vjp packed M");
+              cc_rm_gemm_f64(bh, true, false, v, qblk * v, o, -1.0, t1, t_y, 1.0, m,
+                             "uhf_ab_vjp packed M");
             };
             form_m(oa, va, d_ba_vv.data() + q0 * vaa, ba_q0, d_t1a.data(), ma);
             form_m(ob, vb, d_bb_vv.data() + q0 * vbb, bb_q0, d_t1b.data(), mb);
@@ -3702,12 +3480,12 @@ struct UhfCcsdCudaEngine::Impl {
             check_cuda(cudaMemcpyAsync(mb, d_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(double),
                                        cudaMemcpyDeviceToDevice, ctx.stream),
                        "copy ab_vjp mb");
-            uhf_rm_gemm_batched_f64(bh, true, false, va, va, oa, -1.0, d_t1a.data(), 0, ba_q0,
-                                    static_cast<long long>(s1a), 1.0, ma,
-                                    static_cast<long long>(vaa), qblk, "uhf_ab_vjp ma");
-            uhf_rm_gemm_batched_f64(bh, true, false, vb, vb, ob, -1.0, d_t1b.data(), 0, bb_q0,
-                                    static_cast<long long>(s1b), 1.0, mb,
-                                    static_cast<long long>(vbb), qblk, "uhf_ab_vjp mb");
+            cc_rm_gemm_batched_f64(bh, true, false, va, va, oa, -1.0, d_t1a.data(), 0, ba_q0,
+                                   static_cast<long long>(s1a), 1.0, ma,
+                                   static_cast<long long>(vaa), qblk, "uhf_ab_vjp ma");
+            cc_rm_gemm_batched_f64(bh, true, false, vb, vb, ob, -1.0, d_t1b.data(), 0, bb_q0,
+                                   static_cast<long long>(s1b), 1.0, mb,
+                                   static_cast<long long>(vbb), qblk, "uhf_ab_vjp mb");
           }
           check_cuda(cudaMemsetAsync(bt1a_q, 0, qblk * s1a * sizeof(double), ctx.stream),
                      "zero ab_vjp bt1a_q");
@@ -3722,12 +3500,12 @@ struct UhfCcsdCudaEngine::Impl {
             // With packed factors, T_y[a,Q,b] and Ma[a,Q,c] share the
             // same flattened (a,Q) reduction in the subsequent tau panels.
             if (fused_q) {
-              uhf_rm_gemm_f64(bh, false, false, va, qblk * vb, vb, 1.0, byp_p, mb, 0.0, t_y,
-                              "uhf_ab_vjp packed T_y");
+              cc_rm_gemm_f64(bh, false, false, va, qblk * vb, vb, 1.0, byp_p, mb, 0.0, t_y,
+                             "uhf_ab_vjp packed T_y");
             } else {
-              uhf_rm_gemm_batched_f64(bh, false, false, va, vb, vb, 1.0, byp_p, 0, mb,
-                                      static_cast<long long>(vbb), 0.0, t_y,
-                                      static_cast<long long>(vab), qblk, "uhf_ab_vjp T_y");
+              cc_rm_gemm_batched_f64(bh, false, false, va, vb, vb, 1.0, byp_p, 0, mb,
+                                     static_cast<long long>(vbb), 0.0, t_y,
+                                     static_cast<long long>(vab), qblk, "uhf_ab_vjp T_y");
             }
             if (rectangular) {
               // No skew symmetry across spins. Each panel uses all alpha rows
@@ -3741,33 +3519,33 @@ struct UhfCcsdCudaEngine::Impl {
                             "uhf_ab_vjp rectangular btau_y");
               }
             } else {
-              uhf_rm_gemm_f64(bh, true, false, va, vb, qblk * va, 1.0, ma, t_y, 1.0, btau_p,
-                              "uhf_ab_vjp btau_y");
+              cc_rm_gemm_f64(bh, true, false, va, vb, qblk * va, 1.0, ma, t_y, 1.0, btau_p,
+                             "uhf_ab_vjp btau_y");
             }
-            uhf_rm_gemm_batched_f64(bh, false, false, oa, vb, ob, 1.0, bhp_p, 0, bb_q0,
-                                    static_cast<long long>(s1b), 0.0, buf_oavb,
-                                    static_cast<long long>(oavb), qblk, "uhf_ab_vjp T_h");
-            uhf_rm_gemm_f64(bh, true, false, va, vb, qblk * oa, 1.0, ba_q0, buf_oavb, 1.0, btau_p,
-                            "uhf_ab_vjp btau_h");
+            cc_rm_gemm_batched_f64(bh, false, false, oa, vb, ob, 1.0, bhp_p, 0, bb_q0,
+                                   static_cast<long long>(s1b), 0.0, buf_oavb,
+                                   static_cast<long long>(oavb), qblk, "uhf_ab_vjp T_h");
+            cc_rm_gemm_f64(bh, true, false, va, vb, qblk * oa, 1.0, ba_q0, buf_oavb, 1.0, btau_p,
+                           "uhf_ab_vjp btau_h");
             // Factored O(O^3 Q V^2) bar_t1a = -G_L * T_y^T, bar_t1b = -S_b^T * bar_y_p
-            uhf_rm_gemm_f64(bh, false, false, qblk * oa, vb, va, 1.0, ba_q0, tau_sl, 0.0, buf_oavb,
-                            "uhf_ab_vjp GL");
-            uhf_rm_gemm_batched_f64(bh, false, true, oa, va, vb, -1.0, buf_oavb,
-                                    static_cast<long long>(oavb), t_y,
-                                    static_cast<long long>(fused_q ? vb : vab), 1.0, bt1a_q,
-                                    static_cast<long long>(s1a), qblk, "uhf_ab_vjp bt1a", 0,
-                                    fused_q ? static_cast<int>(qblk * vb) : 0);
-            uhf_rm_gemm_batched_f64(bh, false, true, va, ob, vb, 1.0, tau_sl, 0, bb_q0,
-                                    static_cast<long long>(s1b), 0.0, buf_vaob_1,
-                                    static_cast<long long>(vaob), qblk, "uhf_ab_vjp GR");
-            uhf_rm_gemm_batched_f64(bh, false, false, va, ob, va, 1.0, ma,
-                                    static_cast<long long>(fused_q ? va : vaa), buf_vaob_1,
-                                    static_cast<long long>(vaob), 0.0, buf_vaob_2,
-                                    static_cast<long long>(vaob), qblk, "uhf_ab_vjp Sb",
-                                    fused_q ? static_cast<int>(qblk * va) : 0);
-            uhf_rm_gemm_batched_f64(bh, true, false, ob, vb, va, -1.0, buf_vaob_2,
-                                    static_cast<long long>(vaob), byp_p, 0, 1.0, bt1b_q,
-                                    static_cast<long long>(s1b), qblk, "uhf_ab_vjp bt1b");
+            cc_rm_gemm_f64(bh, false, false, qblk * oa, vb, va, 1.0, ba_q0, tau_sl, 0.0, buf_oavb,
+                           "uhf_ab_vjp GL");
+            cc_rm_gemm_batched_f64(bh, false, true, oa, va, vb, -1.0, buf_oavb,
+                                   static_cast<long long>(oavb), t_y,
+                                   static_cast<long long>(fused_q ? vb : vab), 1.0, bt1a_q,
+                                   static_cast<long long>(s1a), qblk, "uhf_ab_vjp bt1a", 0,
+                                   fused_q ? static_cast<int>(qblk * vb) : 0);
+            cc_rm_gemm_batched_f64(bh, false, true, va, ob, vb, 1.0, tau_sl, 0, bb_q0,
+                                   static_cast<long long>(s1b), 0.0, buf_vaob_1,
+                                   static_cast<long long>(vaob), qblk, "uhf_ab_vjp GR");
+            cc_rm_gemm_batched_f64(bh, false, false, va, ob, va, 1.0, ma,
+                                   static_cast<long long>(fused_q ? va : vaa), buf_vaob_1,
+                                   static_cast<long long>(vaob), 0.0, buf_vaob_2,
+                                   static_cast<long long>(vaob), qblk, "uhf_ab_vjp Sb",
+                                   fused_q ? static_cast<int>(qblk * va) : 0);
+            cc_rm_gemm_batched_f64(bh, true, false, ob, vb, va, -1.0, buf_vaob_2,
+                                   static_cast<long long>(vaob), byp_p, 0, 1.0, bt1b_q,
+                                   static_cast<long long>(s1b), qblk, "uhf_ab_vjp bt1b");
           }
           if (fused_q && F12Profiler::enabled()) {
             F12Profiler::instance().record_hierarchical("uhf_lambda_packed_aux_rows", 0.0, 0.0,
@@ -3778,8 +3556,8 @@ struct UhfCcsdCudaEngine::Impl {
                 q0 == 0 ? "uhf_lambda_rectangular_tau" : "uhf_lambda_rectangular_tau_accumulate";
             F12Profiler::instance().record_hierarchical(marker, 0.0, 0.0, false);
           }
-          launch_uhf_reduce_sum_p(bt1a_q, d_bt1a.data(), qblk, s1a, ctx.stream);
-          launch_uhf_reduce_sum_p(bt1b_q, d_bt1b.data(), qblk, s1b, ctx.stream);
+          launch_reduce_sum_p_to_f64<double>(bt1a_q, d_bt1a.data(), qblk, s1a, ctx.stream);
+          launch_reduce_sum_p_to_f64<double>(bt1b_q, d_bt1b.data(), qblk, s1b, ctx.stream);
           work_acc +=
               ab_aot::df_uccsd_ladder_ab_tile_amp_vjp_contraction_work(pab, oa, ob, va, vb, qblk);
         }
@@ -4987,11 +4765,11 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
             double* const hp_sl = hp + p0 * oo_s;
             for (std::size_t qi = 0; qi < qblk; ++qi) {
               const double* const bov_q = bov + (q0 + qi) * ov_s;
-              uhf_rm_gemm_batched_f64(bh_hp, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
-                                      static_cast<long long>(vv_s), 0.0, g_buf,
-                                      static_cast<long long>(ov_s), pblk, "uhf_hp_ss G");
-              uhf_rm_gemm_f64(bh_hp, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0,
-                              hp_sl, "uhf_hp_ss H");
+              cc_rm_gemm_batched_f64(bh_hp, false, false, o_s, v_s, v_s, 1.0, bov_q, 0, tp,
+                                     static_cast<long long>(vv_s), 0.0, g_buf,
+                                     static_cast<long long>(ov_s), pblk, "uhf_hp_ss G");
+              cc_rm_gemm_f64(bh_hp, false, true, pblk * o_s, o_s, v_s, 1.0, g_buf, bov_q, 1.0,
+                             hp_sl, "uhf_hp_ss H");
             }
           }
         }
@@ -5010,11 +4788,11 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
             for (std::size_t qi = 0; qi < qblk; ++qi) {
               const double* const ba_q = st.d_ba_ov.data() + (q0 + qi) * s1a;
               const double* const bb_q = st.d_bb_ov.data() + (q0 + qi) * s1b;
-              uhf_rm_gemm_batched_f64(bh_hp, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
-                                      static_cast<long long>(vab), 0.0, g_buf,
-                                      static_cast<long long>(oavb), pblk, "uhf_hp_ab G");
-              uhf_rm_gemm_f64(bh_hp, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
-                              "uhf_hp_ab H");
+              cc_rm_gemm_batched_f64(bh_hp, false, false, oa, vb, va, 1.0, ba_q, 0, tp,
+                                     static_cast<long long>(vab), 0.0, g_buf,
+                                     static_cast<long long>(oavb), pblk, "uhf_hp_ab G");
+              cc_rm_gemm_f64(bh_hp, false, true, pblk * oa, ob, vb, 1.0, g_buf, bb_q, 1.0, hp_sl,
+                             "uhf_hp_ab H");
             }
           }
         }
@@ -5025,7 +4803,7 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
 
     auto cast_buf = [&](const CcDeviceBuffer<double>& src, CcDeviceBuffer<float>& dst) {
       dst.ensure_capacity(src.size());
-      launch_uhf_cast_f64_to_f32(src.data(), dst.data(), src.size(), st.ctx.stream);
+      launch_cast_f64_to_f32(src.data(), dst.data(), src.size(), st.ctx.stream);
     };
 
     if (!st.lam_f32_integrals_ready) {
@@ -5207,11 +4985,11 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
           oa, ob, va, vb, 0, ain, st.d_lam_f32_arena.data(), st.d_lam_f32_arena.size(), bh,
           st.ctx.stream, st.ctx.d_nonfinite.data());
       work_acc += core_f32::df_uccsd_core_amp_vjp_fp32_contraction_work(oa, ob, va, vb, 0);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt1a.data(), aout.bar_t1a, s1a, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt1b.data(), aout.bar_t1b, s1b, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2aa.data(), aout.bar_t2aa, s2aa, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2ab.data(), aout.bar_t2ab, s2ab, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2bb.data(), aout.bar_t2bb, s2bb, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt1a.data(), aout.bar_t1a, s1a, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt1b.data(), aout.bar_t1b, s1b, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2aa.data(), aout.bar_t2aa, s2aa, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2ab.data(), aout.bar_t2ab, s2ab, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2bb.data(), aout.bar_t2bb, s2bb, st.ctx.stream);
     }
 
     // 2. Hoisted core combine VJP in IEEE FP32.
@@ -5244,11 +5022,11 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
           st.ctx.stream, st.ctx.d_nonfinite.data());
       work_acc +=
           hoist_f32::df_uccsd_hoist_core_combine_vjp_fp32_contraction_work(oa, ob, va, vb, 1);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt1a.data(), hvout.bar_t1a, s1a, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt1b.data(), hvout.bar_t1b, s1b, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2aa.data(), hvout.bar_t2aa, s2aa, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2ab.data(), hvout.bar_t2ab, s2ab, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2bb.data(), hvout.bar_t2bb, s2bb, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt1a.data(), hvout.bar_t1a, s1a, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt1b.data(), hvout.bar_t1b, s1b, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2aa.data(), hvout.bar_t2aa, s2aa, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2ab.data(), hvout.bar_t2ab, s2ab, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2bb.data(), hvout.bar_t2bb, s2bb, st.ctx.stream);
       auto copy_f32 = [&](float* dst, const float* src, std::size_t n) {
         if (n > 0) {
           check_cuda(
@@ -5292,11 +5070,11 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
           oa, ob, va, vb, qblk, avin, st.d_lam_f32_arena.data(), st.d_lam_f32_arena.size(), bh,
           st.ctx.stream, st.ctx.d_nonfinite.data());
       work_acc += hoist_f32::df_uccsd_hoist_aux_amp_vjp_fp32_contraction_work(oa, ob, va, vb, qblk);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt1a.data(), avout.bar_t1a, s1a, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt1b.data(), avout.bar_t1b, s1b, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2aa.data(), avout.bar_t2aa, s2aa, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2ab.data(), avout.bar_t2ab, s2ab, st.ctx.stream);
-      launch_uhf_accum_f32_to_f64(st.d_lam_bt2bb.data(), avout.bar_t2bb, s2bb, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt1a.data(), avout.bar_t1a, s1a, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt1b.data(), avout.bar_t1b, s1b, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2aa.data(), avout.bar_t2aa, s2aa, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2ab.data(), avout.bar_t2ab, s2ab, st.ctx.stream);
+      launch_accum_f32_to_f64(st.d_lam_bt2bb.data(), avout.bar_t2bb, s2bb, st.ctx.stream);
     }
 
     // 4. Strict i<j same-spin (aa & bb) ladder + Xooov VJP in IEEE FP32 -> FP64 accumulators.
@@ -5338,7 +5116,7 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
             cudaMemcpyAsync(d_bhp.data() + p0 * oo_s, fvout.bar_h_p, pblk * oo_s * sizeof(float),
                             cudaMemcpyDeviceToDevice, st.ctx.stream),
             "copy ss f32 bar_h_p");
-        launch_uhf_accum_f32_to_f64(d_bt1_dst, fvout.bar_t1, ov_s, st.ctx.stream);
+        launch_accum_f32_to_f64(d_bt1_dst, fvout.bar_t1, ov_s, st.ctx.stream);
       }
 
       const float* tau_for_t1 = tau_p;
@@ -5384,13 +5162,13 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
             check_cuda(cudaMemcpyAsync(d_mq.data(), bvv + q * vv_s, vv_s * sizeof(float),
                                        cudaMemcpyDeviceToDevice, st.ctx.stream),
                        "copy bvv -> d_mq");
-            uhf_rm_gemm_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, bov_q, 1.0f, d_mq.data(),
-                            "uhf_ul_eff M_q");
-            uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau_for_t1,
-                                    static_cast<long long>(vv_s), 0.0f, d_gl.data(),
-                                    static_cast<long long>(ov_s), p_tot, "uhf_ul_eff GL");
-            uhf_rm_gemm_f32(bh, false, true, p_tot * o_s, v_s, v_s, 1.0f, d_gl.data(), d_mq.data(),
-                            1.0f, d_ul_eff.data(), "uhf_ul_eff accum");
+            cc_rm_gemm_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, bov_q, 1.0f, d_mq.data(),
+                           "uhf_ul_eff M_q");
+            cc_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau_for_t1,
+                                   static_cast<long long>(vv_s), 0.0f, d_gl.data(),
+                                   static_cast<long long>(ov_s), p_tot, "uhf_ul_eff GL");
+            cc_rm_gemm_f32(bh, false, true, p_tot * o_s, v_s, v_s, 1.0f, d_gl.data(), d_mq.data(),
+                           1.0f, d_ul_eff.data(), "uhf_ul_eff accum");
           }
           check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf ul_eff");
           ueff_guard.dismiss();
@@ -5422,27 +5200,25 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
           const std::size_t pblk = std::min(pblk_c, p_tot - p0);
           const float* const byp = bar_y + p0 * vv_s;
           // bar_t1 -= sum_p U_{L,eff}[p] * bar_y[p]^T
-          uhf_rm_gemm_batched_f32(bh, false, true, o_s, v_s, v_s, -1.0f,
-                                  d_ul_eff.data() + p0 * ov_s, static_cast<long long>(ov_s), byp,
-                                  static_cast<long long>(vv_s), 0.0f, d_tul.data(),
-                                  static_cast<long long>(ov_s), pblk, "uhf_ss_vjp_vvvv bt1");
-          launch_uhf_reduce_sum_p_f32_to_f64(d_tul.data(), d_bt1_dst, pblk, ov_s, st.ctx.stream);
+          cc_rm_gemm_batched_f32(bh, false, true, o_s, v_s, v_s, -1.0f, d_ul_eff.data() + p0 * ov_s,
+                                 static_cast<long long>(ov_s), byp, static_cast<long long>(vv_s),
+                                 0.0f, d_tul.data(), static_cast<long long>(ov_s), pblk,
+                                 "uhf_ss_vjp_vvvv bt1");
+          launch_reduce_sum_p_to_f64<float>(d_tul.data(), d_bt1_dst, pblk, ov_s, st.ctx.stream);
 
           // tilde_UL = t1 * byp, tilde_UR = byp * t1^T, bar_h_eff = d_bhp + tilde_UL * t1^T
-          uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, t1_f32, 0, byp,
-                                  static_cast<long long>(vv_s), 0.0f, d_tul.data(),
-                                  static_cast<long long>(ov_s), pblk, "uhf_ss_vjp_vvvv tilde_UL");
-          uhf_rm_gemm_f32(bh, false, true, pblk * v_s, o_s, v_s, 1.0f, byp, t1_f32, 0.0f,
-                          d_tur.data(), "uhf_ss_vjp_vvvv tilde_UR");
-          k_uhf_tr_p_v_o_to_v_p_o<<<static_cast<unsigned>((pblk * ov_s + kThreads - 1) / kThreads),
-                                    kThreads, 0, st.ctx.stream>>>(d_tur.data(), d_tur_t.data(),
-                                                                  pblk, v_s, o_s);
+          cc_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, t1_f32, 0, byp,
+                                 static_cast<long long>(vv_s), 0.0f, d_tul.data(),
+                                 static_cast<long long>(ov_s), pblk, "uhf_ss_vjp_vvvv tilde_UL");
+          cc_rm_gemm_f32(bh, false, true, pblk * v_s, o_s, v_s, 1.0f, byp, t1_f32, 0.0f,
+                         d_tur.data(), "uhf_ss_vjp_vvvv tilde_UR");
+          launch_tr_p_v_o_to_v_p_o(d_tur.data(), d_tur_t.data(), pblk, v_s, o_s, st.ctx.stream);
           check_cuda(
               cudaMemcpyAsync(d_heff.data(), d_bhp.data() + p0 * oo_s, pblk * oo_s * sizeof(float),
                               cudaMemcpyDeviceToDevice, st.ctx.stream),
               "copy d_bhp -> d_heff");
-          uhf_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, d_tul.data(), t1_f32, 1.0f,
-                          d_heff.data(), "uhf_ss_vjp_vvvv bar_h_eff");
+          cc_rm_gemm_f32(bh, false, true, pblk * o_s, o_s, v_s, 1.0f, d_tul.data(), t1_f32, 1.0f,
+                         d_heff.data(), "uhf_ss_vjp_vvvv bar_h_eff");
 
           check_cuda(
               cudaMemsetAsync(d_btau_c.data(), 0, pblk * vv_s * sizeof(float), st.ctx.stream),
@@ -5451,42 +5227,38 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
             const std::size_t qblk = std::min(q_cross, n_aux - q0);
             const float* const bov_q0 = bov + q0 * ov_s;
             const float* const bvv_q0 = bvv + q0 * vv_s;
-            const unsigned int blk_qpo =
-                static_cast<unsigned>((qblk * pblk * ov_s + kThreads - 1) / kThreads);
             // Term 1: -B_ov^T * (tilde_UL * B_vv)
-            uhf_rm_gemm_batched_f32(bh, false, false, pblk * o_s, v_s, v_s, 1.0f, d_tul.data(), 0,
-                                    bvv_q0, static_cast<long long>(vv_s), 0.0f, d_z1.data(),
-                                    static_cast<long long>(pblk * ov_s), qblk,
-                                    "uhf_ss_vjp_vvvv UL*Bvv");
-            k_uhf_tr_q_p_ov_to_p_q_ov<<<blk_qpo, kThreads, 0, st.ctx.stream>>>(
-                d_z1.data(), d_z1_t.data(), qblk, pblk, ov_s);
-            uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, qblk * o_s, -1.0f, bov_q0, 0,
-                                    d_z1_t.data(), static_cast<long long>(qblk * ov_s), 1.0f,
-                                    d_btau_c.data(), static_cast<long long>(vv_s), pblk,
-                                    "uhf_ss_vjp_vvvv -BovT*Z1");
+            cc_rm_gemm_batched_f32(bh, false, false, pblk * o_s, v_s, v_s, 1.0f, d_tul.data(), 0,
+                                   bvv_q0, static_cast<long long>(vv_s), 0.0f, d_z1.data(),
+                                   static_cast<long long>(pblk * ov_s), qblk,
+                                   "uhf_ss_vjp_vvvv UL*Bvv");
+            launch_tr_q_p_ov_to_p_q_ov(d_z1.data(), d_z1_t.data(), qblk, pblk, ov_s, st.ctx.stream);
+            cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, qblk * o_s, -1.0f, bov_q0, 0,
+                                   d_z1_t.data(), static_cast<long long>(qblk * ov_s), 1.0f,
+                                   d_btau_c.data(), static_cast<long long>(vv_s), pblk,
+                                   "uhf_ss_vjp_vvvv -BovT*Z1");
             // Term 2: -(B_vv^T * tilde_UR) * B_ov
-            uhf_rm_gemm_batched_f32(bh, true, false, v_s, pblk * o_s, v_s, 1.0f, bvv_q0,
-                                    static_cast<long long>(vv_s), d_tur_t.data(), 0, 0.0f,
-                                    d_z1.data(), static_cast<long long>(pblk * ov_s), qblk,
-                                    "uhf_ss_vjp_vvvv BvvT*UR");
-            k_uhf_tr_q_v_p_o_to_p_v_q_o<<<blk_qpo, kThreads, 0, st.ctx.stream>>>(
-                d_z1.data(), d_z1_t.data(), qblk, v_s, pblk, o_s);
-            uhf_rm_gemm_f32(bh, false, false, pblk * v_s, v_s, qblk * o_s, -1.0f, d_z1_t.data(),
-                            bov_q0, 1.0f, d_btau_c.data(), "uhf_ss_vjp_vvvv -Z2*Bov");
+            cc_rm_gemm_batched_f32(bh, true, false, v_s, pblk * o_s, v_s, 1.0f, bvv_q0,
+                                   static_cast<long long>(vv_s), d_tur_t.data(), 0, 0.0f,
+                                   d_z1.data(), static_cast<long long>(pblk * ov_s), qblk,
+                                   "uhf_ss_vjp_vvvv BvvT*UR");
+            launch_tr_q_v_p_o_to_p_v_q_o(d_z1.data(), d_z1_t.data(), qblk, v_s, pblk, o_s,
+                                         st.ctx.stream);
+            cc_rm_gemm_f32(bh, false, false, pblk * v_s, v_s, qblk * o_s, -1.0f, d_z1_t.data(),
+                           bov_q0, 1.0f, d_btau_c.data(), "uhf_ss_vjp_vvvv -Z2*Bov");
             // Term 3: +B_ov^T * (bar_h_eff * B_ov)
-            uhf_rm_gemm_batched_f32(bh, false, false, pblk * o_s, v_s, o_s, 1.0f, d_heff.data(), 0,
-                                    bov_q0, static_cast<long long>(ov_s), 0.0f, d_z1.data(),
-                                    static_cast<long long>(pblk * ov_s), qblk,
-                                    "uhf_ss_vjp_vvvv heff*Bov");
-            k_uhf_tr_q_p_ov_to_p_q_ov<<<blk_qpo, kThreads, 0, st.ctx.stream>>>(
-                d_z1.data(), d_z1_t.data(), qblk, pblk, ov_s);
-            uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, qblk * o_s, 1.0f, bov_q0, 0,
-                                    d_z1_t.data(), static_cast<long long>(qblk * ov_s), 1.0f,
-                                    d_btau_c.data(), static_cast<long long>(vv_s), pblk,
-                                    "uhf_ss_vjp_vvvv +BovT*Z3");
+            cc_rm_gemm_batched_f32(bh, false, false, pblk * o_s, v_s, o_s, 1.0f, d_heff.data(), 0,
+                                   bov_q0, static_cast<long long>(ov_s), 0.0f, d_z1.data(),
+                                   static_cast<long long>(pblk * ov_s), qblk,
+                                   "uhf_ss_vjp_vvvv heff*Bov");
+            launch_tr_q_p_ov_to_p_q_ov(d_z1.data(), d_z1_t.data(), qblk, pblk, ov_s, st.ctx.stream);
+            cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, qblk * o_s, 1.0f, bov_q0, 0,
+                                   d_z1_t.data(), static_cast<long long>(qblk * ov_s), 1.0f,
+                                   d_btau_c.data(), static_cast<long long>(vv_s), pblk,
+                                   "uhf_ss_vjp_vvvv +BovT*Z3");
           }
-          launch_uhf_accum_f32_to_f64(d_btau_p.data() + p0 * vv_s, d_btau_c.data(), pblk * vv_s,
-                                      st.ctx.stream);
+          launch_accum_f32_to_f64(d_btau_p.data() + p0 * vv_s, d_btau_c.data(), pblk * vv_s,
+                                  st.ctx.stream);
         }
         check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ss_vjp_vvvv");
         ss_vvvv_guard.dismiss();
@@ -5513,9 +5285,9 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
           check_cuda(cudaMemcpyAsync(m_eff, bvv + q0 * vv_s, qblk * vv_s * sizeof(float),
                                      cudaMemcpyDeviceToDevice, st.ctx.stream),
                      "copy ss_vjp_f32 m_eff");
-          uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, 0, bov_q0,
-                                  static_cast<long long>(ov_s), 1.0f, m_eff,
-                                  static_cast<long long>(vv_s), qblk, "uhf_ss_vjp_f32 m_eff");
+          cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, -1.0f, t1_f32, 0, bov_q0,
+                                 static_cast<long long>(ov_s), 1.0f, m_eff,
+                                 static_cast<long long>(vv_s), qblk, "uhf_ss_vjp_f32 m_eff");
           for (std::size_t p0 = 0; p0 < p_tot; p0 += pblk_ss) {
             const std::size_t pblk = std::min(pblk_ss, p_tot - p0);
             const float* const byp = bar_y + p0 * vv_s;
@@ -5526,41 +5298,41 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
             for (std::size_t qi = 0; qi < qblk; ++qi) {
               const float* const mq = m_eff + qi * vv_s;
               const float* const bov_q = bov_q0 + qi * ov_s;
-              uhf_rm_gemm_f32(bh, false, false, pblk * v_s, v_s, v_s, 1.0f, byp, mq, 0.0f, t_y_p,
-                              "uhf_ss_vjp_f32 pblk T_y");
-              uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, v_s, 1.0f, mq, 0, t_y_p,
-                                      static_cast<long long>(vv_s), 1.0f, btau_tile_p,
-                                      static_cast<long long>(vv_s), pblk,
-                                      "uhf_ss_vjp_f32 pblk btau_y");
-              uhf_rm_gemm_f32(bh, false, false, pblk * o_s, v_s, o_s, 1.0f, bhp, bov_q, 0.0f,
-                              buf_ov1_p, "uhf_ss_vjp_f32 pblk T_h");
-              uhf_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, 1.0f, bov_q, 0, buf_ov1_p,
-                                      static_cast<long long>(ov_s), 1.0f, btau_tile_p,
-                                      static_cast<long long>(vv_s), pblk,
-                                      "uhf_ss_vjp_f32 pblk btau_h");
-              uhf_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau_sl,
-                                      static_cast<long long>(vv_s), 0.0f, buf_ov1_p,
-                                      static_cast<long long>(ov_s), pblk, "uhf_ss_vjp_f32 pblk GL");
-              uhf_rm_gemm_batched_f32(
+              cc_rm_gemm_f32(bh, false, false, pblk * v_s, v_s, v_s, 1.0f, byp, mq, 0.0f, t_y_p,
+                             "uhf_ss_vjp_f32 pblk T_y");
+              cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, v_s, 1.0f, mq, 0, t_y_p,
+                                     static_cast<long long>(vv_s), 1.0f, btau_tile_p,
+                                     static_cast<long long>(vv_s), pblk,
+                                     "uhf_ss_vjp_f32 pblk btau_y");
+              cc_rm_gemm_f32(bh, false, false, pblk * o_s, v_s, o_s, 1.0f, bhp, bov_q, 0.0f,
+                             buf_ov1_p, "uhf_ss_vjp_f32 pblk T_h");
+              cc_rm_gemm_batched_f32(bh, true, false, v_s, v_s, o_s, 1.0f, bov_q, 0, buf_ov1_p,
+                                     static_cast<long long>(ov_s), 1.0f, btau_tile_p,
+                                     static_cast<long long>(vv_s), pblk,
+                                     "uhf_ss_vjp_f32 pblk btau_h");
+              cc_rm_gemm_batched_f32(bh, false, false, o_s, v_s, v_s, 1.0f, bov_q, 0, tau_sl,
+                                     static_cast<long long>(vv_s), 0.0f, buf_ov1_p,
+                                     static_cast<long long>(ov_s), pblk, "uhf_ss_vjp_f32 pblk GL");
+              cc_rm_gemm_batched_f32(
                   bh, false, true, o_s, v_s, v_s, -1.0f, buf_ov1_p, static_cast<long long>(ov_s),
                   t_y_p, static_cast<long long>(vv_s), 0.0f, bt1_p, static_cast<long long>(ov_s),
                   pblk, "uhf_ss_vjp_f32 pblk bt1_1");
               if (!packed_lambda) {
-                uhf_rm_gemm_f32(bh, false, true, pblk * v_s, o_s, v_s, 1.0f, tau_sl, bov_q, 0.0f,
-                                buf_ov1_p, "uhf_ss_vjp_f32 pblk GR");
-                uhf_rm_gemm_batched_f32(bh, false, false, v_s, o_s, v_s, 1.0f, mq, 0, buf_ov1_p,
-                                        static_cast<long long>(ov_s), 0.0f, buf_ov2_p,
-                                        static_cast<long long>(ov_s), pblk,
-                                        "uhf_ss_vjp_f32 pblk S2");
-                uhf_rm_gemm_batched_f32(
+                cc_rm_gemm_f32(bh, false, true, pblk * v_s, o_s, v_s, 1.0f, tau_sl, bov_q, 0.0f,
+                               buf_ov1_p, "uhf_ss_vjp_f32 pblk GR");
+                cc_rm_gemm_batched_f32(bh, false, false, v_s, o_s, v_s, 1.0f, mq, 0, buf_ov1_p,
+                                       static_cast<long long>(ov_s), 0.0f, buf_ov2_p,
+                                       static_cast<long long>(ov_s), pblk,
+                                       "uhf_ss_vjp_f32 pblk S2");
+                cc_rm_gemm_batched_f32(
                     bh, true, false, o_s, v_s, v_s, -1.0f, buf_ov2_p, static_cast<long long>(ov_s),
                     byp, static_cast<long long>(vv_s), 1.0f, bt1_p, static_cast<long long>(ov_s),
                     pblk, "uhf_ss_vjp_f32 pblk bt1_2");
               }
-              launch_uhf_reduce_sum_p_f32_to_f64(bt1_p, d_bt1_dst, pblk, ov_s, st.ctx.stream);
+              launch_reduce_sum_p_to_f64<float>(bt1_p, d_bt1_dst, pblk, ov_s, st.ctx.stream);
             }
-            launch_uhf_accum_f32_to_f64(d_btau_p.data() + p0 * vv_s, btau_tile_p, pblk * vv_s,
-                                        st.ctx.stream);
+            launch_accum_f32_to_f64(d_btau_p.data() + p0 * vv_s, btau_tile_p, pblk * vv_s,
+                                    st.ctx.stream);
           }
           const std::size_t ovv = o_s * vv_s;
           work_acc +=
@@ -5619,8 +5391,8 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
                                    pblk * oa * ob * sizeof(float), cudaMemcpyDeviceToDevice,
                                    st.ctx.stream),
                    "copy ab f32 bar_h_p");
-        launch_uhf_accum_f32_to_f64(st.d_lam_bt1a.data(), fvout.bar_t1a, s1a, st.ctx.stream);
-        launch_uhf_accum_f32_to_f64(st.d_lam_bt1b.data(), fvout.bar_t1b, s1b, st.ctx.stream);
+        launch_accum_f32_to_f64(st.d_lam_bt1a.data(), fvout.bar_t1a, s1a, st.ctx.stream);
+        launch_accum_f32_to_f64(st.d_lam_bt1b.data(), fvout.bar_t1b, s1b, st.ctx.stream);
       }
 
       const std::size_t oaob = oa * ob, oavb = oa * vb, vaob = va * ob;
@@ -5671,22 +5443,22 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
                 cudaMemcpyAsync(d_mb.data(), st.d_lam_f32_bb_vv.data() + q * vbb,
                                 vbb * sizeof(float), cudaMemcpyDeviceToDevice, st.ctx.stream),
                 "copy bvb -> d_mb");
-            uhf_rm_gemm_f32(bh, true, false, va, va, oa, -1.0f, st.d_lam_f32_t1a.data(), ba_q, 1.0f,
-                            d_ma.data(), "uhf_ab_ueff ma");
-            uhf_rm_gemm_f32(bh, true, false, vb, vb, ob, -1.0f, st.d_lam_f32_t1b.data(), bb_q, 1.0f,
-                            d_mb.data(), "uhf_ab_ueff mb");
-            uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0,
-                                    st.d_lam_f32_h_tau_ab.data(), static_cast<long long>(vab), 0.0f,
-                                    d_gl.data(), static_cast<long long>(oavb), pab,
-                                    "uhf_ab_ueff GL");
-            uhf_rm_gemm_f32(bh, false, true, pab * oa, vb, vb, 1.0f, d_gl.data(), d_mb.data(), 1.0f,
-                            st.d_lam_f32_ul_eff_ab.data(), "uhf_ab_ueff UL");
-            uhf_rm_gemm_f32(bh, false, true, pab * va, ob, vb, 1.0f, st.d_lam_f32_h_tau_ab.data(),
-                            bb_q, 0.0f, d_gr.data(), "uhf_ab_ueff GR");
-            uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, d_ma.data(), 0, d_gr.data(),
-                                    static_cast<long long>(vaob), 1.0f,
-                                    st.d_lam_f32_ur_eff_ab.data(), static_cast<long long>(vaob),
-                                    pab, "uhf_ab_ueff UR");
+            cc_rm_gemm_f32(bh, true, false, va, va, oa, -1.0f, st.d_lam_f32_t1a.data(), ba_q, 1.0f,
+                           d_ma.data(), "uhf_ab_ueff ma");
+            cc_rm_gemm_f32(bh, true, false, vb, vb, ob, -1.0f, st.d_lam_f32_t1b.data(), bb_q, 1.0f,
+                           d_mb.data(), "uhf_ab_ueff mb");
+            cc_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0,
+                                   st.d_lam_f32_h_tau_ab.data(), static_cast<long long>(vab), 0.0f,
+                                   d_gl.data(), static_cast<long long>(oavb), pab,
+                                   "uhf_ab_ueff GL");
+            cc_rm_gemm_f32(bh, false, true, pab * oa, vb, vb, 1.0f, d_gl.data(), d_mb.data(), 1.0f,
+                           st.d_lam_f32_ul_eff_ab.data(), "uhf_ab_ueff UL");
+            cc_rm_gemm_f32(bh, false, true, pab * va, ob, vb, 1.0f, st.d_lam_f32_h_tau_ab.data(),
+                           bb_q, 0.0f, d_gr.data(), "uhf_ab_ueff GR");
+            cc_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, d_ma.data(), 0, d_gr.data(),
+                                   static_cast<long long>(vaob), 1.0f,
+                                   st.d_lam_f32_ur_eff_ab.data(), static_cast<long long>(vaob), pab,
+                                   "uhf_ab_ueff UR");
           }
           check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ab_ueff");
           ab_ueff_guard.dismiss();
@@ -5720,34 +5492,31 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
           const std::size_t pblk = std::min(pblk_c, pab - p0);
           const float* const byp = bar_y + p0 * vab;
           // Zero-Q-loop bar_t1a & bar_t1b
-          uhf_rm_gemm_batched_f32(
+          cc_rm_gemm_batched_f32(
               bh, false, true, oa, va, vb, -1.0f, st.d_lam_f32_ul_eff_ab.data() + p0 * oavb,
               static_cast<long long>(oavb), byp, static_cast<long long>(vab), 0.0f,
               d_bt1_tmp.data(), static_cast<long long>(s1a), pblk, "uhf_ab_vjp_vvvv bt1a");
-          launch_uhf_reduce_sum_p_f32_to_f64(d_bt1_tmp.data(), st.d_lam_bt1a.data(), pblk, s1a,
-                                             st.ctx.stream);
-          uhf_rm_gemm_batched_f32(
+          launch_reduce_sum_p_to_f64<float>(d_bt1_tmp.data(), st.d_lam_bt1a.data(), pblk, s1a,
+                                            st.ctx.stream);
+          cc_rm_gemm_batched_f32(
               bh, true, false, ob, vb, va, -1.0f, st.d_lam_f32_ur_eff_ab.data() + p0 * vaob,
               static_cast<long long>(vaob), byp, static_cast<long long>(vab), 0.0f,
               d_bt1_tmp.data(), static_cast<long long>(s1b), pblk, "uhf_ab_vjp_vvvv bt1b");
-          launch_uhf_reduce_sum_p_f32_to_f64(d_bt1_tmp.data(), st.d_lam_bt1b.data(), pblk, s1b,
-                                             st.ctx.stream);
+          launch_reduce_sum_p_to_f64<float>(d_bt1_tmp.data(), st.d_lam_bt1b.data(), pblk, s1b,
+                                            st.ctx.stream);
           // tilde_UL = t1a * byp, tilde_UR = byp * t1b^T, bar_h_eff = d_bhp + tilde_UL * t1b^T
-          uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, st.d_lam_f32_t1a.data(), 0,
-                                  byp, static_cast<long long>(vab), 0.0f, d_tul.data(),
-                                  static_cast<long long>(oavb), pblk, "uhf_ab_vjp_vvvv tilde_UL");
-          uhf_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, byp, st.d_lam_f32_t1b.data(),
-                          0.0f, d_tur.data(), "uhf_ab_vjp_vvvv tilde_UR");
-          k_uhf_tr_p_v_o_to_v_p_o<<<static_cast<unsigned>((pblk * vaob + kThreads - 1) / kThreads),
-                                    kThreads, 0, st.ctx.stream>>>(d_tur.data(), d_tur_t.data(),
-                                                                  pblk, va, ob);
+          cc_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, st.d_lam_f32_t1a.data(), 0,
+                                 byp, static_cast<long long>(vab), 0.0f, d_tul.data(),
+                                 static_cast<long long>(oavb), pblk, "uhf_ab_vjp_vvvv tilde_UL");
+          cc_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, byp, st.d_lam_f32_t1b.data(),
+                         0.0f, d_tur.data(), "uhf_ab_vjp_vvvv tilde_UR");
+          launch_tr_p_v_o_to_v_p_o(d_tur.data(), d_tur_t.data(), pblk, va, ob, st.ctx.stream);
           check_cuda(
               cudaMemcpyAsync(d_heff.data(), d_bhp.data() + p0 * oaob, pblk * oaob * sizeof(float),
                               cudaMemcpyDeviceToDevice, st.ctx.stream),
               "copy ab d_bhp -> d_heff");
-          uhf_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, d_tul.data(),
-                          st.d_lam_f32_t1b.data(), 1.0f, d_heff.data(),
-                          "uhf_ab_vjp_vvvv bar_h_eff");
+          cc_rm_gemm_f32(bh, false, true, pblk * oa, ob, vb, 1.0f, d_tul.data(),
+                         st.d_lam_f32_t1b.data(), 1.0f, d_heff.data(), "uhf_ab_vjp_vvvv bar_h_eff");
 
           check_cuda(cudaMemsetAsync(d_btau_c.data(), 0, pblk * vab * sizeof(float), st.ctx.stream),
                      "zero uhf_ab d_btau_c");
@@ -5757,44 +5526,38 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
             const float* const bb_q0 = st.d_lam_f32_bb_ov.data() + q0 * s1b;
             const float* const bva_q0 = st.d_lam_f32_ba_vv.data() + q0 * vaa;
             const float* const bvb_q0 = st.d_lam_f32_bb_vv.data() + q0 * vbb;
-            const unsigned int blk_oavb =
-                static_cast<unsigned>((qblk * pblk * oavb + kThreads - 1) / kThreads);
-            const unsigned int blk_vaob =
-                static_cast<unsigned>((qblk * pblk * vaob + kThreads - 1) / kThreads);
             // Term 1: -ba_ov^T * (tilde_UL * bb_vv)
-            uhf_rm_gemm_batched_f32(bh, false, false, pblk * oa, vb, vb, 1.0f, d_tul.data(), 0,
-                                    bvb_q0, static_cast<long long>(vbb), 0.0f, d_z1.data(),
-                                    static_cast<long long>(pblk * oavb), qblk,
-                                    "uhf_ab_vjp_vvvv UL*Bvb");
-            k_uhf_tr_q_p_ov_to_p_q_ov<<<blk_oavb, kThreads, 0, st.ctx.stream>>>(
-                d_z1.data(), d_z1_t.data(), qblk, pblk, oavb);
-            uhf_rm_gemm_batched_f32(bh, true, false, va, vb, qblk * oa, -1.0f, ba_q0, 0,
-                                    d_z1_t.data(), static_cast<long long>(qblk * oavb), 1.0f,
-                                    d_btau_c.data(), static_cast<long long>(vab), pblk,
-                                    "uhf_ab_vjp_vvvv -Bov_aT*Z1");
+            cc_rm_gemm_batched_f32(bh, false, false, pblk * oa, vb, vb, 1.0f, d_tul.data(), 0,
+                                   bvb_q0, static_cast<long long>(vbb), 0.0f, d_z1.data(),
+                                   static_cast<long long>(pblk * oavb), qblk,
+                                   "uhf_ab_vjp_vvvv UL*Bvb");
+            launch_tr_q_p_ov_to_p_q_ov(d_z1.data(), d_z1_t.data(), qblk, pblk, oavb, st.ctx.stream);
+            cc_rm_gemm_batched_f32(bh, true, false, va, vb, qblk * oa, -1.0f, ba_q0, 0,
+                                   d_z1_t.data(), static_cast<long long>(qblk * oavb), 1.0f,
+                                   d_btau_c.data(), static_cast<long long>(vab), pblk,
+                                   "uhf_ab_vjp_vvvv -Bov_aT*Z1");
             // Term 2: -(ba_vv^T * tilde_UR) * bb_ov
-            uhf_rm_gemm_batched_f32(bh, true, false, va, pblk * ob, va, 1.0f, bva_q0,
-                                    static_cast<long long>(vaa), d_tur_t.data(), 0, 0.0f,
-                                    d_z1.data(), static_cast<long long>(pblk * vaob), qblk,
-                                    "uhf_ab_vjp_vvvv BvaT*UR");
-            k_uhf_tr_q_v_p_o_to_p_v_q_o<<<blk_vaob, kThreads, 0, st.ctx.stream>>>(
-                d_z1.data(), d_z1_t.data(), qblk, va, pblk, ob);
-            uhf_rm_gemm_f32(bh, false, false, pblk * va, vb, qblk * ob, -1.0f, d_z1_t.data(), bb_q0,
-                            1.0f, d_btau_c.data(), "uhf_ab_vjp_vvvv -Z2*Bov_b");
+            cc_rm_gemm_batched_f32(bh, true, false, va, pblk * ob, va, 1.0f, bva_q0,
+                                   static_cast<long long>(vaa), d_tur_t.data(), 0, 0.0f,
+                                   d_z1.data(), static_cast<long long>(pblk * vaob), qblk,
+                                   "uhf_ab_vjp_vvvv BvaT*UR");
+            launch_tr_q_v_p_o_to_p_v_q_o(d_z1.data(), d_z1_t.data(), qblk, va, pblk, ob,
+                                         st.ctx.stream);
+            cc_rm_gemm_f32(bh, false, false, pblk * va, vb, qblk * ob, -1.0f, d_z1_t.data(), bb_q0,
+                           1.0f, d_btau_c.data(), "uhf_ab_vjp_vvvv -Z2*Bov_b");
             // Term 3: +ba_ov^T * (bar_h_eff * bb_ov)
-            uhf_rm_gemm_batched_f32(bh, false, false, pblk * oa, vb, ob, 1.0f, d_heff.data(), 0,
-                                    bb_q0, static_cast<long long>(s1b), 0.0f, d_z1.data(),
-                                    static_cast<long long>(pblk * oavb), qblk,
-                                    "uhf_ab_vjp_vvvv heff*Bov_b");
-            k_uhf_tr_q_p_ov_to_p_q_ov<<<blk_oavb, kThreads, 0, st.ctx.stream>>>(
-                d_z1.data(), d_z1_t.data(), qblk, pblk, oavb);
-            uhf_rm_gemm_batched_f32(bh, true, false, va, vb, qblk * oa, 1.0f, ba_q0, 0,
-                                    d_z1_t.data(), static_cast<long long>(qblk * oavb), 1.0f,
-                                    d_btau_c.data(), static_cast<long long>(vab), pblk,
-                                    "uhf_ab_vjp_vvvv +Bov_aT*Z3");
+            cc_rm_gemm_batched_f32(bh, false, false, pblk * oa, vb, ob, 1.0f, d_heff.data(), 0,
+                                   bb_q0, static_cast<long long>(s1b), 0.0f, d_z1.data(),
+                                   static_cast<long long>(pblk * oavb), qblk,
+                                   "uhf_ab_vjp_vvvv heff*Bov_b");
+            launch_tr_q_p_ov_to_p_q_ov(d_z1.data(), d_z1_t.data(), qblk, pblk, oavb, st.ctx.stream);
+            cc_rm_gemm_batched_f32(bh, true, false, va, vb, qblk * oa, 1.0f, ba_q0, 0,
+                                   d_z1_t.data(), static_cast<long long>(qblk * oavb), 1.0f,
+                                   d_btau_c.data(), static_cast<long long>(vab), pblk,
+                                   "uhf_ab_vjp_vvvv +Bov_aT*Z3");
           }
-          launch_uhf_accum_f32_to_f64(d_btau_ab.data() + p0 * vab, d_btau_c.data(), pblk * vab,
-                                      st.ctx.stream);
+          launch_accum_f32_to_f64(d_btau_ab.data() + p0 * vab, d_btau_c.data(), pblk * vab,
+                                  st.ctx.stream);
         }
         check_cuda(cudaStreamSynchronize(st.ctx.stream), "sync uhf_ab_vjp_vvvv");
         ab_vvvv_guard.dismiss();
@@ -5831,12 +5594,12 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
               cudaMemcpyAsync(mb, st.d_lam_f32_bb_vv.data() + q0 * vbb, qblk * vbb * sizeof(float),
                               cudaMemcpyDeviceToDevice, st.ctx.stream),
               "copy ab_vjp_f32 mb");
-          uhf_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, st.d_lam_f32_t1a.data(), 0,
-                                  ba_q0, static_cast<long long>(s1a), 1.0f, ma,
-                                  static_cast<long long>(vaa), qblk, "uhf_ab_vjp_f32 ma");
-          uhf_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, st.d_lam_f32_t1b.data(), 0,
-                                  bb_q0, static_cast<long long>(s1b), 1.0f, mb,
-                                  static_cast<long long>(vbb), qblk, "uhf_ab_vjp_f32 mb");
+          cc_rm_gemm_batched_f32(bh, true, false, va, va, oa, -1.0f, st.d_lam_f32_t1a.data(), 0,
+                                 ba_q0, static_cast<long long>(s1a), 1.0f, ma,
+                                 static_cast<long long>(vaa), qblk, "uhf_ab_vjp_f32 ma");
+          cc_rm_gemm_batched_f32(bh, true, false, vb, vb, ob, -1.0f, st.d_lam_f32_t1b.data(), 0,
+                                 bb_q0, static_cast<long long>(s1b), 1.0f, mb,
+                                 static_cast<long long>(vbb), qblk, "uhf_ab_vjp_f32 mb");
           for (std::size_t p0 = 0; p0 < pab; p0 += pblk_ab) {
             const std::size_t pblk = std::min(pblk_ab, pab - p0);
             const float* const byp = bar_y + p0 * vab;
@@ -5849,41 +5612,41 @@ bool UhfCcsdCudaEngine::eval_residual_vjp_fp32(
               const float* const mb_q = mb + qi * vbb;
               const float* const ba_q = ba_q0 + qi * s1a;
               const float* const bb_q = bb_q0 + qi * s1b;
-              uhf_rm_gemm_f32(bh, false, false, pblk * va, vb, vb, 1.0f, byp, mb_q, 0.0f, t_y_p,
-                              "uhf_ab_vjp_f32 pblk T_y");
-              uhf_rm_gemm_batched_f32(bh, true, false, va, vb, va, 1.0f, ma_q, 0, t_y_p,
-                                      static_cast<long long>(vab), 1.0f, btau_tile_p,
-                                      static_cast<long long>(vab), pblk,
-                                      "uhf_ab_vjp_f32 pblk btau_y");
-              uhf_rm_gemm_f32(bh, false, false, pblk * oa, vb, ob, 1.0f, bhp, bb_q, 0.0f,
-                              buf_oavb_p, "uhf_ab_vjp_f32 pblk T_h");
-              uhf_rm_gemm_batched_f32(bh, true, false, va, vb, oa, 1.0f, ba_q, 0, buf_oavb_p,
-                                      static_cast<long long>(oavb), 1.0f, btau_tile_p,
-                                      static_cast<long long>(vab), pblk,
-                                      "uhf_ab_vjp_f32 pblk btau_h");
-              uhf_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tau_sl,
-                                      static_cast<long long>(vab), 0.0f, buf_oavb_p,
-                                      static_cast<long long>(oavb), pblk, "uhf_ab_vjp_f32 pblk GL");
-              uhf_rm_gemm_batched_f32(
-                  bh, false, true, oa, va, vb, -1.0f, buf_oavb_p, static_cast<long long>(oavb),
-                  t_y_p, static_cast<long long>(vab), 0.0f, bt1_p, static_cast<long long>(s1a),
-                  pblk, "uhf_ab_vjp_f32 pblk bt1a");
-              launch_uhf_reduce_sum_p_f32_to_f64(bt1_p, st.d_lam_bt1a.data(), pblk, s1a,
-                                                 st.ctx.stream);
-              uhf_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, tau_sl, bb_q, 0.0f,
-                              buf_vaob1_p, "uhf_ab_vjp_f32 pblk GR");
-              uhf_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, ma_q, 0, buf_vaob1_p,
-                                      static_cast<long long>(vaob), 0.0f, buf_vaob2_p,
-                                      static_cast<long long>(vaob), pblk, "uhf_ab_vjp_f32 pblk Sb");
-              uhf_rm_gemm_batched_f32(
-                  bh, true, false, ob, vb, va, -1.0f, buf_vaob2_p, static_cast<long long>(vaob),
-                  byp, static_cast<long long>(vab), 0.0f, bt1_p, static_cast<long long>(s1b), pblk,
-                  "uhf_ab_vjp_f32 pblk bt1b");
-              launch_uhf_reduce_sum_p_f32_to_f64(bt1_p, st.d_lam_bt1b.data(), pblk, s1b,
-                                                 st.ctx.stream);
+              cc_rm_gemm_f32(bh, false, false, pblk * va, vb, vb, 1.0f, byp, mb_q, 0.0f, t_y_p,
+                             "uhf_ab_vjp_f32 pblk T_y");
+              cc_rm_gemm_batched_f32(bh, true, false, va, vb, va, 1.0f, ma_q, 0, t_y_p,
+                                     static_cast<long long>(vab), 1.0f, btau_tile_p,
+                                     static_cast<long long>(vab), pblk,
+                                     "uhf_ab_vjp_f32 pblk btau_y");
+              cc_rm_gemm_f32(bh, false, false, pblk * oa, vb, ob, 1.0f, bhp, bb_q, 0.0f, buf_oavb_p,
+                             "uhf_ab_vjp_f32 pblk T_h");
+              cc_rm_gemm_batched_f32(bh, true, false, va, vb, oa, 1.0f, ba_q, 0, buf_oavb_p,
+                                     static_cast<long long>(oavb), 1.0f, btau_tile_p,
+                                     static_cast<long long>(vab), pblk,
+                                     "uhf_ab_vjp_f32 pblk btau_h");
+              cc_rm_gemm_batched_f32(bh, false, false, oa, vb, va, 1.0f, ba_q, 0, tau_sl,
+                                     static_cast<long long>(vab), 0.0f, buf_oavb_p,
+                                     static_cast<long long>(oavb), pblk, "uhf_ab_vjp_f32 pblk GL");
+              cc_rm_gemm_batched_f32(bh, false, true, oa, va, vb, -1.0f, buf_oavb_p,
+                                     static_cast<long long>(oavb), t_y_p,
+                                     static_cast<long long>(vab), 0.0f, bt1_p,
+                                     static_cast<long long>(s1a), pblk, "uhf_ab_vjp_f32 pblk bt1a");
+              launch_reduce_sum_p_to_f64<float>(bt1_p, st.d_lam_bt1a.data(), pblk, s1a,
+                                                st.ctx.stream);
+              cc_rm_gemm_f32(bh, false, true, pblk * va, ob, vb, 1.0f, tau_sl, bb_q, 0.0f,
+                             buf_vaob1_p, "uhf_ab_vjp_f32 pblk GR");
+              cc_rm_gemm_batched_f32(bh, false, false, va, ob, va, 1.0f, ma_q, 0, buf_vaob1_p,
+                                     static_cast<long long>(vaob), 0.0f, buf_vaob2_p,
+                                     static_cast<long long>(vaob), pblk, "uhf_ab_vjp_f32 pblk Sb");
+              cc_rm_gemm_batched_f32(bh, true, false, ob, vb, va, -1.0f, buf_vaob2_p,
+                                     static_cast<long long>(vaob), byp, static_cast<long long>(vab),
+                                     0.0f, bt1_p, static_cast<long long>(s1b), pblk,
+                                     "uhf_ab_vjp_f32 pblk bt1b");
+              launch_reduce_sum_p_to_f64<float>(bt1_p, st.d_lam_bt1b.data(), pblk, s1b,
+                                                st.ctx.stream);
             }
-            launch_uhf_accum_f32_to_f64(d_btau_ab.data() + p0 * vab, btau_tile_p, pblk * vab,
-                                        st.ctx.stream);
+            launch_accum_f32_to_f64(d_btau_ab.data() + p0 * vab, btau_tile_p, pblk * vab,
+                                    st.ctx.stream);
           }
           work_acc +=
               ab_aot::df_uccsd_ladder_ab_tile_amp_vjp_contraction_work(pab, oa, ob, va, vb, qblk);
@@ -7429,19 +7192,6 @@ void UhfCcsdCudaEngine::eval_triples(
 
 namespace {
 
-__global__ void k_uhf_accum_occ_slice(double* dst_aux_occ_ri, const double* src_aux_ri,
-                                      std::size_t n_aux, std::size_t n_occ_full, std::size_t n_ri,
-                                      std::size_t occ_idx) {
-  const std::size_t total = n_aux * n_ri;
-  const std::size_t idx =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + static_cast<std::size_t>(threadIdx.x);
-  if (idx < total) {
-    const std::size_t p = idx / n_ri;
-    const std::size_t r = idx % n_ri;
-    dst_aux_occ_ri[(p * n_occ_full + occ_idx) * n_ri + r] += src_aux_ri[idx];
-  }
-}
-
 __global__ void k_uhf_accum_pair_occ(const double* pair_e, double* tot_e, double* occ_i,
                                      double* occ_j) {
   if (threadIdx.x == 0 && blockIdx.x == 0) {
@@ -7450,18 +7200,6 @@ __global__ void k_uhf_accum_pair_occ(const double* pair_e, double* tot_e, double
     if (occ_i != nullptr) *occ_i += 0.5 * v;
     if (occ_j != nullptr) *occ_j += 0.5 * v;
   }
-}
-
-inline void launch_uhf_accum_occ_slice(double* dst, const double* src, std::size_t n_aux,
-                                       std::size_t n_occ_full, std::size_t n_ri,
-                                       std::size_t occ_idx, cudaStream_t stream) {
-  const std::size_t total = n_aux * n_ri;
-  if (total == 0) return;
-  constexpr unsigned int kThreads = 256;
-  const unsigned int blocks = static_cast<unsigned int>((total + kThreads - 1) / kThreads);
-  k_uhf_accum_occ_slice<<<blocks, kThreads, 0, stream>>>(dst, src, n_aux, n_occ_full, n_ri,
-                                                         occ_idx);
-  check_cuda(cudaGetLastError(), "k_uhf_accum_occ_slice");
 }
 
 struct DevUhfRiCot {
@@ -7755,28 +7493,26 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
           auto& bcm = is_alpha ? cot.bar_raw_comm_alpha : cot.bar_raw_comm_beta;
           launch_axpy(bfock.data(), vo.bar_fock, n_ri_sq, ctx.stream);
           launch_axpy(bex.data(), vo.bar_exchange, n_ri_sq, ctx.stream);
-          launch_uhf_accum_occ_slice(bfit.data(), vo.bar_fit_i, n_aux, o_full, n_ri, ifull,
-                                     ctx.stream);
-          launch_uhf_accum_occ_slice(bfit.data(), vo.bar_fit_j, n_aux, o_full, n_ri, jfull,
-                                     ctx.stream);
-          launch_uhf_accum_occ_slice(bcoul.data(), vo.bar_raw_coulomb_j, n_aux, o_full, n_ri, jfull,
-                                     ctx.stream);
-          launch_uhf_accum_occ_slice(bf12.data(), vo.bar_raw_f12_i, n_aux, o_full, n_ri, ifull,
-                                     ctx.stream);
-          launch_uhf_accum_occ_slice(bf12.data(), vo.bar_raw_f12_j, n_aux, o_full, n_ri, jfull,
-                                     ctx.stream);
-          launch_uhf_accum_occ_slice(bf12sq.data(), vo.bar_raw_f12_squared_i, n_aux, o_full, n_ri,
-                                     ifull, ctx.stream);
-          launch_uhf_accum_occ_slice(bf12sq.data(), vo.bar_raw_f12_squared_j, n_aux, o_full, n_ri,
-                                     jfull, ctx.stream);
-          launch_uhf_accum_occ_slice(bfg.data(), vo.bar_raw_f12_over_coulomb_i, n_aux, o_full, n_ri,
-                                     ifull, ctx.stream);
-          launch_uhf_accum_occ_slice(bfg.data(), vo.bar_raw_f12_over_coulomb_j, n_aux, o_full, n_ri,
-                                     jfull, ctx.stream);
-          launch_uhf_accum_occ_slice(bcm.data(), vo.bar_raw_double_commutator_i, n_aux, o_full,
-                                     n_ri, ifull, ctx.stream);
-          launch_uhf_accum_occ_slice(bcm.data(), vo.bar_raw_double_commutator_j, n_aux, o_full,
-                                     n_ri, jfull, ctx.stream);
+          launch_accum_occ_slice(bfit.data(), vo.bar_fit_i, n_aux, o_full, n_ri, ifull, ctx.stream);
+          launch_accum_occ_slice(bfit.data(), vo.bar_fit_j, n_aux, o_full, n_ri, jfull, ctx.stream);
+          launch_accum_occ_slice(bcoul.data(), vo.bar_raw_coulomb_j, n_aux, o_full, n_ri, jfull,
+                                 ctx.stream);
+          launch_accum_occ_slice(bf12.data(), vo.bar_raw_f12_i, n_aux, o_full, n_ri, ifull,
+                                 ctx.stream);
+          launch_accum_occ_slice(bf12.data(), vo.bar_raw_f12_j, n_aux, o_full, n_ri, jfull,
+                                 ctx.stream);
+          launch_accum_occ_slice(bf12sq.data(), vo.bar_raw_f12_squared_i, n_aux, o_full, n_ri,
+                                 ifull, ctx.stream);
+          launch_accum_occ_slice(bf12sq.data(), vo.bar_raw_f12_squared_j, n_aux, o_full, n_ri,
+                                 jfull, ctx.stream);
+          launch_accum_occ_slice(bfg.data(), vo.bar_raw_f12_over_coulomb_i, n_aux, o_full, n_ri,
+                                 ifull, ctx.stream);
+          launch_accum_occ_slice(bfg.data(), vo.bar_raw_f12_over_coulomb_j, n_aux, o_full, n_ri,
+                                 jfull, ctx.stream);
+          launch_accum_occ_slice(bcm.data(), vo.bar_raw_double_commutator_i, n_aux, o_full, n_ri,
+                                 ifull, ctx.stream);
+          launch_accum_occ_slice(bcm.data(), vo.bar_raw_double_commutator_j, n_aux, o_full, n_ri,
+                                 jfull, ctx.stream);
           launch_axpy(cot.bar_metric_f12.data(), vo.bar_metric_f12, aux_sq, ctx.stream);
           launch_axpy(cot.bar_metric_f12_sq.data(), vo.bar_metric_f12_squared, aux_sq, ctx.stream);
           launch_axpy(cot.bar_metric_f12_over_r.data(), vo.bar_metric_f12_over_coulomb, aux_sq,
@@ -7904,34 +7640,32 @@ UhfMp2F12PairsCudaOutput eval_uhf_mp2_f12_pairs_cuda(
           launch_axpy(cot.bar_fock_beta.data(), vo.bar_fock_beta, n_ri_sq, ctx.stream);
           launch_axpy(cot.bar_exchange_alpha.data(), vo.bar_exchange_alpha, n_ri_sq, ctx.stream);
           launch_axpy(cot.bar_exchange_beta.data(), vo.bar_exchange_beta, n_ri_sq, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_fit_corr_alpha.data(), vo.bar_fit_i_alpha, n_aux,
-                                     oa_full, n_ri, ifull, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_fit_corr_beta.data(), vo.bar_fit_j_beta, n_aux,
-                                     ob_full, n_ri, jfull, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_coul_corr_beta.data(), vo.bar_raw_coulomb_j_beta,
-                                     n_aux, ob_full, n_ri, jfull, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_f12_alpha.data(), vo.bar_raw_geminal_i_alpha,
-                                     n_aux, oa_full, n_ri, ifull, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_f12_beta.data(), vo.bar_raw_geminal_j_beta, n_aux,
-                                     ob_full, n_ri, jfull, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_f12_sq_alpha.data(),
-                                     vo.bar_raw_squared_geminal_i_alpha, n_aux, oa_full, n_ri,
-                                     ifull, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_f12_sq_beta.data(),
-                                     vo.bar_raw_squared_geminal_j_beta, n_aux, ob_full, n_ri, jfull,
-                                     ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_f12_over_r_alpha.data(),
-                                     vo.bar_raw_geminal_coulomb_i_alpha, n_aux, oa_full, n_ri,
-                                     ifull, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_f12_over_r_beta.data(),
-                                     vo.bar_raw_geminal_coulomb_j_beta, n_aux, ob_full, n_ri, jfull,
-                                     ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_comm_alpha.data(),
-                                     vo.bar_raw_double_commutator_i_alpha, n_aux, oa_full, n_ri,
-                                     ifull, ctx.stream);
-          launch_uhf_accum_occ_slice(cot.bar_raw_comm_beta.data(),
-                                     vo.bar_raw_double_commutator_j_beta, n_aux, ob_full, n_ri,
-                                     jfull, ctx.stream);
+          launch_accum_occ_slice(cot.bar_fit_corr_alpha.data(), vo.bar_fit_i_alpha, n_aux, oa_full,
+                                 n_ri, ifull, ctx.stream);
+          launch_accum_occ_slice(cot.bar_fit_corr_beta.data(), vo.bar_fit_j_beta, n_aux, ob_full,
+                                 n_ri, jfull, ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_coul_corr_beta.data(), vo.bar_raw_coulomb_j_beta,
+                                 n_aux, ob_full, n_ri, jfull, ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_f12_alpha.data(), vo.bar_raw_geminal_i_alpha, n_aux,
+                                 oa_full, n_ri, ifull, ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_f12_beta.data(), vo.bar_raw_geminal_j_beta, n_aux,
+                                 ob_full, n_ri, jfull, ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_f12_sq_alpha.data(),
+                                 vo.bar_raw_squared_geminal_i_alpha, n_aux, oa_full, n_ri, ifull,
+                                 ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_f12_sq_beta.data(), vo.bar_raw_squared_geminal_j_beta,
+                                 n_aux, ob_full, n_ri, jfull, ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_f12_over_r_alpha.data(),
+                                 vo.bar_raw_geminal_coulomb_i_alpha, n_aux, oa_full, n_ri, ifull,
+                                 ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_f12_over_r_beta.data(),
+                                 vo.bar_raw_geminal_coulomb_j_beta, n_aux, ob_full, n_ri, jfull,
+                                 ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_comm_alpha.data(),
+                                 vo.bar_raw_double_commutator_i_alpha, n_aux, oa_full, n_ri, ifull,
+                                 ctx.stream);
+          launch_accum_occ_slice(cot.bar_raw_comm_beta.data(), vo.bar_raw_double_commutator_j_beta,
+                                 n_aux, ob_full, n_ri, jfull, ctx.stream);
           launch_axpy(cot.bar_metric_f12.data(), vo.bar_metric_geminal, aux_sq, ctx.stream);
           launch_axpy(cot.bar_metric_f12_sq.data(), vo.bar_metric_squared_geminal, aux_sq,
                       ctx.stream);

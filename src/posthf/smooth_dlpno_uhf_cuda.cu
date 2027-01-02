@@ -12,6 +12,7 @@
 
 #include "f12/generated_smooth_uhf_pno_cpu.hpp"
 #include "f12/generated_smooth_uhf_pno_cuda.cuh"
+#include "posthf/f12_ccsd_cuda_common.cuh"
 #include "tensor/cpu_linalg.hpp"
 
 namespace generativeqc::local_cc {
@@ -20,69 +21,10 @@ namespace {
 namespace cpu_aot = generativeqc::cc::smooth_uhf_pno_aot;
 namespace gpu_aot = generativeqc::cc::smooth_uhf_pno_cuda_aot;
 
-void check_cuda(cudaError_t status, const char* context) {
-  if (status != cudaSuccess) {
-    throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
-  }
-}
-
-template <typename T>
-class DeviceBuffer {
- public:
-  DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) : count_(count) {
-    if (count_ > 0) {
-      check_cuda(cudaMalloc(&ptr_, count_ * sizeof(T)), "cudaMalloc");
-    }
-  }
-  ~DeviceBuffer() {
-    if (ptr_ != nullptr) {
-      (void)cudaFree(ptr_);
-    }
-  }
-  DeviceBuffer(const DeviceBuffer&) = delete;
-  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  DeviceBuffer(DeviceBuffer&& other) noexcept
-      : ptr_(std::exchange(other.ptr_, nullptr)), count_(std::exchange(other.count_, 0)) {}
-  DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
-    if (this != &other) {
-      if (ptr_ != nullptr) {
-        (void)cudaFree(ptr_);
-      }
-      ptr_ = std::exchange(other.ptr_, nullptr);
-      count_ = std::exchange(other.count_, 0);
-    }
-    return *this;
-  }
-  T* data() noexcept { return ptr_; }
-  const T* data() const noexcept { return ptr_; }
-  std::size_t size() const noexcept { return count_; }
-
- private:
-  T* ptr_{nullptr};
-  std::size_t count_{0};
-};
-
-DeviceBuffer<double> upload(const std::vector<double>& host, cudaStream_t stream) {
-  DeviceBuffer<double> dev(host.size());
-  if (!host.empty()) {
-    check_cuda(cudaMemcpyAsync(dev.data(), host.data(), host.size() * sizeof(double),
-                               cudaMemcpyHostToDevice, stream),
-               "cudaMemcpyAsync H2D");
-  }
-  return dev;
-}
-
-std::vector<double> download(const double* dev, std::size_t count, cudaStream_t stream) {
-  std::vector<double> host(count, 0.0);
-  if (count > 0) {
-    check_cuda(
-        cudaMemcpyAsync(host.data(), dev, count * sizeof(double), cudaMemcpyDeviceToHost, stream),
-        "cudaMemcpyAsync D2H");
-    check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
-  }
-  return host;
-}
+using f12::detail::cc_cuda::CcDeviceBuffer;
+using f12::detail::cc_cuda::check_cuda;
+using f12::detail::cc_cuda::download_sync;
+using f12::detail::cc_cuda::upload_span;
 
 void dispatch_cpu_gemm(bool ta, bool tb, std::size_t m, std::size_t n, std::size_t k, double alpha,
                        const double* a, std::size_t lda, const double* b, std::size_t ldb,
@@ -173,21 +115,21 @@ double verify_smooth_uhf_pno_cuda_kernels_device(cublasHandle_t handle, cudaStre
   });
 
   std::vector<double> cpu_arena(cpu_sz, 0.0);
-  DeviceBuffer<double> gpu_arena(gpu_sz);
-  DeviceBuffer<int> nonfinite_flag(1);
+  CcDeviceBuffer<double> gpu_arena(gpu_sz);
+  CcDeviceBuffer<int> nonfinite_flag(1);
   check_cuda(cudaMemsetAsync(nonfinite_flag.data(), 0, sizeof(int), stream), "cudaMemsetAsync");
 
-  auto d_wa = upload(w_a, stream);
-  auto d_wb = upload(w_b, stream);
-  auto d_x = upload(x, stream);
-  auto d_by = upload(bar_y, stream);
-  auto d_r = upload(r_ccsd, stream);
-  auto d_t = upload(t, stream);
-  auto d_t0 = upload(t0, stream);
-  auto d_br = upload(bar_res, stream);
-  auto d_k = upload(kappa_vec, stream);
-  auto d_bda = upload(bar_da, stream);
-  auto d_bdb = upload(bar_db, stream);
+  auto d_wa = upload_span(w_a, stream);
+  auto d_wb = upload_span(w_b, stream);
+  auto d_x = upload_span(x, stream);
+  auto d_by = upload_span(bar_y, stream);
+  auto d_r = upload_span(r_ccsd, stream);
+  auto d_t = upload_span(t, stream);
+  auto d_t0 = upload_span(t0, stream);
+  auto d_br = upload_span(bar_res, stream);
+  auto d_k = upload_span(kappa_vec, stream);
+  auto d_bda = upload_span(bar_da, stream);
+  auto d_bdb = upload_span(bar_db, stream);
 
   double max_err = 0.0;
 
@@ -199,7 +141,7 @@ double verify_smooth_uhf_pno_cuda_kernels_device(cublasHandle_t handle, cudaStre
     const auto go = gpu_aot::run_smooth_uhf_ab_filter_cuda(
         n_va, n_vb, {d_wa.data(), d_wb.data(), d_x.data()}, gpu_arena.data(), gpu_arena.size(),
         handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.y, download(go.y, vab, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.y, download_sync(go.y, vab, stream)));
   }
 
   // 2. smooth_uhf_ab_filter_vjp
@@ -211,10 +153,10 @@ double verify_smooth_uhf_pno_cuda_kernels_device(cublasHandle_t handle, cudaStre
         n_va, n_vb, {d_by.data(), d_wa.data(), d_wb.data(), d_x.data()}, gpu_arena.data(),
         gpu_arena.size(), handle, stream, nonfinite_flag.data());
     max_err =
-        std::max(max_err, max_abs_diff(co.bar_w_a, download(go.bar_w_a, n_va * n_va, stream)));
+        std::max(max_err, max_abs_diff(co.bar_w_a, download_sync(go.bar_w_a, n_va * n_va, stream)));
     max_err =
-        std::max(max_err, max_abs_diff(co.bar_w_b, download(go.bar_w_b, n_vb * n_vb, stream)));
-    max_err = std::max(max_err, max_abs_diff(co.bar_x, download(go.bar_x, vab, stream)));
+        std::max(max_err, max_abs_diff(co.bar_w_b, download_sync(go.bar_w_b, n_vb * n_vb, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.bar_x, download_sync(go.bar_x, vab, stream)));
   }
 
   // 3. smooth_uhf_ab_weighted_residual + vjp
@@ -237,7 +179,7 @@ double verify_smooth_uhf_pno_cuda_kernels_device(cublasHandle_t handle, cudaStre
                                                         .w_a = d_wa.data(),
                                                         .w_b = d_wb.data()},
         gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.residual, download(go.residual, vab, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.residual, download_sync(go.residual, vab, stream)));
 
     const auto cv = cpu_aot::run_smooth_uhf_ab_weighted_residual_vjp_cpu(
         n_va, n_vb,
@@ -260,12 +202,13 @@ double verify_smooth_uhf_pno_cuda_kernels_device(cublasHandle_t handle, cudaStre
                                                             .w_b = d_wb.data()},
         gpu_arena.data(), gpu_arena.size(), handle, stream, nonfinite_flag.data());
     max_err =
-        std::max(max_err, max_abs_diff(cv.bar_w_a, download(gv.bar_w_a, n_va * n_va, stream)));
+        std::max(max_err, max_abs_diff(cv.bar_w_a, download_sync(gv.bar_w_a, n_va * n_va, stream)));
     max_err =
-        std::max(max_err, max_abs_diff(cv.bar_w_b, download(gv.bar_w_b, n_vb * n_vb, stream)));
-    max_err = std::max(max_err, max_abs_diff(cv.bar_r_ccsd, download(gv.bar_r_ccsd, vab, stream)));
-    max_err = std::max(max_err, max_abs_diff(cv.bar_t, download(gv.bar_t, vab, stream)));
-    max_err = std::max(max_err, max_abs_diff(cv.bar_t0, download(gv.bar_t0, vab, stream)));
+        std::max(max_err, max_abs_diff(cv.bar_w_b, download_sync(gv.bar_w_b, n_vb * n_vb, stream)));
+    max_err =
+        std::max(max_err, max_abs_diff(cv.bar_r_ccsd, download_sync(gv.bar_r_ccsd, vab, stream)));
+    max_err = std::max(max_err, max_abs_diff(cv.bar_t, download_sync(gv.bar_t, vab, stream)));
+    max_err = std::max(max_err, max_abs_diff(cv.bar_t0, download_sync(gv.bar_t0, vab, stream)));
   }
 
   // 4. smooth_uhf_ab_pair_densities + vjp
@@ -275,8 +218,8 @@ double verify_smooth_uhf_pno_cuda_kernels_device(cublasHandle_t handle, cudaStre
     const auto go = gpu_aot::run_smooth_uhf_ab_pair_densities_cuda(
         n_va, n_vb, {d_t0.data()}, gpu_arena.data(), gpu_arena.size(), handle, stream,
         nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(co.d_a, download(go.d_a, n_va * n_va, stream)));
-    max_err = std::max(max_err, max_abs_diff(co.d_b, download(go.d_b, n_vb * n_vb, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.d_a, download_sync(go.d_a, n_va * n_va, stream)));
+    max_err = std::max(max_err, max_abs_diff(co.d_b, download_sync(go.d_b, n_vb * n_vb, stream)));
 
     const auto cv = cpu_aot::run_smooth_uhf_ab_pair_densities_vjp_cpu(
         n_va, n_vb, {bar_da.data(), bar_db.data(), t0.data()}, cpu_arena.data(), cpu_arena.size(),
@@ -284,7 +227,7 @@ double verify_smooth_uhf_pno_cuda_kernels_device(cublasHandle_t handle, cudaStre
     const auto gv = gpu_aot::run_smooth_uhf_ab_pair_densities_vjp_cuda(
         n_va, n_vb, {d_bda.data(), d_bdb.data(), d_t0.data()}, gpu_arena.data(), gpu_arena.size(),
         handle, stream, nonfinite_flag.data());
-    max_err = std::max(max_err, max_abs_diff(cv.bar_t_ab, download(gv.bar_t_ab, vab, stream)));
+    max_err = std::max(max_err, max_abs_diff(cv.bar_t_ab, download_sync(gv.bar_t_ab, vab, stream)));
   }
 
   int host_nonfinite = 0;

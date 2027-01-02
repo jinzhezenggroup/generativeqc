@@ -16,6 +16,7 @@
 #include "f12/generated_f12_mp2_molecular_pair_cuda.cuh"
 #include "f12/generated_f12_mp2_opp_spin_cuda.cuh"
 #include "f12/generated_f12_mp2_same_spin_cuda.cuh"
+#include "posthf/f12_ccsd_cuda_common.cuh"
 #include "posthf/f12_molecular.hpp"
 #include "posthf/f12_runtime.hpp"
 #include "runtime/cuda_device_scope.hpp"
@@ -27,104 +28,13 @@
 namespace generativeqc::f12 {
 namespace {
 
-void check_cuda(cudaError_t status, const char* context) {
-  if (status != cudaSuccess) {
-    throw std::runtime_error(std::string(context) + ": " + cudaGetErrorString(status));
-  }
-}
-
-void check_cublas(cublasStatus_t status, const char* context) {
-  if (status != CUBLAS_STATUS_SUCCESS) {
-    throw std::runtime_error(std::string(context) + ": cuBLAS error " +
-                             std::to_string(static_cast<int>(status)));
-  }
-}
-
-template <typename T>
-class DeviceBuffer {
- public:
-  DeviceBuffer() = default;
-  explicit DeviceBuffer(std::size_t count) : count_(count) {
-    if (count_ == 0) {
-      return;
-    }
-    if (count_ > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
-      throw std::length_error("DeviceBuffer byte size overflow");
-    }
-    check_cuda(cudaMalloc(&ptr_, count_ * sizeof(T)), "cudaMalloc");
-  }
-  ~DeviceBuffer() noexcept {
-    if (ptr_ != nullptr) {
-      cudaFree(ptr_);
-    }
-  }
-  DeviceBuffer(const DeviceBuffer&) = delete;
-  DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-  DeviceBuffer(DeviceBuffer&& other) noexcept
-      : ptr_(std::exchange(other.ptr_, nullptr)), count_(std::exchange(other.count_, 0)) {}
-  DeviceBuffer& operator=(DeviceBuffer&& other) noexcept {
-    if (this != &other) {
-      if (ptr_ != nullptr) {
-        cudaFree(ptr_);
-      }
-      ptr_ = std::exchange(other.ptr_, nullptr);
-      count_ = std::exchange(other.count_, 0);
-    }
-    return *this;
-  }
-
-  T* data() noexcept { return ptr_; }
-  const T* data() const noexcept { return ptr_; }
-  std::size_t size() const noexcept { return count_; }
-
- private:
-  T* ptr_{nullptr};
-  std::size_t count_{0};
-};
-
-DeviceBuffer<double> make_zero_device_buffer(std::size_t count, cudaStream_t stream) {
-  DeviceBuffer<double> dev(count);
-  if (count > 0) {
-    check_cuda(cudaMemsetAsync(dev.data(), 0, count * sizeof(double), stream),
-               "cudaMemsetAsync zero");
-  }
-  return dev;
-}
-
-DeviceBuffer<double> upload_vec(const std::vector<double>& host, cudaStream_t stream) {
-  DeviceBuffer<double> dev(host.size());
-  if (!host.empty()) {
-    check_cuda(cudaMemcpyAsync(dev.data(), host.data(), host.size() * sizeof(double),
-                               cudaMemcpyHostToDevice, stream),
-               "cudaMemcpyAsync H2D");
-  }
-  return dev;
-}
-
-class StreamSyncOnExit {
- public:
-  explicit StreamSyncOnExit(cudaStream_t stream) noexcept : stream_(stream) {}
-  ~StreamSyncOnExit() noexcept {
-    if (armed_) {
-      (void)cudaStreamSynchronize(stream_);
-    }
-  }
-  StreamSyncOnExit(const StreamSyncOnExit&) = delete;
-  StreamSyncOnExit& operator=(const StreamSyncOnExit&) = delete;
-  void disarm() noexcept { armed_ = false; }
-
- private:
-  cudaStream_t stream_;
-  bool armed_{true};
-};
-
-void enqueue_download(std::vector<double>& host, const double* dev_ptr, cudaStream_t stream) {
-  if (!host.empty()) {
-    check_cuda(cudaMemcpyAsync(host.data(), dev_ptr, host.size() * sizeof(double),
-                               cudaMemcpyDeviceToHost, stream),
-               "cudaMemcpyAsync D2H");
-  }
-}
+using detail::cc_cuda::CcDeviceBuffer;
+using detail::cc_cuda::check_cublas;
+using detail::cc_cuda::check_cuda;
+using detail::cc_cuda::download_into;
+using detail::cc_cuda::make_zero_buf;
+using detail::cc_cuda::StreamSyncOnUnwind;
+using detail::cc_cuda::upload_span;
 
 // ---------------------------------------------------------------------------
 // Async device accumulation kernels: eliminate per-pair D2H downloads and
@@ -563,111 +473,111 @@ void launch_rhf_mp2_ord_pair_offdiag(const double* g, const double* inv_gap, std
 
 // Device-resident accumulator for MolecularF12UhfRiCotangents (zero per-pair D2H syncs).
 struct DeviceUhfRiCotangents {
-  DeviceBuffer<double> bar_cross_overlap;
-  DeviceBuffer<double> bar_fock_alpha, bar_fock_beta;
-  DeviceBuffer<double> bar_exchange_alpha, bar_exchange_beta;
-  DeviceBuffer<double> bar_fit_corr_alpha, bar_fit_corr_beta;
-  DeviceBuffer<double> bar_raw_coul_corr_alpha, bar_raw_coul_corr_beta;
-  DeviceBuffer<double> bar_raw_f12_alpha, bar_raw_f12_beta;
-  DeviceBuffer<double> bar_raw_f12_sq_alpha, bar_raw_f12_sq_beta;
-  DeviceBuffer<double> bar_raw_f12_over_r_alpha, bar_raw_f12_over_r_beta;
-  DeviceBuffer<double> bar_raw_comm_alpha, bar_raw_comm_beta;
-  DeviceBuffer<double> bar_metric_f12, bar_metric_f12_sq, bar_metric_f12_over_r, bar_metric_comm;
+  CcDeviceBuffer<double> bar_cross_overlap;
+  CcDeviceBuffer<double> bar_fock_alpha, bar_fock_beta;
+  CcDeviceBuffer<double> bar_exchange_alpha, bar_exchange_beta;
+  CcDeviceBuffer<double> bar_fit_corr_alpha, bar_fit_corr_beta;
+  CcDeviceBuffer<double> bar_raw_coul_corr_alpha, bar_raw_coul_corr_beta;
+  CcDeviceBuffer<double> bar_raw_f12_alpha, bar_raw_f12_beta;
+  CcDeviceBuffer<double> bar_raw_f12_sq_alpha, bar_raw_f12_sq_beta;
+  CcDeviceBuffer<double> bar_raw_f12_over_r_alpha, bar_raw_f12_over_r_beta;
+  CcDeviceBuffer<double> bar_raw_comm_alpha, bar_raw_comm_beta;
+  CcDeviceBuffer<double> bar_metric_f12, bar_metric_f12_sq, bar_metric_f12_over_r, bar_metric_comm;
 
   DeviceUhfRiCotangents(std::size_t na, std::size_t nb, std::size_t n_ri, std::size_t n_aux,
                         cudaStream_t stream)
-      : bar_cross_overlap(make_zero_device_buffer(n_ri * n_ri, stream)),
-        bar_fock_alpha(make_zero_device_buffer(n_ri * n_ri, stream)),
-        bar_fock_beta(make_zero_device_buffer(n_ri * n_ri, stream)),
-        bar_exchange_alpha(make_zero_device_buffer(n_ri * n_ri, stream)),
-        bar_exchange_beta(make_zero_device_buffer(n_ri * n_ri, stream)),
-        bar_fit_corr_alpha(make_zero_device_buffer(n_aux * na * n_ri, stream)),
-        bar_fit_corr_beta(make_zero_device_buffer(n_aux * nb * n_ri, stream)),
-        bar_raw_coul_corr_alpha(make_zero_device_buffer(n_aux * na * n_ri, stream)),
-        bar_raw_coul_corr_beta(make_zero_device_buffer(n_aux * nb * n_ri, stream)),
-        bar_raw_f12_alpha(make_zero_device_buffer(n_aux * na * n_ri, stream)),
-        bar_raw_f12_beta(make_zero_device_buffer(n_aux * nb * n_ri, stream)),
-        bar_raw_f12_sq_alpha(make_zero_device_buffer(n_aux * na * n_ri, stream)),
-        bar_raw_f12_sq_beta(make_zero_device_buffer(n_aux * nb * n_ri, stream)),
-        bar_raw_f12_over_r_alpha(make_zero_device_buffer(n_aux * na * n_ri, stream)),
-        bar_raw_f12_over_r_beta(make_zero_device_buffer(n_aux * nb * n_ri, stream)),
-        bar_raw_comm_alpha(make_zero_device_buffer(n_aux * na * n_ri, stream)),
-        bar_raw_comm_beta(make_zero_device_buffer(n_aux * nb * n_ri, stream)),
-        bar_metric_f12(make_zero_device_buffer(n_aux * n_aux, stream)),
-        bar_metric_f12_sq(make_zero_device_buffer(n_aux * n_aux, stream)),
-        bar_metric_f12_over_r(make_zero_device_buffer(n_aux * n_aux, stream)),
-        bar_metric_comm(make_zero_device_buffer(n_aux * n_aux, stream)) {}
+      : bar_cross_overlap(make_zero_buf(n_ri * n_ri, stream)),
+        bar_fock_alpha(make_zero_buf(n_ri * n_ri, stream)),
+        bar_fock_beta(make_zero_buf(n_ri * n_ri, stream)),
+        bar_exchange_alpha(make_zero_buf(n_ri * n_ri, stream)),
+        bar_exchange_beta(make_zero_buf(n_ri * n_ri, stream)),
+        bar_fit_corr_alpha(make_zero_buf(n_aux * na * n_ri, stream)),
+        bar_fit_corr_beta(make_zero_buf(n_aux * nb * n_ri, stream)),
+        bar_raw_coul_corr_alpha(make_zero_buf(n_aux * na * n_ri, stream)),
+        bar_raw_coul_corr_beta(make_zero_buf(n_aux * nb * n_ri, stream)),
+        bar_raw_f12_alpha(make_zero_buf(n_aux * na * n_ri, stream)),
+        bar_raw_f12_beta(make_zero_buf(n_aux * nb * n_ri, stream)),
+        bar_raw_f12_sq_alpha(make_zero_buf(n_aux * na * n_ri, stream)),
+        bar_raw_f12_sq_beta(make_zero_buf(n_aux * nb * n_ri, stream)),
+        bar_raw_f12_over_r_alpha(make_zero_buf(n_aux * na * n_ri, stream)),
+        bar_raw_f12_over_r_beta(make_zero_buf(n_aux * nb * n_ri, stream)),
+        bar_raw_comm_alpha(make_zero_buf(n_aux * na * n_ri, stream)),
+        bar_raw_comm_beta(make_zero_buf(n_aux * nb * n_ri, stream)),
+        bar_metric_f12(make_zero_buf(n_aux * n_aux, stream)),
+        bar_metric_f12_sq(make_zero_buf(n_aux * n_aux, stream)),
+        bar_metric_f12_over_r(make_zero_buf(n_aux * n_aux, stream)),
+        bar_metric_comm(make_zero_buf(n_aux * n_aux, stream)) {}
 
   void enqueue_download_into(MolecularF12UhfRiCotangents& host, cudaStream_t stream) const {
-    enqueue_download(host.bar_cross_overlap, bar_cross_overlap.data(), stream);
-    enqueue_download(host.bar_fock_alpha, bar_fock_alpha.data(), stream);
-    enqueue_download(host.bar_fock_beta, bar_fock_beta.data(), stream);
-    enqueue_download(host.bar_exchange_alpha, bar_exchange_alpha.data(), stream);
-    enqueue_download(host.bar_exchange_beta, bar_exchange_beta.data(), stream);
-    enqueue_download(host.bar_fit_corr_alpha, bar_fit_corr_alpha.data(), stream);
-    enqueue_download(host.bar_fit_corr_beta, bar_fit_corr_beta.data(), stream);
-    enqueue_download(host.bar_raw_coul_corr_alpha, bar_raw_coul_corr_alpha.data(), stream);
-    enqueue_download(host.bar_raw_coul_corr_beta, bar_raw_coul_corr_beta.data(), stream);
-    enqueue_download(host.bar_raw_f12_alpha, bar_raw_f12_alpha.data(), stream);
-    enqueue_download(host.bar_raw_f12_beta, bar_raw_f12_beta.data(), stream);
-    enqueue_download(host.bar_raw_f12_sq_alpha, bar_raw_f12_sq_alpha.data(), stream);
-    enqueue_download(host.bar_raw_f12_sq_beta, bar_raw_f12_sq_beta.data(), stream);
-    enqueue_download(host.bar_raw_f12_over_r_alpha, bar_raw_f12_over_r_alpha.data(), stream);
-    enqueue_download(host.bar_raw_f12_over_r_beta, bar_raw_f12_over_r_beta.data(), stream);
-    enqueue_download(host.bar_raw_comm_alpha, bar_raw_comm_alpha.data(), stream);
-    enqueue_download(host.bar_raw_comm_beta, bar_raw_comm_beta.data(), stream);
-    enqueue_download(host.bar_metric_f12, bar_metric_f12.data(), stream);
-    enqueue_download(host.bar_metric_f12_sq, bar_metric_f12_sq.data(), stream);
-    enqueue_download(host.bar_metric_f12_over_r, bar_metric_f12_over_r.data(), stream);
-    enqueue_download(host.bar_metric_comm, bar_metric_comm.data(), stream);
+    download_into(host.bar_cross_overlap, bar_cross_overlap.data(), stream);
+    download_into(host.bar_fock_alpha, bar_fock_alpha.data(), stream);
+    download_into(host.bar_fock_beta, bar_fock_beta.data(), stream);
+    download_into(host.bar_exchange_alpha, bar_exchange_alpha.data(), stream);
+    download_into(host.bar_exchange_beta, bar_exchange_beta.data(), stream);
+    download_into(host.bar_fit_corr_alpha, bar_fit_corr_alpha.data(), stream);
+    download_into(host.bar_fit_corr_beta, bar_fit_corr_beta.data(), stream);
+    download_into(host.bar_raw_coul_corr_alpha, bar_raw_coul_corr_alpha.data(), stream);
+    download_into(host.bar_raw_coul_corr_beta, bar_raw_coul_corr_beta.data(), stream);
+    download_into(host.bar_raw_f12_alpha, bar_raw_f12_alpha.data(), stream);
+    download_into(host.bar_raw_f12_beta, bar_raw_f12_beta.data(), stream);
+    download_into(host.bar_raw_f12_sq_alpha, bar_raw_f12_sq_alpha.data(), stream);
+    download_into(host.bar_raw_f12_sq_beta, bar_raw_f12_sq_beta.data(), stream);
+    download_into(host.bar_raw_f12_over_r_alpha, bar_raw_f12_over_r_alpha.data(), stream);
+    download_into(host.bar_raw_f12_over_r_beta, bar_raw_f12_over_r_beta.data(), stream);
+    download_into(host.bar_raw_comm_alpha, bar_raw_comm_alpha.data(), stream);
+    download_into(host.bar_raw_comm_beta, bar_raw_comm_beta.data(), stream);
+    download_into(host.bar_metric_f12, bar_metric_f12.data(), stream);
+    download_into(host.bar_metric_f12_sq, bar_metric_f12_sq.data(), stream);
+    download_into(host.bar_metric_f12_over_r, bar_metric_f12_over_r.data(), stream);
+    download_into(host.bar_metric_comm, bar_metric_comm.data(), stream);
   }
 };
 
 // Device-resident accumulator for closed-shell MolecularF12RiCotangents.
 struct DeviceRhfRiCotangents {
-  DeviceBuffer<double> bar_fock;
-  DeviceBuffer<double> bar_exchange;
-  DeviceBuffer<double> bar_fit_corr;
-  DeviceBuffer<double> bar_raw_coul_corr;
-  DeviceBuffer<double> bar_raw_f12;
-  DeviceBuffer<double> bar_raw_f12_sq;
-  DeviceBuffer<double> bar_raw_f12_over_r;
-  DeviceBuffer<double> bar_raw_comm;
-  DeviceBuffer<double> bar_metric_f12;
-  DeviceBuffer<double> bar_metric_f12_sq;
-  DeviceBuffer<double> bar_metric_f12_over_r;
-  DeviceBuffer<double> bar_metric_comm;
+  CcDeviceBuffer<double> bar_fock;
+  CcDeviceBuffer<double> bar_exchange;
+  CcDeviceBuffer<double> bar_fit_corr;
+  CcDeviceBuffer<double> bar_raw_coul_corr;
+  CcDeviceBuffer<double> bar_raw_f12;
+  CcDeviceBuffer<double> bar_raw_f12_sq;
+  CcDeviceBuffer<double> bar_raw_f12_over_r;
+  CcDeviceBuffer<double> bar_raw_comm;
+  CcDeviceBuffer<double> bar_metric_f12;
+  CcDeviceBuffer<double> bar_metric_f12_sq;
+  CcDeviceBuffer<double> bar_metric_f12_over_r;
+  CcDeviceBuffer<double> bar_metric_comm;
 
   DeviceRhfRiCotangents(std::size_t n_occ, std::size_t n_ri, std::size_t n_aux, bool f12_fields,
                         cudaStream_t stream)
-      : bar_fock(make_zero_device_buffer(n_ri * n_ri, stream)),
-        bar_exchange(make_zero_device_buffer(f12_fields ? n_ri * n_ri : 0, stream)),
-        bar_fit_corr(make_zero_device_buffer(n_aux * n_occ * n_ri, stream)),
-        bar_raw_coul_corr(make_zero_device_buffer(n_aux * n_occ * n_ri, stream)),
-        bar_raw_f12(make_zero_device_buffer(f12_fields ? n_aux * n_occ * n_ri : 0, stream)),
-        bar_raw_f12_sq(make_zero_device_buffer(f12_fields ? n_aux * n_occ * n_ri : 0, stream)),
-        bar_raw_f12_over_r(make_zero_device_buffer(f12_fields ? n_aux * n_occ * n_ri : 0, stream)),
-        bar_raw_comm(make_zero_device_buffer(f12_fields ? n_aux * n_occ * n_ri : 0, stream)),
-        bar_metric_f12(make_zero_device_buffer(f12_fields ? n_aux * n_aux : 0, stream)),
-        bar_metric_f12_sq(make_zero_device_buffer(f12_fields ? n_aux * n_aux : 0, stream)),
-        bar_metric_f12_over_r(make_zero_device_buffer(f12_fields ? n_aux * n_aux : 0, stream)),
-        bar_metric_comm(make_zero_device_buffer(f12_fields ? n_aux * n_aux : 0, stream)) {}
+      : bar_fock(make_zero_buf(n_ri * n_ri, stream)),
+        bar_exchange(make_zero_buf(f12_fields ? n_ri * n_ri : 0, stream)),
+        bar_fit_corr(make_zero_buf(n_aux * n_occ * n_ri, stream)),
+        bar_raw_coul_corr(make_zero_buf(n_aux * n_occ * n_ri, stream)),
+        bar_raw_f12(make_zero_buf(f12_fields ? n_aux * n_occ * n_ri : 0, stream)),
+        bar_raw_f12_sq(make_zero_buf(f12_fields ? n_aux * n_occ * n_ri : 0, stream)),
+        bar_raw_f12_over_r(make_zero_buf(f12_fields ? n_aux * n_occ * n_ri : 0, stream)),
+        bar_raw_comm(make_zero_buf(f12_fields ? n_aux * n_occ * n_ri : 0, stream)),
+        bar_metric_f12(make_zero_buf(f12_fields ? n_aux * n_aux : 0, stream)),
+        bar_metric_f12_sq(make_zero_buf(f12_fields ? n_aux * n_aux : 0, stream)),
+        bar_metric_f12_over_r(make_zero_buf(f12_fields ? n_aux * n_aux : 0, stream)),
+        bar_metric_comm(make_zero_buf(f12_fields ? n_aux * n_aux : 0, stream)) {}
 
   void enqueue_download_into(MolecularF12RiCotangents& host, bool f12_fields,
                              cudaStream_t stream) const {
-    enqueue_download(host.bar_fock, bar_fock.data(), stream);
-    enqueue_download(host.bar_fit_corr, bar_fit_corr.data(), stream);
-    enqueue_download(host.bar_raw_coul_corr, bar_raw_coul_corr.data(), stream);
+    download_into(host.bar_fock, bar_fock.data(), stream);
+    download_into(host.bar_fit_corr, bar_fit_corr.data(), stream);
+    download_into(host.bar_raw_coul_corr, bar_raw_coul_corr.data(), stream);
     if (f12_fields) {
-      enqueue_download(host.bar_exchange, bar_exchange.data(), stream);
-      enqueue_download(host.bar_raw_f12, bar_raw_f12.data(), stream);
-      enqueue_download(host.bar_raw_f12_sq, bar_raw_f12_sq.data(), stream);
-      enqueue_download(host.bar_raw_f12_over_r, bar_raw_f12_over_r.data(), stream);
-      enqueue_download(host.bar_raw_comm, bar_raw_comm.data(), stream);
-      enqueue_download(host.bar_metric_f12, bar_metric_f12.data(), stream);
-      enqueue_download(host.bar_metric_f12_sq, bar_metric_f12_sq.data(), stream);
-      enqueue_download(host.bar_metric_f12_over_r, bar_metric_f12_over_r.data(), stream);
-      enqueue_download(host.bar_metric_comm, bar_metric_comm.data(), stream);
+      download_into(host.bar_exchange, bar_exchange.data(), stream);
+      download_into(host.bar_raw_f12, bar_raw_f12.data(), stream);
+      download_into(host.bar_raw_f12_sq, bar_raw_f12_sq.data(), stream);
+      download_into(host.bar_raw_f12_over_r, bar_raw_f12_over_r.data(), stream);
+      download_into(host.bar_raw_comm, bar_raw_comm.data(), stream);
+      download_into(host.bar_metric_f12, bar_metric_f12.data(), stream);
+      download_into(host.bar_metric_f12_sq, bar_metric_f12_sq.data(), stream);
+      download_into(host.bar_metric_f12_over_r, bar_metric_f12_over_r.data(), stream);
+      download_into(host.bar_metric_comm, bar_metric_comm.data(), stream);
     }
   }
 };
@@ -728,7 +638,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
     }
   }
 
-  DeviceBuffer<int> d_nonfinite(1);
+  CcDeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   std::size_t total_work = 0;
@@ -798,32 +708,32 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
                                    "compute_molecular_df_mp2_f12_uhf_cuda(beta)");
 
   // 3. Upload spin-resolved RI matrices, shared F12 metrics, and per-occupied slices once.
-  const auto d_fock_a = upload_vec(st.fock_ri_alpha, stream);
-  const auto d_fock_b = upload_vec(st.fock_ri_beta, stream);
-  const auto d_ex_a = upload_vec(st.exchange_ri_alpha, stream);
-  const auto d_ex_b = upload_vec(st.exchange_ri_beta, stream);
-  const auto d_cross = upload_vec(st.cross_overlap_ri, stream);
-  const auto d_metric_f12 = upload_vec(st.metric_f12, stream);
-  const auto d_metric_f12_sq = upload_vec(st.metric_f12_squared, stream);
-  const auto d_metric_f12_over_r = upload_vec(st.metric_f12_over_coulomb, stream);
-  const auto d_metric_comm = upload_vec(st.metric_double_commutator, stream);
+  const auto d_fock_a = upload_span(st.fock_ri_alpha, stream);
+  const auto d_fock_b = upload_span(st.fock_ri_beta, stream);
+  const auto d_ex_a = upload_span(st.exchange_ri_alpha, stream);
+  const auto d_ex_b = upload_span(st.exchange_ri_beta, stream);
+  const auto d_cross = upload_span(st.cross_overlap_ri, stream);
+  const auto d_metric_f12 = upload_span(st.metric_f12, stream);
+  const auto d_metric_f12_sq = upload_span(st.metric_f12_squared, stream);
+  const auto d_metric_f12_over_r = upload_span(st.metric_f12_over_coulomb, stream);
+  const auto d_metric_comm = upload_span(st.metric_double_commutator, stream);
   // Keep scalar upload sources alive until stream synchronization completes (avoid
   // destroying temporary std::vector<double> while async H2D DMA is still in flight).
   const std::vector<double> h_one{1.0};
   const std::vector<double> h_zero{0.0};
-  StreamSyncOnExit host_drain(stream);
-  const auto d_one = upload_vec(h_one, stream);
-  const auto d_zero = upload_vec(h_zero, stream);
+  StreamSyncOnUnwind host_drain(stream);
+  const auto d_one = upload_span(h_one, stream);
+  const auto d_zero = upload_span(h_zero, stream);
 
   struct SpinDeviceSlices {
-    std::vector<DeviceBuffer<double>> fit;
-    std::vector<DeviceBuffer<double>> raw_coul;
-    std::vector<DeviceBuffer<double>> raw_f12;
-    std::vector<DeviceBuffer<double>> raw_f12_sq;
-    std::vector<DeviceBuffer<double>> raw_fg;
-    std::vector<DeviceBuffer<double>> raw_uf;
-    std::vector<DeviceBuffer<double>> sel_occ;
-    std::vector<DeviceBuffer<double>> sel_ri;
+    std::vector<CcDeviceBuffer<double>> fit;
+    std::vector<CcDeviceBuffer<double>> raw_coul;
+    std::vector<CcDeviceBuffer<double>> raw_f12;
+    std::vector<CcDeviceBuffer<double>> raw_f12_sq;
+    std::vector<CcDeviceBuffer<double>> raw_fg;
+    std::vector<CcDeviceBuffer<double>> raw_uf;
+    std::vector<CcDeviceBuffer<double>> sel_occ;
+    std::vector<CcDeviceBuffer<double>> sel_ri;
   };
   auto upload_spin = [&](std::size_t n_occ_s, const std::vector<std::vector<double>>& fit_s,
                          const std::vector<std::vector<double>>& raw_coul_s,
@@ -844,21 +754,21 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
     // transfers never race with in-place overwrites or lambda-return destruction.
     std::vector<std::vector<double>> sel_occ_host(n_occ_s, std::vector<double>(n_occ_s, 0.0));
     std::vector<std::vector<double>> sel_ri_host(n_occ_s, std::vector<double>(n_ri, 0.0));
-    StreamSyncOnExit upload_sync(stream);
+    StreamSyncOnUnwind upload_sync(stream);
     for (std::size_t i = 0; i < n_occ_s; ++i) {
-      dev.fit.push_back(upload_vec(fit_s[i], stream));
-      dev.raw_coul.push_back(upload_vec(raw_coul_s[i], stream));
-      dev.raw_f12.push_back(upload_vec(raw_f12_s[i], stream));
-      dev.raw_f12_sq.push_back(upload_vec(raw_f12_sq_s[i], stream));
-      dev.raw_fg.push_back(upload_vec(raw_fg_s[i], stream));
-      dev.raw_uf.push_back(upload_vec(raw_uf_s[i], stream));
+      dev.fit.push_back(upload_span(fit_s[i], stream));
+      dev.raw_coul.push_back(upload_span(raw_coul_s[i], stream));
+      dev.raw_f12.push_back(upload_span(raw_f12_s[i], stream));
+      dev.raw_f12_sq.push_back(upload_span(raw_f12_sq_s[i], stream));
+      dev.raw_fg.push_back(upload_span(raw_fg_s[i], stream));
+      dev.raw_uf.push_back(upload_span(raw_uf_s[i], stream));
       sel_occ_host[i][i] = 1.0;
-      dev.sel_occ.push_back(upload_vec(sel_occ_host[i], stream));
+      dev.sel_occ.push_back(upload_span(sel_occ_host[i], stream));
       sel_ri_host[i][i] = 1.0;
-      dev.sel_ri.push_back(upload_vec(sel_ri_host[i], stream));
+      dev.sel_ri.push_back(upload_span(sel_ri_host[i], stream));
     }
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize upload_spin");
-    upload_sync.disarm();
+    upload_sync.dismiss();
     return dev;
   };
   const auto dev_a =
@@ -871,8 +781,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
                   st.raw_double_commutator_by_occ_beta);
 
   // Device-resident scalar & RI-cotangent accumulators (single sync at end of all pairs).
-  auto d_mp2_energy = make_zero_device_buffer(1, stream);
-  auto d_f12_energy = make_zero_device_buffer(1, stream);
+  auto d_mp2_energy = make_zero_buf(1, stream);
+  auto d_f12_energy = make_zero_buf(1, stream);
   std::optional<DeviceUhfRiCotangents> d_mp2_cot;
   std::optional<DeviceUhfRiCotangents> d_f12_cot;
   if (options.compute_forces) {
@@ -886,8 +796,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
   // 4a. Same-spin triplet pairs (alpha-alpha and beta-beta) on GPU — ZERO per-pair syncs.
   auto eval_same_spin_gpu = [&](std::size_t n_occ_s, std::size_t n_vir_s,
                                 const std::vector<std::size_t>& active_s,
-                                const DeviceBuffer<double>& d_fock_s,
-                                const DeviceBuffer<double>& d_ex_s, const SpinDeviceSlices& dev_s,
+                                const CcDeviceBuffer<double>& d_fock_s,
+                                const CcDeviceBuffer<double>& d_ex_s, const SpinDeviceSlices& dev_s,
                                 bool is_alpha) {
     if (active_s.size() < 2) return;
     std::size_t arena_sz =
@@ -896,7 +806,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
       arena_sz = std::max(
           arena_sz, ss_aot::mp2_f12_same_spin_vjp_arena_elements(n_occ_s, n_vir_s, n_cabs, n_aux));
     }
-    DeviceBuffer<double> d_arena(arena_sz);
+    CcDeviceBuffer<double> d_arena(arena_sz);
 
     for (std::size_t ia = 0; ia < active_s.size(); ++ia) {
       const std::size_t i = active_s[ia];
@@ -1001,7 +911,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
       arena_sz = std::max(
           arena_sz, os_aot::mp2_f12_opp_spin_vjp_arena_elements(na, nb, n_mo_obs, n_ri, n_aux));
     }
-    DeviceBuffer<double> d_arena(arena_sz);
+    CcDeviceBuffer<double> d_arena(arena_sz);
 
     for (std::size_t i : active_occ_a) {
       for (std::size_t j : active_occ_b) {
@@ -1104,9 +1014,9 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
   std::vector<double> mp2_e_host(1, 0.0), f12_e_host(1, 0.0);
   int host_nonfinite = 0;
   {
-    StreamSyncOnExit sync_guard(stream);
-    enqueue_download(mp2_e_host, d_mp2_energy.data(), stream);
-    enqueue_download(f12_e_host, d_f12_energy.data(), stream);
+    StreamSyncOnUnwind sync_guard(stream);
+    download_into(mp2_e_host, d_mp2_energy.data(), stream);
+    download_into(f12_e_host, d_f12_energy.data(), stream);
     if (options.compute_forces) {
       d_mp2_cot->enqueue_download_into(*mp2_cot_opt, stream);
       d_f12_cot->enqueue_download_into(*f12_cot_opt, stream);
@@ -1115,8 +1025,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_uhf_cuda(
                                cudaMemcpyDeviceToHost, stream),
                "cudaMemcpyAsync nonfinite");
     check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize uhf final");
-    sync_guard.disarm();
-    host_drain.disarm();
+    sync_guard.dismiss();
+    host_drain.dismiss();
   }
   if (host_nonfinite != 0) {
     throw std::runtime_error(
@@ -1293,7 +1203,7 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     }
   }
 
-  DeviceBuffer<int> d_nonfinite(1);
+  CcDeviceBuffer<int> d_nonfinite(1);
   check_cuda(cudaMemsetAsync(d_nonfinite.data(), 0, sizeof(int), stream), "cudaMemsetAsync flag");
 
   // 1. Extended DF Fock and exchange in RI space (already assembled without O(Q*N^3)
@@ -1340,26 +1250,26 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
   } else {
     // Upload shared F12 metrics and per-occupied-orbital slices once, then run all i <= j pairs
     // on device with ZERO per-pair D2H downloads or cudaStreamSynchronize stalls (#3602 §4).
-    // Declare host staging buffers before DeviceBuffers and guard with StreamSyncOnExit so
+    // Declare host staging buffers before DeviceBuffers and guard with StreamSyncOnUnwind so
     // async H2D transfers complete before host memory is ever freed (normal or exception path).
     const std::vector<double> h_bar_one{1.0};
     std::vector<std::vector<double>> select_host(n_occ, std::vector<double>(n_occ, 0.0));
-    StreamSyncOnExit host_drain(stream);
-    const auto d_fock_ri = upload_vec(fock_ri_host, stream);
-    const auto d_exchange_ri = upload_vec(state.exchange_ri, stream);
-    const auto d_metric_f12 = upload_vec(state.metric_f12, stream);
-    const auto d_metric_f12_sq = upload_vec(state.metric_f12_squared, stream);
-    const auto d_metric_f12_over_r = upload_vec(state.metric_f12_over_coulomb, stream);
-    const auto d_metric_comm = upload_vec(state.metric_double_commutator, stream);
-    const auto d_bar_one = upload_vec(h_bar_one, stream);
+    StreamSyncOnUnwind host_drain(stream);
+    const auto d_fock_ri = upload_span(fock_ri_host, stream);
+    const auto d_exchange_ri = upload_span(state.exchange_ri, stream);
+    const auto d_metric_f12 = upload_span(state.metric_f12, stream);
+    const auto d_metric_f12_sq = upload_span(state.metric_f12_squared, stream);
+    const auto d_metric_f12_over_r = upload_span(state.metric_f12_over_coulomb, stream);
+    const auto d_metric_comm = upload_span(state.metric_double_commutator, stream);
+    const auto d_bar_one = upload_span(h_bar_one, stream);
 
-    std::vector<DeviceBuffer<double>> d_fit_by_occ;
-    std::vector<DeviceBuffer<double>> d_raw_coul_by_occ;
-    std::vector<DeviceBuffer<double>> d_raw_f12_by_occ;
-    std::vector<DeviceBuffer<double>> d_raw_f12_sq_by_occ;
-    std::vector<DeviceBuffer<double>> d_raw_f12_over_r_by_occ;
-    std::vector<DeviceBuffer<double>> d_raw_comm_by_occ;
-    std::vector<DeviceBuffer<double>> d_select;
+    std::vector<CcDeviceBuffer<double>> d_fit_by_occ;
+    std::vector<CcDeviceBuffer<double>> d_raw_coul_by_occ;
+    std::vector<CcDeviceBuffer<double>> d_raw_f12_by_occ;
+    std::vector<CcDeviceBuffer<double>> d_raw_f12_sq_by_occ;
+    std::vector<CcDeviceBuffer<double>> d_raw_f12_over_r_by_occ;
+    std::vector<CcDeviceBuffer<double>> d_raw_comm_by_occ;
+    std::vector<CcDeviceBuffer<double>> d_select;
     d_fit_by_occ.reserve(n_occ);
     d_raw_coul_by_occ.reserve(n_occ);
     d_raw_f12_by_occ.reserve(n_occ);
@@ -1368,14 +1278,14 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     d_raw_comm_by_occ.reserve(n_occ);
     d_select.reserve(n_occ);
     for (std::size_t i = 0; i < n_occ; ++i) {
-      d_fit_by_occ.push_back(upload_vec(state.fit_by_occ[i], stream));
-      d_raw_coul_by_occ.push_back(upload_vec(state.raw_coulomb_by_occ[i], stream));
-      d_raw_f12_by_occ.push_back(upload_vec(state.raw_f12_by_occ[i], stream));
-      d_raw_f12_sq_by_occ.push_back(upload_vec(state.raw_f12_squared_by_occ[i], stream));
-      d_raw_f12_over_r_by_occ.push_back(upload_vec(state.raw_f12_over_coulomb_by_occ[i], stream));
-      d_raw_comm_by_occ.push_back(upload_vec(state.raw_double_commutator_by_occ[i], stream));
+      d_fit_by_occ.push_back(upload_span(state.fit_by_occ[i], stream));
+      d_raw_coul_by_occ.push_back(upload_span(state.raw_coulomb_by_occ[i], stream));
+      d_raw_f12_by_occ.push_back(upload_span(state.raw_f12_by_occ[i], stream));
+      d_raw_f12_sq_by_occ.push_back(upload_span(state.raw_f12_squared_by_occ[i], stream));
+      d_raw_f12_over_r_by_occ.push_back(upload_span(state.raw_f12_over_coulomb_by_occ[i], stream));
+      d_raw_comm_by_occ.push_back(upload_span(state.raw_double_commutator_by_occ[i], stream));
       select_host[i][i] = 1.0;
-      d_select.push_back(upload_vec(select_host[i], stream));
+      d_select.push_back(upload_span(select_host[i], stream));
     }
 
     namespace pair_aot = generativeqc::f12::mp2_pair_cuda_generated;
@@ -1392,13 +1302,13 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
                                                     n_occ, n_vir, n_cabs, n_aux));
       }
     }
-    DeviceBuffer<double> d_pair_arena(pair_arena_sz);
+    CcDeviceBuffer<double> d_pair_arena(pair_arena_sz);
 
     const std::size_t vir_sq = n_vir * n_vir;
-    auto d_mp2_energy = make_zero_device_buffer(1, stream);
-    auto d_f12_energy = make_zero_device_buffer(1, stream);
-    auto d_orb_f12_energies = make_zero_device_buffer(n_act, stream);
-    DeviceBuffer<double> d_bar_g(options.compute_forces ? vir_sq : 0);
+    auto d_mp2_energy = make_zero_buf(1, stream);
+    auto d_f12_energy = make_zero_buf(1, stream);
+    auto d_orb_f12_energies = make_zero_buf(n_act, stream);
+    CcDeviceBuffer<double> d_bar_g(options.compute_forces ? vir_sq : 0);
     std::optional<DeviceRhfRiCotangents> d_mp2_cot;
     std::optional<DeviceRhfRiCotangents> d_f12_cot;
     if (options.compute_forces) {
@@ -1594,10 +1504,10 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
     // Single D2H batch + single stream synchronization after all RHF pairs complete!
     int host_nonfinite = 0;
     {
-      StreamSyncOnExit sync_guard(stream);
-      enqueue_download(mp2_e_host, d_mp2_energy.data(), stream);
-      enqueue_download(f12_e_host, d_f12_energy.data(), stream);
-      enqueue_download(orbital_f12_energies, d_orb_f12_energies.data(), stream);
+      StreamSyncOnUnwind sync_guard(stream);
+      download_into(mp2_e_host, d_mp2_energy.data(), stream);
+      download_into(f12_e_host, d_f12_energy.data(), stream);
+      download_into(orbital_f12_energies, d_orb_f12_energies.data(), stream);
       if (options.compute_forces) {
         d_mp2_cot->enqueue_download_into(*mp2_cot_opt, /*f12_fields=*/false, stream);
         d_f12_cot->enqueue_download_into(*f12_cot_opt, /*f12_fields=*/true, stream);
@@ -1606,8 +1516,8 @@ MolecularDfMp2F12Result compute_molecular_df_mp2_f12_cuda(const core::System& ob
                                  cudaMemcpyDeviceToHost, stream),
                  "cudaMemcpyAsync nonfinite");
       check_cuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize final");
-      sync_guard.disarm();
-      host_drain.disarm();
+      sync_guard.dismiss();
+      host_drain.dismiss();
     }
     if (host_nonfinite != 0) {
       throw std::runtime_error(
