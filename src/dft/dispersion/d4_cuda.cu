@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "dft/dispersion/cuda_dispersion_primitives.cuh"
 #include "dft/dispersion/d4_cuda.hpp"
 #include "dft/dispersion/d4_math.hpp"
 
@@ -10,22 +11,6 @@ namespace generativeqc::dft::dispersion {
 namespace {
 
 constexpr int kThreadsPerBlock = 256;
-
-__device__ double atomic_add_fp64(double* address, double value) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 600
-  return atomicAdd(address, value);
-#else
-  auto* bits = reinterpret_cast<unsigned long long*>(address);
-  unsigned long long old = *bits;
-  while (true) {
-    const unsigned long long assumed = old;
-    const double current = __longlong_as_double(static_cast<long long>(assumed));
-    old = atomicCAS(bits, assumed,
-                    static_cast<unsigned long long>(__double_as_longlong(current + value)));
-    if (old == assumed) return current;
-  }
-#endif
-}
 
 __device__ void record_status(D4Status* statuses, std::uint32_t system, D4Status status) {
   atomicCAS(reinterpret_cast<int*>(statuses + system), static_cast<int>(D4Status::success),
@@ -62,8 +47,8 @@ __device__ double block_reduce_sum(double value, double* smem) {
 __device__ void add_pair_gradient_atomic(int first, int second, const double* vector, double scale,
                                          double* gradient) {
   for (int axis = 0; axis < 3; ++axis) {
-    atomic_add_fp64(gradient + 3 * first + axis, scale * vector[axis]);
-    atomic_add_fp64(gradient + 3 * second + axis, -scale * vector[axis]);
+    cuda_detail::atomic_add_f64(gradient + 3 * first + axis, scale * vector[axis]);
+    cuda_detail::atomic_add_f64(gradient + 3 * second + axis, -scale * vector[axis]);
   }
 }
 
@@ -162,8 +147,8 @@ __global__ void validate_and_coordination_kernel(D4CudaBatch batch, D4Parameters
       double value = 0.0;
       double derivative = 0.0;
       d4_detail::cn_pair(first, second, z, tables, distance, value, derivative);
-      atomic_add_fp64(coordination + first, value);
-      atomic_add_fp64(coordination + second, value);
+      cuda_detail::atomic_add_f64(coordination + first, value);
+      cuda_detail::atomic_add_f64(coordination + second, value);
     }
   }
 }
@@ -222,15 +207,15 @@ __global__ void two_body_kernel(D4CudaBatch batch, D4Parameters parameters, D4Ta
         math::pair_damping(tables.elements[z[first] - 1], tables.elements[z[second] - 1], r2,
                            parameters.s6, parameters.s8, parameters.a1, parameters.a2);
     thread_energy += -coefficient.c6 * damping.value;
-    atomic_add_fp64(dedq + first, -coefficient.qi * damping.value);
-    atomic_add_fp64(dedq + second, -coefficient.qj * damping.value);
-    atomic_add_fp64(coordination_adjoints + first, -coefficient.ci * damping.value);
-    atomic_add_fp64(coordination_adjoints + second, -coefficient.cj * damping.value);
+    cuda_detail::atomic_add_f64(dedq + first, -coefficient.qi * damping.value);
+    cuda_detail::atomic_add_f64(dedq + second, -coefficient.qj * damping.value);
+    cuda_detail::atomic_add_f64(coordination_adjoints + first, -coefficient.ci * damping.value);
+    cuda_detail::atomic_add_f64(coordination_adjoints + second, -coefficient.cj * damping.value);
     add_pair_gradient_atomic(first, second, vector, -coefficient.c6 * damping.derivative, gradient);
   }
   const double total_energy = block_reduce_sum(thread_energy, smem);
   if (threadIdx.x == 0 && total_energy != 0.0)
-    atomic_add_fp64(result.energies + 2 * system, total_energy);
+    cuda_detail::atomic_add_f64(result.energies + 2 * system, total_energy);
 }
 
 /** Multi-block pair-centric ATM kernel: `blockIdx.x` selects the system while
@@ -302,14 +287,14 @@ __global__ void atm_kernel(D4CudaBatch batch, D4Parameters parameters, D4Tables 
       g2z += -atm.radial[0] * first_second[2] + atm.radial[2] * second_third[2];
       cn1 += atm.coefficient[0] * c12.ci + atm.coefficient[1] * c13.ci;
       cn2 += atm.coefficient[0] * c12.cj + atm.coefficient[2] * c23.ci;
-      atomic_add_fp64(gradient + 3 * third + 0,
-                      -atm.radial[1] * first_third[0] - atm.radial[2] * second_third[0]);
-      atomic_add_fp64(gradient + 3 * third + 1,
-                      -atm.radial[1] * first_third[1] - atm.radial[2] * second_third[1]);
-      atomic_add_fp64(gradient + 3 * third + 2,
-                      -atm.radial[1] * first_third[2] - atm.radial[2] * second_third[2]);
-      atomic_add_fp64(coordination_adjoints + third,
-                      atm.coefficient[1] * c13.cj + atm.coefficient[2] * c23.cj);
+      cuda_detail::atomic_add_f64(gradient + 3 * third + 0, -atm.radial[1] * first_third[0] -
+                                                                atm.radial[2] * second_third[0]);
+      cuda_detail::atomic_add_f64(gradient + 3 * third + 1, -atm.radial[1] * first_third[1] -
+                                                                atm.radial[2] * second_third[1]);
+      cuda_detail::atomic_add_f64(gradient + 3 * third + 2, -atm.radial[1] * first_third[2] -
+                                                                atm.radial[2] * second_third[2]);
+      cuda_detail::atomic_add_f64(coordination_adjoints + third,
+                                  atm.coefficient[1] * c13.cj + atm.coefficient[2] * c23.cj);
     }
     const double rg1x = block_reduce_sum(g1x, smem);
     const double rg1y = block_reduce_sum(g1y, smem);
@@ -320,19 +305,19 @@ __global__ void atm_kernel(D4CudaBatch batch, D4Parameters parameters, D4Tables 
     const double rcn1 = block_reduce_sum(cn1, smem);
     const double rcn2 = block_reduce_sum(cn2, smem);
     if (threadIdx.x == 0) {
-      if (rg1x != 0.0) atomic_add_fp64(gradient + 3 * first + 0, rg1x);
-      if (rg1y != 0.0) atomic_add_fp64(gradient + 3 * first + 1, rg1y);
-      if (rg1z != 0.0) atomic_add_fp64(gradient + 3 * first + 2, rg1z);
-      if (rg2x != 0.0) atomic_add_fp64(gradient + 3 * second + 0, rg2x);
-      if (rg2y != 0.0) atomic_add_fp64(gradient + 3 * second + 1, rg2y);
-      if (rg2z != 0.0) atomic_add_fp64(gradient + 3 * second + 2, rg2z);
-      if (rcn1 != 0.0) atomic_add_fp64(coordination_adjoints + first, rcn1);
-      if (rcn2 != 0.0) atomic_add_fp64(coordination_adjoints + second, rcn2);
+      if (rg1x != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * first + 0, rg1x);
+      if (rg1y != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * first + 1, rg1y);
+      if (rg1z != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * first + 2, rg1z);
+      if (rg2x != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * second + 0, rg2x);
+      if (rg2y != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * second + 1, rg2y);
+      if (rg2z != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * second + 2, rg2z);
+      if (rcn1 != 0.0) cuda_detail::atomic_add_f64(coordination_adjoints + first, rcn1);
+      if (rcn2 != 0.0) cuda_detail::atomic_add_f64(coordination_adjoints + second, rcn2);
     }
   }
   const double total_energy = block_reduce_sum(thread_energy, smem);
   if (threadIdx.x == 0 && total_energy != 0.0)
-    atomic_add_fp64(result.energies + 2 * system + 1, total_energy);
+    cuda_detail::atomic_add_f64(result.energies + 2 * system + 1, total_energy);
 }
 
 __global__ void coordination_response_kernel(D4CudaBatch batch, D4Parameters parameters,

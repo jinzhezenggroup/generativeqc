@@ -1,0 +1,7 @@
+{
+  "path": "src/dft/dispersion/cuda_dispersion_primitives.cuh",
+  "reason": "Shared CUDA FP64 atomic addition, warp/block reduction, and CSR warp-owner accumulation primitives used across dispersion CUDA kernels; no scientific equations.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "runtime"
+}

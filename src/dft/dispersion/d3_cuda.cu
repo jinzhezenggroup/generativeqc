@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <memory>
+#include <new>
 #include <string>
 
 #include "d3_data.hpp"
+#include "dft/dispersion/cuda_dispersion_primitives.cuh"
 #include "dft/dispersion/d3_runtime.hpp"
+#include "runtime/cuda_resources.cuh"
 #include "runtime/resource_cuda.cuh"
 
 namespace generativeqc::dft::dispersion {
@@ -46,30 +49,6 @@ inline constexpr unsigned kD3AtmThreads = 128;
 inline constexpr unsigned kD3PullbackThreads = 256;
 inline constexpr std::size_t kD3CooperativeMinimumAtoms = 8;
 
-__device__ inline double d3_atomic_add_fp64(double* address, double value) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 600
-  return atomicAdd(address, value);
-#else
-  auto* bits = reinterpret_cast<unsigned long long*>(address);
-  unsigned long long old = *bits;
-  while (true) {
-    const unsigned long long assumed = old;
-    const double current = __longlong_as_double(static_cast<long long>(assumed));
-    old = atomicCAS(bits, assumed,
-                    static_cast<unsigned long long>(__double_as_longlong(current + value)));
-    if (old == assumed) return current;
-  }
-#endif
-}
-
-__device__ inline double d3_warp_reduce_sum(double value) {
-#pragma unroll
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    value += __shfl_down_sync(0xffffffffu, value, offset);
-  }
-  return value;
-}
-
 __device__ inline void d3_record_status(D3Status* statuses, std::uint32_t system, D3Status status) {
   static_assert(sizeof(D3Status) == sizeof(int));
   atomicCAS(reinterpret_cast<int*>(statuses + system), static_cast<int>(D3Status::success),
@@ -85,26 +64,6 @@ __device__ inline void d3_unpack_pair(std::uint64_t packed, std::size_t& first,
   first = static_cast<std::size_t>(hi);
   second = static_cast<std::size_t>(packed - hi * (hi - 1u) / 2u);
 }
-
-class DeviceScope {
- public:
-  explicit DeviceScope(int requested) {
-    error_ = cudaGetDevice(&previous_);
-    if (error_ == cudaSuccess && previous_ != requested) {
-      error_ = cudaSetDevice(requested);
-      restore_ = error_ == cudaSuccess;
-    }
-  }
-  ~DeviceScope() {
-    if (restore_) cudaSetDevice(previous_);
-  }
-  [[nodiscard]] cudaError_t error() const noexcept { return error_; }
-
- private:
-  int previous_{-1};
-  bool restore_{false};
-  cudaError_t error_{cudaSuccess};
-};
 
 generativeqc_status cuda_failure(cudaError_t error, const char* action, std::string& detail) {
   detail = std::string(action) + ": " + cudaGetErrorString(error);
@@ -631,35 +590,35 @@ __global__ void __launch_bounds__(kD3AtmThreads, 4)
         gjx += -switched[1] * xij + switched[3] * xjk;
         gjy += -switched[1] * yij + switched[3] * yjk;
         gjz += -switched[1] * zij + switched[3] * zjk;
-        d3_atomic_add_fp64(gradient + 3 * k + 0, -switched[2] * xik - switched[3] * xjk);
-        d3_atomic_add_fp64(gradient + 3 * k + 1, -switched[2] * yik - switched[3] * yjk);
-        d3_atomic_add_fp64(gradient + 3 * k + 2, -switched[2] * zik - switched[3] * zjk);
-        d3_atomic_add_fp64(adjoints + k, adjk);
+        cuda_detail::atomic_add_f64(gradient + 3 * k + 0, -switched[2] * xik - switched[3] * xjk);
+        cuda_detail::atomic_add_f64(gradient + 3 * k + 1, -switched[2] * yik - switched[3] * yjk);
+        cuda_detail::atomic_add_f64(gradient + 3 * k + 2, -switched[2] * zik - switched[3] * zjk);
+        cuda_detail::atomic_add_f64(adjoints + k, adjk);
       }
     }
     if (gradient) {
-      gix = d3_warp_reduce_sum(gix);
-      giy = d3_warp_reduce_sum(giy);
-      giz = d3_warp_reduce_sum(giz);
-      gjx = d3_warp_reduce_sum(gjx);
-      gjy = d3_warp_reduce_sum(gjy);
-      gjz = d3_warp_reduce_sum(gjz);
-      adji = d3_warp_reduce_sum(adji);
-      adjj = d3_warp_reduce_sum(adjj);
+      gix = cuda_detail::warp_reduce_sum(gix);
+      giy = cuda_detail::warp_reduce_sum(giy);
+      giz = cuda_detail::warp_reduce_sum(giz);
+      gjx = cuda_detail::warp_reduce_sum(gjx);
+      gjy = cuda_detail::warp_reduce_sum(gjy);
+      gjz = cuda_detail::warp_reduce_sum(gjz);
+      adji = cuda_detail::warp_reduce_sum(adji);
+      adjj = cuda_detail::warp_reduce_sum(adjj);
       if (lane == 0u) {
-        if (gix != 0.0) d3_atomic_add_fp64(gradient + 3 * i + 0, gix);
-        if (giy != 0.0) d3_atomic_add_fp64(gradient + 3 * i + 1, giy);
-        if (giz != 0.0) d3_atomic_add_fp64(gradient + 3 * i + 2, giz);
-        if (gjx != 0.0) d3_atomic_add_fp64(gradient + 3 * j + 0, gjx);
-        if (gjy != 0.0) d3_atomic_add_fp64(gradient + 3 * j + 1, gjy);
-        if (gjz != 0.0) d3_atomic_add_fp64(gradient + 3 * j + 2, gjz);
-        if (adji != 0.0) d3_atomic_add_fp64(adjoints + i, adji);
-        if (adjj != 0.0) d3_atomic_add_fp64(adjoints + j, adjj);
+        if (gix != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * i + 0, gix);
+        if (giy != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * i + 1, giy);
+        if (giz != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * i + 2, giz);
+        if (gjx != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * j + 0, gjx);
+        if (gjy != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * j + 1, gjy);
+        if (gjz != 0.0) cuda_detail::atomic_add_f64(gradient + 3 * j + 2, gjz);
+        if (adji != 0.0) cuda_detail::atomic_add_f64(adjoints + i, adji);
+        if (adjj != 0.0) cuda_detail::atomic_add_f64(adjoints + j, adjj);
       }
     }
   }
-  const double warp_energy = d3_warp_reduce_sum(thread_energy);
-  if (lane == 0u && warp_energy != 0.0) d3_atomic_add_fp64(energies + system, warp_energy);
+  const double warp_energy = cuda_detail::warp_reduce_sum(thread_energy);
+  if (lane == 0u && warp_energy != 0.0) cuda_detail::atomic_add_f64(energies + system, warp_energy);
 }
 
 /** Multi-block warp-per-atom D3-ATM coordination-number pullback kernel. */
@@ -715,9 +674,9 @@ __global__ void d3_atm_cn_pullback_kernel(std::uint32_t systems, const std::uint
       gy += scale * dy;
       gz += scale * dz;
     }
-    gx = d3_warp_reduce_sum(gx);
-    gy = d3_warp_reduce_sum(gy);
-    gz = d3_warp_reduce_sum(gz);
+    gx = cuda_detail::warp_reduce_sum(gx);
+    gy = cuda_detail::warp_reduce_sum(gy);
+    gz = cuda_detail::warp_reduce_sum(gz);
     if (lane == 0u) {
       gradient[3 * atom] += gx;
       gradient[3 * atom + 1] += gy;
@@ -766,9 +725,9 @@ D3CudaOwner* create_d3_cuda_owner(int device_id, std::span<const std::uint32_t> 
                                   const D3ResourceUsage& resources, std::string& detail,
                                   generativeqc_status& status) {
   status = GENERATIVEQC_STATUS_CUDA_ERROR;
-  DeviceScope scope(device_id);
-  if (scope.error() != cudaSuccess) {
-    status = cuda_failure(scope.error(), "select D3 CUDA device", detail);
+  runtime::CudaDeviceScope scope(device_id, std::nothrow);
+  if (scope.status() != cudaSuccess) {
+    status = cuda_failure(scope.status(), "select D3 CUDA device", detail);
     return nullptr;
   }
 
@@ -838,8 +797,8 @@ D3CudaOwner* create_d3_cuda_owner(int device_id, std::span<const std::uint32_t> 
 
 void destroy_d3_cuda_owner(D3CudaOwner* owner) noexcept {
   if (!owner) return;
-  DeviceScope scope(owner->device_id);
-  if (scope.error() == cudaSuccess) {
+  runtime::CudaDeviceScope scope(owner->device_id, std::nothrow);
+  if (scope.status() == cudaSuccess) {
     if (owner->stream) cudaStreamSynchronize(owner->stream);
     runtime::resource_cuda_free(owner->reference_c6);
     runtime::resource_cuda_free(owner->reference_cn);
@@ -871,17 +830,11 @@ generativeqc_status execute_d3_cuda(D3CudaOwner* owner, const D3ModelParameters&
     return GENERATIVEQC_STATUS_INVALID_ARGUMENT;
   }
 
-  DeviceScope scope(owner->device_id);
-  if (scope.error() != cudaSuccess)
-    return cuda_failure(scope.error(), "select D3 CUDA replay device", detail);
+  runtime::CudaDeviceScope scope(owner->device_id, std::nothrow);
+  if (scope.status() != cudaSuccess)
+    return cuda_failure(scope.status(), "select D3 CUDA replay device", detail);
 
-  struct ReplayDrain {
-    cudaStream_t stream{};
-    bool drained{false};
-    ~ReplayDrain() noexcept {
-      if (!drained && stream) (void)cudaStreamSynchronize(stream);
-    }
-  } replay_drain{owner->stream};
+  runtime::CudaStreamDrainGuard replay_drain(owner->stream, true);
 
   auto copy_h2d = [&](void* destination, const void* source, std::size_t bytes,
                       const char* action) -> generativeqc_status {
@@ -982,7 +935,7 @@ generativeqc_status execute_d3_cuda(D3CudaOwner* owner, const D3ModelParameters&
   }
 
   error = cudaStreamSynchronize(owner->stream);
-  replay_drain.drained = true;
+  replay_drain.disarm();
   return error == cudaSuccess ? GENERATIVEQC_STATUS_SUCCESS
                               : cuda_failure(error, "synchronize D3 CUDA replay", detail);
 }
