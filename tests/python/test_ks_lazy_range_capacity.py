@@ -4,6 +4,8 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from _cpp_source_support import cpp_function_declaration, cpp_function_definition
+
 if TYPE_CHECKING:
     from conftest import NativeCxx
 
@@ -14,9 +16,18 @@ def test_lazy_range_quote_excludes_optional_coulomb_storage(
     tmp_path: Path, native_cxx: "NativeCxx"
 ) -> None:
     """Keep primary SCF storage while quoting only required lazy force owners."""
-    source = (ROOT / "src/methods/dft_method.cpp").read_text()
-    begin = source.index("enum class KsProviderPurpose")
-    end = source.index("/** An explicit DF envelope", begin)
+    header = (ROOT / "src/methods/dft_method_capacity.hpp").read_text()
+    source = (ROOT / "src/methods/dft_method_capacity.cpp").read_text()
+    enum_begin = header.index("enum class KsProviderPurpose")
+    enum_end = header.index(";", enum_begin) + 1
+    capacity_contract = (
+        header[enum_begin:enum_end]
+        + "\n"
+        + cpp_function_declaration(header, "ks_provider_bytes")
+        + ";\n"
+        + cpp_function_definition(source, "ks_provider_bytes")
+        + "\n"
+    )
     unit = tmp_path / "capacity.cpp"
     unit.write_text(
         r"""
@@ -48,7 +59,7 @@ std::size_t cuda_direct_coulomb_device_bytes(std::size_t batch,std::size_t nao,
 }
 }
 """
-        + source[begin:end]
+        + capacity_contract
         + r"""
 int main() {
   core::System system;

@@ -88,9 +88,11 @@ function(generativeqc_add_dft_sources target)
     src/dft/ks_final_state.cpp
     src/methods/dft_method.cpp
     src/methods/dft_method_admission.cpp
+    src/methods/dft_method_capacity.cpp
     src/methods/dft_method_preparation.cpp
     src/methods/dft_method_final_state_adapter.cpp
-    src/methods/dft_method_derivative_adapter.cpp)
+    src/methods/dft_method_derivative_adapter.cpp
+    src/methods/periodic_dft_method.cpp)
   if(GENERATIVEQC_ENABLE_CUDA)
     target_sources(${target} PRIVATE
       src/dft/cosx_fock_provider.cpp

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from _cpp_source_support import cpp_function_definition
 
 if TYPE_CHECKING:
     from conftest import NativeCxx
@@ -583,9 +584,7 @@ def cuda_control_probe(
         "CUDA_SEED_EIGEN_CHECK": between(
             cuda, "    if (info < 0)", "    // The solver emits column-major orbitals"
         ),
-        "RESULT_ADAPTER": between(
-            owner, "Result adapt_result(", "\n/** The method's global ledger"
-        ),
+        "RESULT_ADAPTER": cpp_function_definition(owner, "adapt_result"),
         "FAILURE_CLASSIFICATION": between(
             (ROOT / "src/methods/execution_failure.hpp").read_text(),
             "inline generativeqc_status item_exception_status(",

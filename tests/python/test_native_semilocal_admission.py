@@ -111,9 +111,12 @@ def test_cuda_rsh_admission_is_resolved_provider_capability(
     tmp_path: Path, native_cxx: NativeCxx
 ) -> None:
     root = Path(__file__).resolve().parents[2]
-    # Admission moved, while prepared CUDA provider eligibility stays with the owner.
+    # Admission moved to preparation/capacity helpers, while prepared CUDA
+    # provider eligibility stays with the owner.
     source = (
         (root / "src/methods/dft_method_preparation.cpp").read_text()
+        + "\n"
+        + (root / "src/methods/dft_method_capacity.cpp").read_text()
         + "\n"
         + (root / "src/methods/dft_method.cpp").read_text()
     )
