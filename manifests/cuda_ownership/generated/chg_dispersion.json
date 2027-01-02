@@ -2,5 +2,5 @@
   "name": "chg_dispersion",
   "outputs": ["generated/generated_chg_dispersion.hpp"],
   "owner": "python/generativeqc_compiler/geometry/chg_dispersion.py",
-  "scope": "Shared CPU/CUDA Chai-Head-Gordon (wB97X-D) Grimme D2 element tables (H-Xe), compiler-AD damped pair energy and Cartesian scatter factor (dE/dr)/r, and compiler-generated CUDA pair/reduction kernels."
+  "scope": "Shared CPU/CUDA Chai-Head-Gordon (wB97X-D) Grimme D2 element tables (H-Xe), compiler-AD first- and second-order damped pair evaluators ((dE/dr)/r and radial curvature), Cartesian Hessian-vector product, and compiler-generated CUDA pair/Hessian-action/reduction kernels."
 }
