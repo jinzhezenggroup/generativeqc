@@ -4251,10 +4251,13 @@ class KsPreparedState final : public KsSingleOwnerPort {
     std::vector<std::int32_t> numbers;
     numbers.reserve(system_.atoms.size());
     for (const auto& atom : system_.atoms) numbers.push_back(atom.atomic_number);
-    const std::size_t host_bytes = 3 * system_.atoms.size() * sizeof(double);
-    if (execution_plan_.dispersion_maximum_bytes < host_bytes)
+    // CUDA apply_chg packs a 3*N host coordinate buffer alongside the 3*N
+    // gradient vector, so charge 6*N doubles against the equal-share host cap.
+    constexpr std::size_t kCudaHostBytesPerAtom = 6 * sizeof(double);
+    if (system_.atoms.size() > execution_plan_.dispersion_maximum_bytes / kCudaHostBytesPerAtom)
       throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                         "CHG gradient exceeds its equal-share correction budget");
+    const std::size_t host_bytes = system_.atoms.size() * kCudaHostBytesPerAtom;
     const std::size_t device_cap = execution_plan_.dispersion_maximum_bytes - host_bytes;
     chg_cuda_ = std::make_unique<dft::dispersion::ChgCudaPlan>(device, numbers, device_cap);
 #else
@@ -5882,12 +5885,14 @@ std::unique_ptr<KsPreparedBatch> prepare_ks_batch(
                 system.atoms, [](const auto& atom) { return chg::supports(atom.atomic_number); }))
           throw MethodError(GENERATIVEQC_STATUS_NOT_IMPLEMENTED,
                             "CHG dispersion has element parameters only for H through Xe");
-        if (system.atoms.size() > per_system_cap / (3 * sizeof(double)))
+        const std::size_t host_bytes_per_atom =
+            (context.requested_backend == GENERATIVEQC_BACKEND_CUDA ? 6 : 3) * sizeof(double);
+        if (system.atoms.size() > per_system_cap / host_bytes_per_atom)
           throw MethodError(GENERATIVEQC_STATUS_OUT_OF_MEMORY,
                             "CHG gradient exceeds its equal-share correction budget");
 #if GENERATIVEQC_HAS_CUDA
         if (context.requested_backend == GENERATIVEQC_BACKEND_CUDA && !system.atoms.empty()) {
-          const std::size_t host_bytes = 3 * system.atoms.size() * sizeof(double);
+          const std::size_t host_bytes = system.atoms.size() * host_bytes_per_atom;
           const std::size_t device_bytes =
               dft::dispersion::ChgCudaPlan::numeric_bytes(system.atoms.size());
           if (device_bytes > per_system_cap - host_bytes)

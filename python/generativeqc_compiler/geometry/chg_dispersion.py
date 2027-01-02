@@ -185,16 +185,22 @@ def _emit_branch_function(fn_name: str, short_range: bool) -> list[str]:
     ]
     for derivative in (False, True):
         selected = roots if derivative else roots[:1]
+        negative_power_replacements = {}
+        for identifier in graph.topological_order(selected):
+            node = graph.nodes[identifier]
+            payload = node.payload
+            if (
+                node.operation == "power"
+                and isinstance(payload, (int, float))
+                and not isinstance(payload, bool)
+                and payload in (-1, -2, -3, -4, -5, -6, -7, -8)
+            ):
+                negative_power_replacements[Expr(graph, identifier)] = (
+                    1 / Expr(graph, node.arguments[0])
+                ).pow(-float(payload))
         selected = graph.replace_subexpressions(
             selected,
-            {
-                Expr(graph, identifier): (
-                    1 / Expr(graph, graph.nodes[identifier].arguments[0])
-                ).pow(-float(graph.nodes[identifier].payload))
-                for identifier in graph.topological_order(selected)
-                if graph.nodes[identifier].operation == "power"
-                and graph.nodes[identifier].payload in (-1, -2, -3, -4, -5, -6, -7, -8)
-            },
+            negative_power_replacements,
         )
         emission_graph, selected = graph.lower_rational_powers(
             selected, maximum_absolute_power=12
