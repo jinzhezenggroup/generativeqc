@@ -1,0 +1,7 @@
+{
+  "path": "src/integrals/df_i_md_dispatch.cuh",
+  "reason": "Compact L-bucketed (32/64/128-thread) task scheduler and dynamic shared-memory dispatcher for derivative-only df_i_md_kernels.cuh.",
+  "regions": [],
+  "role": "runtime",
+  "subsystem": "df_derivatives"
+}

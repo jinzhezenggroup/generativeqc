@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,7 @@
 
 #include "core/types.hpp"
 #include "integrals/df_f12_cuda.hpp"
+#include "integrals/df_i_md_dispatch.cuh"
 #include "integrals/f12_geminal.hpp"
 #include "molecule/basis.hpp"
 #include "runtime/cuda_device_scope.hpp"
@@ -36,30 +38,72 @@ using Index = std::int32_t;
 using Size = std::uint64_t;
 
 constexpr int kMaxL = 6;
-constexpr int kChannels = 10;
 constexpr int kShellThreads = 64;
 constexpr int kFlatThreads = 256;
 constexpr int kPrimBatch = 8;
 constexpr int kMaxTransformTableSize = 1596;  // sum_{l=0..6} ((l+1)(l+2)/2)^2
-constexpr Size kMinSlabDeviceBytes = Size(384) << 20;
-constexpr Size kMaxSlabDeviceBytes = Size(768) << 20;
-constexpr Size kRetainedArenaCapBytes = Size(256) << 20;
-constexpr Size kRetainedPinnedCapBytes = Size(160) << 20;
+constexpr Size kMinSlabTotalBytes = Size(256) << 20;
+constexpr Size kMaxSlabTotalBytes = Size(6144) << 20;
+constexpr Size kAutoSingleShellFallbackCapBytes = Size(12288) << 20;
+constexpr Size kRetainedArenaCapBytes = Size(64) << 20;
+constexpr Size kRetainedPinnedCapBytes = Size(64) << 20;
+static_assert(kMaxSlabTotalBytes >= (Size(6144) << 20), "default 3c slab cap must be >= 6 GiB");
 
-inline Size compute_target_slab_bytes() noexcept {
+#ifdef GQC_DF_I_OPERATOR_COULOMB
+constexpr bool kDfIsCoulombOnly = true;
+#else
+constexpr bool kDfIsCoulombOnly = false;
+#endif
+
+inline Size checked_add_size(Size a, Size b) {
+  if (a > std::numeric_limits<Size>::max() - b) {
+    throw std::overflow_error("df_i_cuda: byte-size addition overflow");
+  }
+  return a + b;
+}
+
+inline Size checked_mul_size(Size a, Size b) {
+  if (a != 0 && b > std::numeric_limits<Size>::max() / a) {
+    throw std::overflow_error("df_i_cuda: byte-size multiplication overflow");
+  }
+  return a * b;
+}
+
+// Slab memory budget resolved from either explicit `GQC_DF_3C_MAX_SLAB_BYTES`
+// (strict fail-closed) or live CUDA free memory (6.00 GiB default target with
+// bounded single-shell auto-fallback up to min(free / 2, 12 GiB)).
+struct SlabBudget {
+  Size target_bytes{kMinSlabTotalBytes};
+  Size auto_fallback_cap_bytes{kMinSlabTotalBytes};
+  bool explicit_user{false};
+};
+
+inline SlabBudget compute_target_slab_budget() {
   if (const char* env = std::getenv("GQC_DF_3C_MAX_SLAB_BYTES"); env != nullptr && env[0] != '\0') {
+    for (const char* q = env; *q != '\0'; ++q) {
+      if (*q < '0' || *q > '9') {
+        throw std::invalid_argument(
+            "df_i_cuda: GQC_DF_3C_MAX_SLAB_BYTES must be a positive base-10 integer");
+      }
+    }
+    errno = 0;
     char* end = nullptr;
     const unsigned long long v = std::strtoull(env, &end, 10);
-    if (end != env && v > 0ULL) {
-      return static_cast<Size>(v);
+    if (errno != 0 || end == env || *end != '\0' || v == 0ULL) {
+      throw std::invalid_argument("df_i_cuda: invalid GQC_DF_3C_MAX_SLAB_BYTES");
     }
+    const Size explicit_bytes = static_cast<Size>(v);
+    return {explicit_bytes, explicit_bytes, true};
   }
   std::size_t free_bytes = 0, total_bytes = 0;
   if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
-    return kMinSlabDeviceBytes;
+    return {kMinSlabTotalBytes, kMinSlabTotalBytes, false};
   }
-  const Size quarter = static_cast<Size>(free_bytes / 4);
-  return std::clamp<Size>(quarter, kMinSlabDeviceBytes, kMaxSlabDeviceBytes);
+  const Size target =
+      std::clamp<Size>(static_cast<Size>(free_bytes / 4), kMinSlabTotalBytes, kMaxSlabTotalBytes);
+  const Size fallback_cap = std::max(
+      target, std::min<Size>(static_cast<Size>(free_bytes / 2), kAutoSingleShellFallbackCapBytes));
+  return {target, fallback_cap, false};
 }
 
 __host__ __device__ inline int cart_size(int l) { return (l + 1) * (l + 2) / 2; }
@@ -141,6 +185,7 @@ struct Thread3cCache {
   Size d_arena_cap{0};
   PinnedHostBuf<double> h_pinned[2];
   PinnedHostBuf<Index> h_sac_pinned[2];
+  PinnedHostBuf<std::uint64_t> h_tasks_pinned[2];
 
   ~Thread3cCache() noexcept { release(); }
 
@@ -155,11 +200,10 @@ struct Thread3cCache {
       d_arena = nullptr;
       d_arena_cap = 0;
     }
-    h_pinned[0].reset();
-    h_pinned[1].reset();
-    h_sac_pinned[0].reset();
-    h_sac_pinned[1].reset();
     for (int i = 0; i < 2; ++i) {
+      h_pinned[i].reset();
+      h_sac_pinned[i].reset();
+      h_tasks_pinned[i].reset();
       if (ev_compute[i] != nullptr) {
         (void)cudaEventDestroy(ev_compute[i]);
         ev_compute[i] = nullptr;
@@ -196,14 +240,60 @@ struct Thread3cCache {
     device_id = dev;
   }
 
+  // Drop retained staging buffers while preserving streams and events on the active device.
+  void release_buffers() noexcept {
+    if (d_arena != nullptr) {
+      (void)cudaFree(d_arena);
+      d_arena = nullptr;
+      d_arena_cap = 0;
+    }
+    for (int i = 0; i < 2; ++i) {
+      h_pinned[i].reset();
+      h_sac_pinned[i].reset();
+      h_tasks_pinned[i].reset();
+    }
+  }
+
+  void release_tasks_host() noexcept {
+    h_tasks_pinned[0].reset();
+    h_tasks_pinned[1].reset();
+  }
+
+  Size retained_total_bytes() const {
+    Size total = d_arena_cap;
+    for (int i = 0; i < 2; ++i) {
+      total = checked_add_size(total, checked_mul_size(h_pinned[i].cap, sizeof(double)));
+      total = checked_add_size(total, checked_mul_size(h_sac_pinned[i].cap, sizeof(Index)));
+      total =
+          checked_add_size(total, checked_mul_size(h_tasks_pinned[i].cap, sizeof(std::uint64_t)));
+    }
+    return total;
+  }
+
+  Size live_bytes_if_reused(Size need_arena, Size need_pub_elems, Size need_sac_elems,
+                            Size need_task_elems) const {
+    Size total = (need_arena <= d_arena_cap) ? d_arena_cap : need_arena;
+    for (int i = 0; i < 2; ++i) {
+      const Size pub_elems = (need_pub_elems <= h_pinned[i].cap) ? h_pinned[i].cap : need_pub_elems;
+      const Size sac_elems =
+          (need_sac_elems <= h_sac_pinned[i].cap) ? h_sac_pinned[i].cap : need_sac_elems;
+      const Size task_elems =
+          (need_task_elems <= h_tasks_pinned[i].cap) ? h_tasks_pinned[i].cap : need_task_elems;
+      total = checked_add_size(total, checked_mul_size(pub_elems, sizeof(double)));
+      total = checked_add_size(total, checked_mul_size(sac_elems, sizeof(Index)));
+      total = checked_add_size(total, checked_mul_size(task_elems, sizeof(std::uint64_t)));
+    }
+    return total;
+  }
+
   unsigned char* acquire_arena(DeviceArena& tmp, Size bytes) {
     if (bytes <= d_arena_cap) return d_arena;
+    if (d_arena != nullptr) {
+      (void)cudaFree(d_arena);
+      d_arena = nullptr;
+      d_arena_cap = 0;
+    }
     if (bytes <= kRetainedArenaCapBytes) {
-      if (d_arena != nullptr) {
-        (void)cudaFree(d_arena);
-        d_arena = nullptr;
-        d_arena_cap = 0;
-      }
       check_cuda(cudaMalloc(&d_arena, bytes), "cudaMalloc(3c retained arena)");
       d_arena_cap = bytes;
       return d_arena;
@@ -213,13 +303,40 @@ struct Thread3cCache {
   }
 
   double* acquire_host_slab(int slot, PinnedHostBuf<double>& tmp, Size elems) {
-    if (elems * sizeof(double) <= kRetainedPinnedCapBytes) {
+    if (elems == 0) {
+      h_pinned[slot].reset();
+      return nullptr;
+    }
+    if (checked_mul_size(elems, sizeof(double)) <= kRetainedPinnedCapBytes) {
       return h_pinned[slot].ensure(elems);
     }
+    h_pinned[slot].reset();
     return tmp.ensure(elems);
   }
 
-  Index* acquire_sac_host(int slot, Size elems) { return h_sac_pinned[slot].ensure(elems); }
+  Index* acquire_sac_host(int slot, PinnedHostBuf<Index>& tmp, Size elems) {
+    if (elems == 0) {
+      h_sac_pinned[slot].reset();
+      return nullptr;
+    }
+    if (checked_mul_size(elems, sizeof(Index)) <= kRetainedPinnedCapBytes) {
+      return h_sac_pinned[slot].ensure(elems);
+    }
+    h_sac_pinned[slot].reset();
+    return tmp.ensure(elems);
+  }
+
+  std::uint64_t* acquire_tasks_host(int slot, PinnedHostBuf<std::uint64_t>& tmp, Size elems) {
+    if (elems == 0) {
+      h_tasks_pinned[slot].reset();
+      return nullptr;
+    }
+    if (checked_mul_size(elems, sizeof(std::uint64_t)) <= kRetainedPinnedCapBytes) {
+      return h_tasks_pinned[slot].ensure(elems);
+    }
+    h_tasks_pinned[slot].reset();
+    return tmp.ensure(elems);
+  }
 };
 
 inline Thread3cCache& thread_3c_cache() {
@@ -232,10 +349,10 @@ struct ArenaLayout {
   template <class T>
   Size take(Size count) {
     constexpr Size align = alignof(T) > 16 ? alignof(T) : 16;
-    length = (length + align - 1) & ~(align - 1);
-    const Size start = length;
-    length += sizeof(T) * count;
-    return start;
+    const Size aligned = checked_add_size(length, align - 1) & ~(align - 1);
+    const Size bytes = checked_mul_size(sizeof(T), count);
+    length = checked_add_size(aligned, bytes);
+    return aligned;
   }
 };
 
@@ -611,123 +728,6 @@ __device__ __noinline__ void cartesian_block_device(const ShellBlockMeta& shell,
   }
 }
 
-__device__ __noinline__ bool weighted_block_device(const ShellBlockMeta& shell,
-                                                   const double* exponents, const double* radial,
-                                                   const double* weights, int op,
-                                                   const FittedSlater& fit,
-                                                   double (&reduced)[kChannels]) {
-  __shared__ int s_any_nz;
-  __shared__ df_poly::Geometry s_geom[kPrimBatch];
-  __shared__ double s_coeff[kPrimBatch];
-  __shared__ double s_alpha[kPrimBatch];
-  __shared__ double s_beta[kPrimBatch];
-  __shared__ double partial[kChannels][kShellThreads];
-
-  const int lane = threadIdx.x;
-  if (lane == 0) s_any_nz = 0;
-  __syncthreads();
-  int local_nz = 0;
-  for (int cart = lane; cart < shell.ncart; cart += kShellThreads) {
-    if (weights[cart] != 0.0) {
-      local_nz = 1;
-      break;
-    }
-  }
-  if (local_nz) s_any_nz = 1;
-  __syncthreads();
-  if (!s_any_nz) {
-    if (lane == 0) {
-      for (int q = 0; q < kChannels; ++q) reduced[q] = 0.0;
-    }
-    return false;
-  }
-
-  const Size nprim = Size(shell.count_a) * shell.count_b * shell.count_c;
-  double sum[kChannels]{}, corr[kChannels]{};
-
-  if (shell.ncart < 16) {
-    for (Size prim = lane; prim < nprim; prim += kShellThreads) {
-      const int k = shell.first_c + static_cast<int>(prim % shell.count_c);
-      const int j = shell.first_b + static_cast<int>((prim / shell.count_c) % shell.count_b);
-      const int i = shell.first_a + static_cast<int>(prim / (Size(shell.count_c) * shell.count_b));
-      const double coeff = radial[i] * (shell.metric ? 1.0 : radial[j]) * radial[k];
-      if (coeff == 0.0) continue;
-      const double alpha = exponents[i];
-      const double beta_e = shell.metric ? 0.0 : exponents[j];
-      if (!shell.metric && pair_decay_zero(alpha, shell.A, beta_e, shell.B)) continue;
-      df_poly::Geometry geom;
-      if (!prepare_shell_geometry(shell, alpha, beta_e, exponents[k], op, fit, geom)) {
-        // Poison all value and derivative channels so failed geometry preparation
-        // cannot scatter finite zeros or incomplete nuclear gradients.
-        for (int q = 0; q < kChannels; ++q) sum[q] = NAN;
-        continue;
-      }
-      for (int cart = 0; cart < shell.ncart; ++cart) {
-        const double w = weights[cart] * coeff;
-        if (w == 0.0) continue;
-        const auto r = evaluate_from_geometry<true>(shell, cart, alpha, beta_e, geom);
-        const double vals[kChannels] = {r.value,    r.first.x,  r.first.y, r.first.z, r.second.x,
-                                        r.second.y, r.second.z, r.third.x, r.third.y, r.third.z};
-        for (int q = 0; q < kChannels; ++q) compensated_add(w * vals[q], sum[q], corr[q]);
-      }
-    }
-  } else {
-    for (Size p0 = 0; p0 < nprim; p0 += kPrimBatch) {
-      const int batch_n = static_cast<int>((nprim - p0) < kPrimBatch ? (nprim - p0) : kPrimBatch);
-      if (lane < batch_n) {
-        const Size prim = p0 + lane;
-        const int k = shell.first_c + static_cast<int>(prim % shell.count_c);
-        const int j = shell.first_b + static_cast<int>((prim / shell.count_c) % shell.count_b);
-        const int i =
-            shell.first_a + static_cast<int>(prim / (Size(shell.count_c) * shell.count_b));
-        const double coeff = radial[i] * (shell.metric ? 1.0 : radial[j]) * radial[k];
-        const double alpha = exponents[i];
-        const double beta_e = shell.metric ? 0.0 : exponents[j];
-        s_coeff[lane] = coeff;
-        s_alpha[lane] = alpha;
-        s_beta[lane] = beta_e;
-        if (coeff != 0.0) {
-          if (!shell.metric && pair_decay_zero(alpha, shell.A, beta_e, shell.B)) {
-            s_coeff[lane] = 0.0;
-          } else if (!prepare_shell_geometry(shell, alpha, beta_e, exponents[k], op, fit,
-                                             s_geom[lane])) {
-            s_geom[lane].prefactor = NAN;
-          }
-        }
-      }
-      __syncthreads();
-      for (int b = 0; b < batch_n; ++b) {
-        const double coeff = s_coeff[b];
-        if (coeff == 0.0) continue;
-        const double alpha = s_alpha[b];
-        const double beta_e = s_beta[b];
-        for (int cart = lane; cart < shell.ncart; cart += kShellThreads) {
-          const double w = weights[cart] * coeff;
-          if (w == 0.0) continue;
-          const auto r = evaluate_from_geometry<true>(shell, cart, alpha, beta_e, s_geom[b]);
-          const double vals[kChannels] = {r.value,    r.first.x,  r.first.y, r.first.z, r.second.x,
-                                          r.second.y, r.second.z, r.third.x, r.third.y, r.third.z};
-          for (int q = 0; q < kChannels; ++q) compensated_add(w * vals[q], sum[q], corr[q]);
-        }
-      }
-      __syncthreads();
-    }
-  }
-
-  for (int q = 0; q < kChannels; ++q) partial[q][lane] = sum[q];
-  __syncthreads();
-  for (int step = kShellThreads / 2; step > 0; step /= 2) {
-    if (lane < step) {
-      for (int q = 0; q < kChannels; ++q) partial[q][lane] += partial[q][lane + step];
-    }
-    __syncthreads();
-  }
-  if (lane == 0) {
-    for (int q = 0; q < kChannels; ++q) reduced[q] = partial[q][0];
-  }
-  return true;
-}
-
 __global__ void k_metric_pack(int n_pairs, int naux_pub, int aux_is_sph, const Index* pair_sa,
                               const Index* pair_sc, const Index* pair_cart_offsets,
                               const Index* angular, const Index* pub_offsets,
@@ -1020,38 +1020,6 @@ __global__ void k_cartesian_ao_slab_blocks(int p0_shell, int n_orb_pairs, Size n
   cartesian_block_device(shell, exponents, radial, op, fit, d_cart + start);
 }
 
-__global__ void k_weighted_ao_slab_blocks(
-    int p0_shell, int n_orb_pairs, Size n_pair_cart, int op, FittedSlater fit, const Index* pair_sa,
-    const Index* pair_sb, const Index* pair_cart_offsets, const Index* slab_aux_cart_off,
-    const Index* angular, const Index* atom, const Index* prim_offsets, const double* exponents,
-    const double* radial, const double* centers, const double* d_cart, double* d_grad) {
-  const int pair_idx = blockIdx.x;
-  const int sc_local = blockIdx.y;
-  if (pair_idx >= n_orb_pairs) return;
-  const Index sa = pair_sa[pair_idx];
-  const Index sb = pair_sb[pair_idx];
-  const Index sc = p0_shell + sc_local;
-  const int nc = cart_size(angular[sc]);
-  const Size start =
-      Size(slab_aux_cart_off[sc_local]) * n_pair_cart + Size(pair_cart_offsets[pair_idx]) * nc;
-  ShellBlockMeta shell;
-  shell.init(false, sa, sb, sc, angular, prim_offsets, centers);
-  double reduced[kChannels];
-  if (!weighted_block_device(shell, exponents, radial, d_cart + start, op, fit, reduced)) return;
-  if (threadIdx.x == 0) {
-    const int aa = atom[sa], ab = atom[sb], ac = atom[sc];
-    atomicAdd(&d_grad[3 * aa + 0], reduced[1]);
-    atomicAdd(&d_grad[3 * aa + 1], reduced[2]);
-    atomicAdd(&d_grad[3 * aa + 2], reduced[3]);
-    atomicAdd(&d_grad[3 * ab + 0], reduced[4]);
-    atomicAdd(&d_grad[3 * ab + 1], reduced[5]);
-    atomicAdd(&d_grad[3 * ab + 2], reduced[6]);
-    atomicAdd(&d_grad[3 * ac + 0], reduced[7]);
-    atomicAdd(&d_grad[3 * ac + 1], reduced[8]);
-    atomicAdd(&d_grad[3 * ac + 2], reduced[9]);
-  }
-}
-
 __global__ void k_cartesian_metric_blocks(int n_pairs, int op, FittedSlater fit,
                                           const Index* pair_sa, const Index* pair_sc,
                                           const Index* pair_cart_offsets, const Index* angular,
@@ -1063,33 +1031,6 @@ __global__ void k_cartesian_metric_blocks(int n_pairs, int op, FittedSlater fit,
   ShellBlockMeta shell;
   shell.init(true, pair_sa[p], pair_sa[p], pair_sc[p], angular, prim_offsets, centers);
   cartesian_block_device(shell, exponents, radial, op, fit, d_cart + pair_cart_offsets[p]);
-}
-
-__global__ void k_weighted_metric_blocks(int n_pairs, int op, FittedSlater fit,
-                                         const Index* pair_sa, const Index* pair_sc,
-                                         const Index* pair_cart_offsets, const Index* angular,
-                                         const Index* atom, const Index* prim_offsets,
-                                         const double* exponents, const double* radial,
-                                         const double* centers, const double* d_cart,
-                                         double* d_grad) {
-  const int p = blockIdx.x;
-  if (p >= n_pairs) return;
-  ShellBlockMeta shell;
-  shell.init(true, pair_sa[p], pair_sa[p], pair_sc[p], angular, prim_offsets, centers);
-  double reduced[kChannels];
-  if (!weighted_block_device(shell, exponents, radial, d_cart + pair_cart_offsets[p], op, fit,
-                             reduced)) {
-    return;
-  }
-  if (threadIdx.x == 0) {
-    const int aa = atom[shell.sa], ac = atom[shell.sc];
-    atomicAdd(&d_grad[3 * aa + 0], reduced[1]);
-    atomicAdd(&d_grad[3 * aa + 1], reduced[2]);
-    atomicAdd(&d_grad[3 * aa + 2], reduced[3]);
-    atomicAdd(&d_grad[3 * ac + 0], reduced[7]);
-    atomicAdd(&d_grad[3 * ac + 1], reduced[8]);
-    atomicAdd(&d_grad[3 * ac + 2], reduced[9]);
-  }
 }
 
 inline std::array<double, kMaxTransformTableSize> build_transform_table(
@@ -1135,6 +1076,18 @@ struct PackedSystemData {
   std::vector<double> centers;
   std::array<double, kMaxTransformTableSize> orb_table{};
   std::array<double, kMaxTransformTableSize> aux_table{};
+
+  Size packed_host_bytes() const {
+    Size b = sizeof(PackedSystemData);
+    b = checked_add_size(b, checked_mul_size(angular.capacity(), sizeof(Index)));
+    b = checked_add_size(b, checked_mul_size(atom.capacity(), sizeof(Index)));
+    b = checked_add_size(b, checked_mul_size(prim_offsets.capacity(), sizeof(Index)));
+    b = checked_add_size(b, checked_mul_size(pub_offsets.capacity(), sizeof(Index)));
+    b = checked_add_size(b, checked_mul_size(exponents.capacity(), sizeof(double)));
+    b = checked_add_size(b, checked_mul_size(radial.capacity(), sizeof(double)));
+    b = checked_add_size(b, checked_mul_size(centers.capacity(), sizeof(double)));
+    return b;
+  }
 };
 
 inline PackedSystemData pack_systems(const core::System& orbital_system,
@@ -1287,8 +1240,10 @@ void run_metric_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
   pair_sc.reserve(n_pairs);
   pair_cart_off.reserve(n_pairs + 1);
   int cart_acc = 0;
+  int max_aux_l = 0;
   for (int i = 0; i < n_aux_sh; ++i) {
     const Index sa = p.n_orb_sh + i;
+    max_aux_l = std::max(max_aux_l, static_cast<int>(p.angular[sa]));
     const int na = cart_size(p.angular[sa]);
     for (int j = i; j < n_aux_sh; ++j) {
       const Index sc = p.n_orb_sh + j;
@@ -1366,10 +1321,12 @@ void run_metric_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
     k_metric_pack<<<static_cast<unsigned>(n_pairs), kShellThreads, 0, stream>>>(
         n_pairs, p.naux_pub, p.aux_is_sph, idx(psa_pos), idx(psc_pos), idx(pco_pos), idx(ang_pos),
         idx(pof_pos), dbl(tab_pos), dbl(pub_pos), dbl(cart_pos), i32(nf_pos));
-    k_weighted_metric_blocks<<<static_cast<unsigned>(n_pairs), kShellThreads, 0, stream>>>(
-        n_pairs, op, fit, idx(psa_pos), idx(psc_pos), idx(pco_pos), idx(ang_pos), idx(atm_pos),
-        idx(prm_pos), dbl(exp_pos), dbl(rad_pos), dbl(ctr_pos), dbl(cart_pos), dbl(grd_pos));
-    check_cuda(cudaGetLastError(), "metric weighted kernel");
+    check_cuda(cudaGetLastError(), "k_metric_pack");
+    const MdDeviceSlater d_slater = make_md_device_slater(fit);
+    launch_md_metric_deriv<kDfIsCoulombOnly>(
+        stream, static_cast<std::size_t>(n_pairs), max_aux_l, idx(psa_pos), idx(psc_pos),
+        idx(pco_pos), idx(ang_pos), idx(atm_pos), idx(prm_pos), dbl(exp_pos), dbl(rad_pos),
+        dbl(ctr_pos), op, d_slater, dbl(cart_pos), dbl(grd_pos), i32(nf_pos));
     check_cuda(cudaMemcpyAsync(g_tmp.data(), dbl(grd_pos), g_tmp.size() * sizeof(double),
                                cudaMemcpyDeviceToHost, stream),
                "d2h(metric grad)");
@@ -1378,12 +1335,17 @@ void run_metric_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
         "d2h(nf)");
     check_cuda(cudaStreamSynchronize(stream), "sync(metric weighted)");
     stream_guard.disarm();
-    if (nonfinite != 0) throw std::runtime_error("df_i_cuda: non-finite metric weights");
+    if (nonfinite != 0)
+      throw std::runtime_error("df_i_cuda: non-finite metric weights or derivative");
     for (std::size_t k = 0; k < g_tmp.size(); ++k) {
       if (!std::isfinite(g_tmp[k])) {
         throw std::runtime_error("df_i_cuda: non-finite metric nuclear derivative");
       }
-      grad_out[k] += g_tmp[k];
+      const double combined = grad_out[k] + g_tmp[k];
+      if (!std::isfinite(combined)) {
+        throw std::runtime_error("df_i_cuda: non-finite combined metric nuclear derivative");
+      }
+      grad_out[k] = combined;
     }
     return;
   }
@@ -1396,12 +1358,64 @@ void run_metric_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
 }
 
 template <bool Forward>
-bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
+void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
                            const FittedSlater& fit, const double* three_center_weights_mnq,
                            double* three_center_out_mnq, double* grad_out) {
   const int n_orb_sh = p.n_orb_sh;
   const int n_aux_sh = p.n_aux_sh;
   const int n_orb_pairs = n_orb_sh * (n_orb_sh + 1) / 2;
+
+  struct AuxSlab {
+    int p0{0}, p1{0};
+    int q_start{0}, q_count{0};
+    int cart_count{0};
+  };
+  const SlabBudget slab_budget = compute_target_slab_budget();
+  Size target_slab_bytes = slab_budget.target_bytes;
+  const Size host_fixed_bytes = [&]() -> Size {
+    Size b = p.packed_host_bytes();
+    const Size idx_count = checked_add_size(
+        checked_add_size(Size(n_orb_sh) + 1, checked_mul_size(Size(2), Size(p.norb_cart))),
+        checked_add_size(checked_mul_size(Size(2), Size(p.norb_pub)),
+                         checked_add_size(checked_mul_size(Size(3), Size(n_orb_pairs)), Size(1))));
+    b = checked_add_size(b, checked_mul_size(idx_count, sizeof(Index)));
+    b = checked_add_size(b, checked_mul_size(Size(n_aux_sh), sizeof(AuxSlab)));
+    if constexpr (!Forward) {
+      b = checked_add_size(b, checked_mul_size(Size(n_orb_pairs), sizeof(std::uint32_t)));
+      b = checked_add_size(
+          b, checked_mul_size(checked_mul_size(Size(p.natoms), Size(3)), sizeof(double)));
+    }
+    return b;
+  }();
+
+  // Enforce budget BEFORE allocating host metadata, slab lists, or pair groups:
+  // release stale retained buffers first so old cache + new host metadata never exceed budget.
+  auto& cache = thread_3c_cache();
+  if constexpr (Forward) {
+    cache.release_tasks_host();
+  }
+  if (checked_add_size(cache.retained_total_bytes(), host_fixed_bytes) > target_slab_bytes) {
+    cache.release_buffers();
+  }
+  if (host_fixed_bytes > target_slab_bytes) {
+    if (!slab_budget.explicit_user) {
+      cache.release_buffers();
+      Size auto_cap = slab_budget.auto_fallback_cap_bytes;
+      std::size_t live_free = 0, live_total = 0;
+      if (cudaMemGetInfo(&live_free, &live_total) == cudaSuccess) {
+        auto_cap = std::max(target_slab_bytes, std::min<Size>(static_cast<Size>(live_free / 2),
+                                                              kAutoSingleShellFallbackCapBytes));
+      }
+      if (host_fixed_bytes <= auto_cap) {
+        target_slab_bytes = host_fixed_bytes;
+      }
+    }
+    if (host_fixed_bytes > target_slab_bytes) {
+      throw std::runtime_error("df_i_cuda: 3c fixed host metadata exceeds slab memory budget (" +
+                               std::to_string(host_fixed_bytes) + " > " +
+                               std::to_string(target_slab_bytes) + " bytes)");
+    }
+  }
 
   std::vector<Index> orb_cart_off(n_orb_sh + 1, 0);
   std::vector<Index> orb_cart_to_sh(p.norb_cart, 0);
@@ -1445,23 +1459,118 @@ bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
   }
   pair_cart_off.push_back(static_cast<Index>(n_pair_cart));
 
-  // Partition auxiliary shells into dynamic VRAM-bounded slabs whose combined
-  // reusable arena footprint (max_q_slab * bytes_per_pub_q + max_c_slab * bytes_per_cart_q)
-  // stays within `target_slab_bytes`. If any single auxiliary shell exceeds the budget,
-  // return false so the caller falls back explicitly to the bounded CPU path.
-  struct AuxSlab {
-    int p0{0}, p1{0};
-    int q_start{0}, q_count{0};
-    int cart_count{0};
+  // Partition auxiliary shells into dynamic adapter-memory-bounded slabs (<= target_slab_bytes).
+  // `target_slab_bytes` bounds ALL adapter-allocated device and host working/staging memory:
+  // exact ArenaLayout (fixed + slab device buffers with alignment), double-buffered pinned host
+  // slab/sac/task buffers, resident PackedSystemData, and host metadata/pair-group temporaries.
+  // Caller-owned public API spans (`three_center_weights_mnq` / `three_center_out_mnq` defined by
+  // `df_f12_cuda.hpp`) are external to the adapter and streamed slice-by-slice onto device memory.
+  // Pre-seeding (max_q_slab, max_c_slab, max_aux_sh_slab) with the single-shell requirement across
+  // all auxiliary shells prevents early low-L slabs from starving later high-L shells, while
+  // failing closed whenever even the single-shell minimum exceeds target_slab_bytes.
+  struct ThreeCenterLayout {
+    ArenaLayout layout{};
+    Size exp_pos{0}, rad_pos{0}, ctr_pos{0}, otab_pos{0}, atab_pos{0};
+    Size ang_pos{0}, atm_pos{0}, prm_pos{0}, pof_pos{0};
+    Size oco_pos{0}, ocs_pos{0}, ocl_pos{0}, ops_pos{0}, opl_pos{0};
+    Size psa_pos{0}, psb_pos{0}, pco_pos{0};
+    Size sac_pos[2]{0, 0};
+    Size tasks_pos[2]{0, 0};
+    Size cart_pos{0}, m2_pos{0}, m1_pos{0};
+    Size pub_pos[2]{0, 0};
+    Size nf_pos{0}, grd_pos{0};
   };
-  const Size target_slab_bytes = compute_target_slab_bytes();
+  const Size nprim = p.exponents.size();
+  const Size norb_pub_sq = checked_mul_size(Size(p.norb_pub), Size(p.norb_pub));
+  const Size norb_pub_cart = checked_mul_size(Size(p.norb_pub), Size(p.norb_cart));
+
+  auto build_layout = [&](int mx_q, int mx_c, int mx_sh) -> ThreeCenterLayout {
+    ThreeCenterLayout L{};
+    const Size pub_elems = checked_mul_size(Size(mx_q), norb_pub_sq);
+    const Size sac_elems = checked_add_size(Size(mx_sh), Size(1));
+    const Size task_elems = Forward ? Size(0) : checked_mul_size(Size(n_orb_pairs), Size(mx_sh));
+    L.exp_pos = L.layout.take<double>(nprim);
+    L.rad_pos = L.layout.take<double>(nprim);
+    L.ctr_pos = L.layout.take<double>(checked_mul_size(Size(p.nshell), Size(3)));
+    L.otab_pos = L.layout.take<double>(kMaxTransformTableSize);
+    L.atab_pos = L.layout.take<double>(kMaxTransformTableSize);
+    L.ang_pos = L.layout.take<Index>(Size(p.nshell));
+    L.atm_pos = L.layout.take<Index>(Forward ? Size(0) : Size(p.nshell));
+    L.prm_pos = L.layout.take<Index>(checked_add_size(Size(p.nshell), Size(1)));
+    L.pof_pos = L.layout.take<Index>(Size(p.nshell));
+    L.oco_pos = L.layout.take<Index>(checked_add_size(Size(n_orb_sh), Size(1)));
+    L.ocs_pos = L.layout.take<Index>(Size(p.norb_cart));
+    L.ocl_pos = L.layout.take<Index>(Size(p.norb_cart));
+    L.ops_pos = L.layout.take<Index>(Size(p.norb_pub));
+    L.opl_pos = L.layout.take<Index>(Size(p.norb_pub));
+    L.psa_pos = L.layout.take<Index>(Size(n_orb_pairs));
+    L.psb_pos = L.layout.take<Index>(Size(n_orb_pairs));
+    L.pco_pos = L.layout.take<Index>(checked_add_size(Size(n_orb_pairs), Size(1)));
+    L.sac_pos[0] = L.layout.take<Index>(sac_elems);
+    L.sac_pos[1] = L.layout.take<Index>(sac_elems);
+    L.tasks_pos[0] = L.layout.take<std::uint64_t>(task_elems);
+    L.tasks_pos[1] = L.layout.take<std::uint64_t>(task_elems);
+    L.cart_pos = L.layout.take<double>(checked_mul_size(Size(mx_c), n_pair_cart));
+    L.m2_pos = L.layout.take<double>(checked_mul_size(Size(mx_q), n_pair_cart));
+    L.m1_pos = L.layout.take<double>(checked_mul_size(Size(mx_q), norb_pub_cart));
+    L.pub_pos[0] = L.layout.take<double>(pub_elems);
+    L.pub_pos[1] = L.layout.take<double>(pub_elems);
+    L.nf_pos = L.layout.take<int>(Size(1));
+    L.grd_pos =
+        L.layout.take<double>(Forward ? Size(0) : checked_mul_size(Size(p.natoms), Size(3)));
+    return L;
+  };
+
+  auto adapter_peak_bytes = [&](int mx_q, int mx_c, int mx_sh) -> Size {
+    const ThreeCenterLayout L = build_layout(mx_q, mx_c, mx_sh);
+    const Size pub_elems = checked_mul_size(Size(mx_q), norb_pub_sq);
+    const Size sac_elems = checked_add_size(Size(mx_sh), Size(1));
+    const Size task_elems = Forward ? Size(0) : checked_mul_size(Size(n_orb_pairs), Size(mx_sh));
+    Size total = L.layout.length;
+    total = checked_add_size(
+        total, checked_mul_size(Size(2), checked_mul_size(pub_elems, sizeof(double))));
+    total = checked_add_size(total,
+                             checked_mul_size(Size(2), checked_mul_size(sac_elems, sizeof(Index))));
+    total = checked_add_size(
+        total, checked_mul_size(Size(2), checked_mul_size(task_elems, sizeof(std::uint64_t))));
+    total = checked_add_size(total, host_fixed_bytes);
+    return total;
+  };
+
+  int min_req_q = 0;
+  int min_req_c = 0;
+  for (int i = 0; i < n_aux_sh; ++i) {
+    const int lc = p.angular[n_orb_sh + i];
+    min_req_q = std::max(min_req_q, pub_size(lc, p.aux_is_sph));
+    min_req_c = std::max(min_req_c, cart_size(lc));
+  }
+  const Size min_single_shell_peak =
+      (n_aux_sh > 0) ? adapter_peak_bytes(min_req_q, min_req_c, 1) : host_fixed_bytes;
+  if (min_single_shell_peak > target_slab_bytes) {
+    if (!slab_budget.explicit_user) {
+      cache.release_buffers();
+      std::size_t live_free = 0, live_total = 0;
+      if (cudaMemGetInfo(&live_free, &live_total) == cudaSuccess) {
+        const Size auto_cap =
+            std::min<Size>(static_cast<Size>(live_free / 2), kAutoSingleShellFallbackCapBytes);
+        if (min_single_shell_peak <= auto_cap) {
+          target_slab_bytes = min_single_shell_peak;
+        }
+      }
+    }
+    if (min_single_shell_peak > target_slab_bytes) {
+      throw std::runtime_error("df_i_cuda: single auxiliary shell exceeds 3c slab memory budget (" +
+                               std::to_string(min_single_shell_peak) + " > " +
+                               std::to_string(target_slab_bytes) + " bytes)");
+    }
+  }
+
   std::vector<AuxSlab> slabs;
-  const Size bytes_per_pub_q =
-      (Size(2) * p.norb_pub * p.norb_pub + Size(p.norb_pub) * p.norb_cart + n_pair_cart) *
-      sizeof(double);
-  const Size bytes_per_cart_q = n_pair_cart * sizeof(double);
-  int max_q_slab = 0;
-  int max_c_slab = 0;
+  slabs.reserve(static_cast<std::size_t>(n_aux_sh));
+
+  int max_q_slab = min_req_q;
+  int max_c_slab = min_req_c;
+  int max_aux_sh_slab = (n_aux_sh > 0) ? 1 : 0;
   {
     int p0 = 0;
     while (p0 < n_aux_sh) {
@@ -1472,69 +1581,74 @@ bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
         const int lc = p.angular[n_orb_sh + p1];
         const int mc = pub_size(lc, p.aux_is_sph);
         const int nc = cart_size(lc);
-        const int next_q = q_cnt + mc;
-        const int next_c = c_cnt + nc;
-        const int cand_max_q = std::max(max_q_slab, next_q);
-        const int cand_max_c = std::max(max_c_slab, next_c);
-        const Size combined_bytes =
-            Size(cand_max_q) * bytes_per_pub_q + Size(cand_max_c) * bytes_per_cart_q;
-        if (combined_bytes > target_slab_bytes) {
-          if (p1 == p0) return false;
+        const int cand_mx_q = std::max(max_q_slab, q_cnt + mc);
+        const int cand_mx_c = std::max(max_c_slab, c_cnt + nc);
+        const int cand_mx_sh = std::max(max_aux_sh_slab, (p1 - p0) + 1);
+        const Size cand_peak = adapter_peak_bytes(cand_mx_q, cand_mx_c, cand_mx_sh);
+        if (cand_peak > target_slab_bytes) {
           break;
         }
-        q_cnt = next_q;
-        c_cnt = next_c;
+        q_cnt += mc;
+        c_cnt += nc;
         ++p1;
       }
+      if (p1 == p0) {
+        throw std::runtime_error("df_i_cuda: single auxiliary shell exceeds 3c slab memory budget");
+      }
+      slabs.push_back({p0, p1, p.pub_offsets[n_orb_sh + p0], q_cnt, c_cnt});
       max_q_slab = std::max(max_q_slab, q_cnt);
       max_c_slab = std::max(max_c_slab, c_cnt);
-      slabs.push_back({p0, p1, p.pub_offsets[n_orb_sh + p0], q_cnt, c_cnt});
+      max_aux_sh_slab = std::max(max_aux_sh_slab, p1 - p0);
       p0 = p1;
     }
   }
 
-  const Size nprim = p.exponents.size();
-  const Size pub_slot_elems = Size(max_q_slab) * p.norb_pub * p.norb_pub;
-  const Size sac_slot_elems = Size(n_aux_sh) + 1;
-  ArenaLayout layout;
-  const Size exp_pos = layout.take<double>(nprim);
-  const Size rad_pos = layout.take<double>(nprim);
-  const Size ctr_pos = layout.take<double>(Size(p.nshell) * 3);
-  const Size otab_pos = layout.take<double>(kMaxTransformTableSize);
-  const Size atab_pos = layout.take<double>(kMaxTransformTableSize);
-  const Size ang_pos = layout.take<Index>(p.nshell);
-  const Size atm_pos = layout.take<Index>(Forward ? 0 : p.nshell);
-  const Size prm_pos = layout.take<Index>(Size(p.nshell) + 1);
-  const Size pof_pos = layout.take<Index>(p.nshell);
-  const Size oco_pos = layout.take<Index>(Size(n_orb_sh) + 1);
-  const Size ocs_pos = layout.take<Index>(p.norb_cart);
-  const Size ocl_pos = layout.take<Index>(p.norb_cart);
-  const Size ops_pos = layout.take<Index>(p.norb_pub);
-  const Size opl_pos = layout.take<Index>(p.norb_pub);
-  const Size psa_pos = layout.take<Index>(n_orb_pairs);
-  const Size psb_pos = layout.take<Index>(n_orb_pairs);
-  const Size pco_pos = layout.take<Index>(Size(n_orb_pairs) + 1);
-  const Size sac_pos[2] = {layout.take<Index>(sac_slot_elems), layout.take<Index>(sac_slot_elems)};
-  const Size cart_pos = layout.take<double>(Size(max_c_slab) * n_pair_cart);
-  const Size m2_pos = layout.take<double>(Size(max_q_slab) * n_pair_cart);
-  const Size m1_pos = layout.take<double>(Size(max_q_slab) * p.norb_pub * p.norb_cart);
-  const Size pub_pos[2] = {layout.take<double>(pub_slot_elems),
-                           layout.take<double>(pub_slot_elems)};
-  const Size nf_pos = layout.take<int>(1);
-  const Size grd_pos = layout.take<double>(Forward ? 0 : Size(p.natoms) * 3);
+  const Size max_slab_tasks =
+      Forward ? Size(0) : checked_mul_size(Size(n_orb_pairs), Size(max_aux_sh_slab));
+  MdPairGroups pair_groups;
+  if constexpr (!Forward) {
+    pair_groups.build(static_cast<std::size_t>(n_orb_pairs), pair_sa.data(), pair_sb.data(),
+                      p.angular.data());
+  }
 
-  auto& cache = thread_3c_cache();
+  const Size pub_slot_elems = checked_mul_size(Size(max_q_slab), norb_pub_sq);
+  const Size sac_slot_elems = checked_add_size(Size(max_aux_sh_slab), Size(1));
+  const ThreeCenterLayout L = build_layout(max_q_slab, max_c_slab, max_aux_sh_slab);
+  const auto& layout = L.layout;
+  const Size exp_pos = L.exp_pos, rad_pos = L.rad_pos, ctr_pos = L.ctr_pos;
+  const Size otab_pos = L.otab_pos, atab_pos = L.atab_pos;
+  const Size ang_pos = L.ang_pos, atm_pos = L.atm_pos, prm_pos = L.prm_pos, pof_pos = L.pof_pos;
+  const Size oco_pos = L.oco_pos, ocs_pos = L.ocs_pos, ocl_pos = L.ocl_pos;
+  const Size ops_pos = L.ops_pos, opl_pos = L.opl_pos;
+  const Size psa_pos = L.psa_pos, psb_pos = L.psb_pos, pco_pos = L.pco_pos;
+  const Size sac_pos[2] = {L.sac_pos[0], L.sac_pos[1]};
+  const Size tasks_pos[2] = {L.tasks_pos[0], L.tasks_pos[1]};
+  const Size cart_pos = L.cart_pos, m2_pos = L.m2_pos, m1_pos = L.m1_pos;
+  const Size pub_pos[2] = {L.pub_pos[0], L.pub_pos[1]};
+  const Size nf_pos = L.nf_pos, grd_pos = L.grd_pos;
+
+  const Size live_with_retained = checked_add_size(
+      cache.live_bytes_if_reused(layout.length, pub_slot_elems, sac_slot_elems, max_slab_tasks),
+      host_fixed_bytes);
+  if (live_with_retained > target_slab_bytes) {
+    cache.release_buffers();
+  }
   cudaStream_t copy_stream = cache.copy_stream;
+  // Declare async H2D/D2H host staging buffers and transient device arena BEFORE
+  // the stream drain guards so any thrown exception drains both streams before buffers unwind.
+  DeviceArena tmp_arena;
   PinnedHostBuf<double> tmp_host[2];
+  PinnedHostBuf<Index> tmp_sac[2];
+  PinnedHostBuf<std::uint64_t> tmp_tasks[2];
   std::vector<double> g_tmp;
   if constexpr (!Forward) g_tmp.assign(static_cast<std::size_t>(p.natoms) * 3, 0.0);
   int nonfinite = 0;
-  DeviceArena tmp_arena;
   unsigned char* const arena_ptr = cache.acquire_arena(tmp_arena, layout.length);
   runtime::CudaStreamDrainGuard stream_guard(stream, true);
   runtime::CudaStreamDrainGuard copy_stream_guard(copy_stream, true);
   auto dbl = [&](Size pos) { return reinterpret_cast<double*>(arena_ptr + pos); };
   auto idx = [&](Size pos) { return reinterpret_cast<Index*>(arena_ptr + pos); };
+  auto u64 = [&](Size pos) { return reinterpret_cast<std::uint64_t*>(arena_ptr + pos); };
   auto i32 = [&](Size pos) { return reinterpret_cast<int*>(arena_ptr + pos); };
   auto h2d = [&](void* dst, const void* src, Size bytes) {
     if (bytes > 0)
@@ -1564,10 +1678,13 @@ bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
                "memset(grad)");
   }
 
-  Index* const h_sac[2] = {cache.acquire_sac_host(0, sac_slot_elems),
-                           cache.acquire_sac_host(1, sac_slot_elems)};
+  Index* const h_sac[2] = {cache.acquire_sac_host(0, tmp_sac[0], sac_slot_elems),
+                           cache.acquire_sac_host(1, tmp_sac[1], sac_slot_elems)};
+  std::uint64_t* const h_tasks[2] = {cache.acquire_tasks_host(0, tmp_tasks[0], max_slab_tasks),
+                                     cache.acquire_tasks_host(1, tmp_tasks[1], max_slab_tasks)};
   double* const h_slab[2] = {cache.acquire_host_slab(0, tmp_host[0], pub_slot_elems),
                              cache.acquire_host_slab(1, tmp_host[1], pub_slot_elems)};
+  const MdDeviceSlater d_slater = make_md_device_slater(fit);
 
   {
     generativeqc::f12::F12ProfileScope prof_all(Forward ? "cuda_3c_forward_kernel"
@@ -1646,6 +1763,9 @@ bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
         }
         h_sac[slot][n_slab_aux] = run_c;
 
+        const MdSlabBucketLayout bplan = pack_md_slab_buckets(
+            pair_groups, p0_shell, n_slab_aux, p.angular.data(), !kDfIsCoulombOnly, h_tasks[slot]);
+
         gather_slab_mnq_to_qmn(
             three_center_weights_mnq, h_slab[slot], static_cast<std::size_t>(p.norb_pub),
             static_cast<std::size_t>(p.naux_pub), static_cast<std::size_t>(slab.q_start),
@@ -1659,6 +1779,12 @@ bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
             cudaMemcpyAsync(idx(sac_pos[slot]), h_sac[slot], (Size(n_slab_aux) + 1) * sizeof(Index),
                             cudaMemcpyHostToDevice, copy_stream),
             "h2d(sac wgt)");
+        if (bplan.total_tasks > 0) {
+          check_cuda(cudaMemcpyAsync(u64(tasks_pos[slot]), h_tasks[slot],
+                                     Size(bplan.total_tasks) * sizeof(std::uint64_t),
+                                     cudaMemcpyHostToDevice, copy_stream),
+                     "h2d(tasks wgt)");
+        }
         check_cuda(
             cudaMemcpyAsync(dbl(pub_pos[slot]), h_slab[slot], slab_pub_elems * sizeof(double),
                             cudaMemcpyHostToDevice, copy_stream),
@@ -1684,13 +1810,13 @@ bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
         k_ao_pack_c<<<grid_c, kFlatThreads, 0, stream>>>(
             p0_shell, n_slab_aux, slab.q_start, p.aux_is_sph, n_pair_cart, idx(ang_pos),
             idx(pof_pos), idx(sac_pos[slot]), dbl(atab_pos), dbl(m2_pos), dbl(cart_pos));
+        check_cuda(cudaGetLastError(), "3c pack kernels");
 
-        dim3 grid_int(static_cast<unsigned>(n_orb_pairs), static_cast<unsigned>(n_slab_aux));
-        k_weighted_ao_slab_blocks<<<grid_int, kShellThreads, 0, stream>>>(
-            p0_shell, n_orb_pairs, n_pair_cart, op, fit, idx(psa_pos), idx(psb_pos), idx(pco_pos),
-            idx(sac_pos[slot]), idx(ang_pos), idx(atm_pos), idx(prm_pos), dbl(exp_pos),
-            dbl(rad_pos), dbl(ctr_pos), dbl(cart_pos), dbl(grd_pos));
-        check_cuda(cudaGetLastError(), "3c weighted kernels");
+        launch_md_3c_deriv_buckets<kDfIsCoulombOnly>(
+            stream, p0_shell, bplan, n_pair_cart, u64(tasks_pos[slot]), idx(psa_pos), idx(psb_pos),
+            idx(pco_pos), idx(sac_pos[slot]), idx(ang_pos), idx(atm_pos), idx(prm_pos),
+            dbl(exp_pos), dbl(rad_pos), dbl(ctr_pos), op, d_slater, dbl(cart_pos), dbl(grd_pos),
+            i32(nf_pos));
         check_cuda(cudaEventRecord(cache.ev_compute[slot], stream), "record(3c wgt compute)");
       }
     }
@@ -1720,20 +1846,24 @@ bool run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
     final_d2h.sync();
     stream_guard.disarm();
     copy_stream_guard.disarm();
-    if (nonfinite != 0) throw std::runtime_error("df_i_cuda: non-finite 3c weights");
+    if (nonfinite != 0) throw std::runtime_error("df_i_cuda: non-finite 3c weights or derivative");
     for (std::size_t k = 0; k < g_tmp.size(); ++k) {
       if (!std::isfinite(g_tmp[k])) {
         throw std::runtime_error("df_i_cuda: non-finite 3c nuclear derivative");
       }
-      grad_out[k] += g_tmp[k];
+      const double combined = grad_out[k] + g_tmp[k];
+      if (!std::isfinite(combined)) {
+        throw std::runtime_error("df_i_cuda: non-finite combined 3c nuclear derivative");
+      }
+      grad_out[k] = combined;
     }
   } else {
+    check_cuda(cudaStreamSynchronize(copy_stream), "sync(3c fwd copy final)");
     final_d2h.sync();
     stream_guard.disarm();
     copy_stream_guard.disarm();
     if (nonfinite != 0) throw std::runtime_error("df_i_cuda: non-finite 3c integral");
   }
-  return true;
 }
 
 inline DensityFittingIntegralData execute_forward_impl(int device_id,
@@ -1750,7 +1880,6 @@ inline DensityFittingIntegralData execute_forward_impl(int device_id,
   if (compute_three_center) out.three_center.assign(out.nbf * out.nbf * out.naux, 0.0);
   if (!compute_metric && !compute_three_center) return out;
 
-  bool three_center_ran_on_cuda = !compute_three_center;
   {
     runtime::CudaDeviceScope dev_scope(device_id);
     auto& cache = thread_3c_cache();
@@ -1759,21 +1888,9 @@ inline DensityFittingIntegralData execute_forward_impl(int device_id,
       run_metric_cuda<true>(p, cache.compute_stream, op, fit, nullptr, out.metric.data(), nullptr);
     }
     if (compute_three_center) {
-      three_center_ran_on_cuda = run_three_center_cuda<true>(
-          p, cache.compute_stream, op, fit, nullptr, out.three_center.data(), nullptr);
+      run_three_center_cuda<true>(p, cache.compute_stream, op, fit, nullptr,
+                                  out.three_center.data(), nullptr);
     }
-  }
-  if (!three_center_ran_on_cuda) {
-    // Explicit bounded fallback when a single auxiliary shell exceeds the VRAM slab budget.
-    // Release the unused pre-allocated output tensor first so host RAM is not held twice.
-    std::vector<double>().swap(out.three_center);
-#ifdef GQC_DF_I_OPERATOR_COULOMB
-    auto cpu_data = build_density_fitting_integrals(orbital_system, auxiliary_system, false, 0.0);
-#else
-    auto cpu_data = build_f12_density_fitting_integrals(
-        orbital_system, auxiliary_system, static_cast<GeminalProduct>(op), fit, fit, false);
-#endif
-    out.three_center = std::move(cpu_data.three_center);
   }
   return out;
 }
@@ -1796,7 +1913,6 @@ inline std::vector<double> execute_weighted_impl(int device_id, const core::Syst
   std::vector<double> grad(static_cast<std::size_t>(p.natoms) * 3, 0.0);
   if (metric_weights.empty() && three_center_weights.empty()) return grad;
 
-  bool three_center_ran_on_cuda = three_center_weights.empty();
   {
     runtime::CudaDeviceScope dev_scope(device_id);
     auto& cache = thread_3c_cache();
@@ -1806,22 +1922,9 @@ inline std::vector<double> execute_weighted_impl(int device_id, const core::Syst
                              grad.data());
     }
     if (!three_center_weights.empty()) {
-      three_center_ran_on_cuda = run_three_center_cuda<false>(
-          p, cache.compute_stream, op, fit, three_center_weights.data(), nullptr, grad.data());
+      run_three_center_cuda<false>(p, cache.compute_stream, op, fit, three_center_weights.data(),
+                                   nullptr, grad.data());
     }
-  }
-  if (!three_center_ran_on_cuda) {
-    // Explicit bounded fallback when a single auxiliary shell exceeds the VRAM slab budget.
-#ifdef GQC_DF_I_OPERATOR_COULOMB
-    const std::vector<double> zero_metric_weights(naux * naux, 0.0);
-    const std::vector<double> cpu_grad = contract_weighted_density_fitting_derivative(
-        orbital_system, auxiliary_system, zero_metric_weights, three_center_weights);
-#else
-    const std::vector<double> cpu_grad = contract_weighted_f12_density_fitting_derivative(
-        orbital_system, auxiliary_system, static_cast<GeminalProduct>(op), fit, fit, {},
-        three_center_weights);
-#endif
-    for (std::size_t k = 0; k < grad.size(); ++k) grad[k] += cpu_grad[k];
   }
   return grad;
 }

@@ -975,8 +975,9 @@ void test_cuda_df_i_shell_integrals_parity() {
       require_vec_near(fg_gpu, fg_cpu, 1.0e-10, "CUDA F12 l<=6 weighted deriv " + tag);
     }
 
-    // Multi-slab (>= 5 slabs, exercising s_idx >= 2 double-buffered async H2D/D2H ring)
-    // parity for both Forward=true and Forward=false on Coulomb & F12 geminal 3c adapters.
+    // Multi-slab (>= 4 slabs, exercising s_idx >= 2 double-buffered async H2D/D2H ring)
+    // parity for both Forward=true and Forward=false on Coulomb & F12 geminal 3c adapters
+    // under a tight valid budget where every individual auxiliary shell fits <= budget.
     {
       struct ScopedSlabCapEnv {
         bool had_prev{false};
@@ -995,7 +996,7 @@ void test_cuda_df_i_shell_integrals_parity() {
             unsetenv("GQC_DF_3C_MAX_SLAB_BYTES");
           }
         }
-      } cap_guard("1");
+      } cap_guard(repr == core::kSphericalBasis ? "1050000" : "2900000");
 
       const auto c_gpu_ms =
           integrals::build_density_fitting_integrals_cuda(0, orb, aux, true, true);
