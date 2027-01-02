@@ -24,12 +24,12 @@ namespace generativeqc::integrals {
 namespace {
 
 constexpr int kMdMaxL = 6;
-constexpr int kMdMaxOrder = 19;        // 6 + 6 + 6 + 1 (derivative order for (i, i | i))
-constexpr int kMdMaxTet = 1540;        // (20 * 21 * 22) / 6
-constexpr int kMdEcStride = 7;         // c <= 6, t' <= 6
-constexpr int kMdMaxCart = 28;         // (6 + 1) * (6 + 2) / 2
-constexpr int kMdMaxTu = 105;          // (14 * 15) / 2 for t + u <= 13
-constexpr int kMdMaxAzBz = 49;         // (6 + 1) * (6 + 1)
+constexpr int kMdMaxOrder = 19;  // 6 + 6 + 6 + 1 (derivative order for (i, i | i))
+constexpr int kMdMaxTet = 1540;  // (20 * 21 * 22) / 6
+constexpr int kMdEcStride = 7;   // c <= 6, t' <= 6
+constexpr int kMdMaxCart = 28;   // (6 + 1) * (6 + 2) / 2
+constexpr int kMdMaxTu = 105;    // (14 * 15) / 2 for t + u <= 13
+constexpr int kMdMaxAzBz = 49;   // (6 + 1) * (6 + 1)
 constexpr double kMdTwoPi52 = 34.986836655249725694;
 
 // Selective 106-bit Double-Double Boys/STG + Hermite R-table threshold for high-L off-center
@@ -94,10 +94,10 @@ constexpr MdConstTables make_md_const_tables() noexcept {
 
 __constant__ const MdConstTables kMdTab = make_md_const_tables();
 
-__constant__ const std::uint8_t kMdPairI[21] = {
-    0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4, 4, 5};
-__constant__ const std::uint8_t kMdPairJ[21] = {
-    0, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 2, 3, 4, 5, 3, 4, 5, 4, 5, 5};
+__constant__ const std::uint8_t kMdPairI[21] = {0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1,
+                                                2, 2, 2, 2, 3, 3, 3, 4, 4, 5};
+__constant__ const std::uint8_t kMdPairJ[21] = {0, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5,
+                                                2, 3, 4, 5, 3, 4, 5, 4, 5, 5};
 
 struct MdDeviceSlater {
   double exponent[6];
@@ -169,9 +169,7 @@ __device__ __forceinline__ MdDD md_dd_add(MdDD a, MdDD b) {
   return md_dd_two_sum(s.hi, e);
 }
 
-__device__ __forceinline__ MdDD md_dd_sub(MdDD a, MdDD b) {
-  return md_dd_add(a, {-b.hi, -b.lo});
-}
+__device__ __forceinline__ MdDD md_dd_sub(MdDD a, MdDD b) { return md_dd_add(a, {-b.hi, -b.lo}); }
 
 __device__ __forceinline__ MdDD md_dd_mul(MdDD a, MdDD b) {
   const MdDD p = md_dd_two_prod(a.hi, b.hi);
@@ -337,10 +335,10 @@ __device__ __forceinline__ bool md_gaussian_power_moments(int order, double t,
                       (::sqrt(seed.large_fraction) / ::sqrt(seed.largest)) * h * seed.decay;
   double power = 1.0, previous = 0.0;
   for (int n = 0; n <= order; ++n) {
-    const double v = distance_squared
-                         ? (base * ((1.5 + h * t) * power - static_cast<double>(n) * h * previous) *
-                            inverse)
-                         : (base * power);
+    const double v =
+        distance_squared
+            ? (base * ((1.5 + h * t) * power - static_cast<double>(n) * h * previous) * inverse)
+            : (base * power);
     if (!::isfinite(v)) return false;
     out[n] = v;
     previous = power;
@@ -403,9 +401,9 @@ __device__ __forceinline__ void md_build_E_1d(int la, int lb, double pa, double 
 
 // Balanced + log-space primitive prefactor builders eliminating intermediate overflow/underflow
 // (e.g., normalized s-primitives at alpha = gamma = 1e132 where inv_pref alone underflows to 0).
-__device__ __forceinline__ bool md_compute_prim_scale_2c(
-    double ra, double rc, double alpha, double gamma, double sqrt_ag, double ag_hi, double ag_lo,
-    double& out_scale) {
+__device__ __forceinline__ bool md_compute_prim_scale_2c(double ra, double rc, double alpha,
+                                                         double gamma, double sqrt_ag, double ag_hi,
+                                                         double ag_lo, double& out_scale) {
   if (ra == 0.0 || rc == 0.0) {
     out_scale = 0.0;
     return true;
@@ -415,9 +413,8 @@ __device__ __forceinline__ bool md_compute_prim_scale_2c(
     out_scale = s;
     return true;
   }
-  const double log_abs = ::log(::fabs(ra)) + ::log(::fabs(rc)) + ::log(kMdTwoPi52) -
-                         ::log(alpha) - ::log(gamma) -
-                         0.5 * (::log(ag_hi) + ::log1p(ag_lo / ag_hi));
+  const double log_abs = ::log(::fabs(ra)) + ::log(::fabs(rc)) + ::log(kMdTwoPi52) - ::log(alpha) -
+                         ::log(gamma) - 0.5 * (::log(ag_hi) + ::log1p(ag_lo / ag_hi));
   if (!::isfinite(log_abs) || log_abs > 709.78271289338397) {
     return false;
   }
@@ -427,9 +424,10 @@ __device__ __forceinline__ bool md_compute_prim_scale_2c(
   return true;
 }
 
-__device__ __forceinline__ bool md_compute_prim_scale_3c(
-    double ra, double rb, double rc, double p, double q, double sqrt_pq, double pq_hi, double pq_lo,
-    double decay, double& out_scale) {
+__device__ __forceinline__ bool md_compute_prim_scale_3c(double ra, double rb, double rc, double p,
+                                                         double q, double sqrt_pq, double pq_hi,
+                                                         double pq_lo, double decay,
+                                                         double& out_scale) {
   if (ra == 0.0 || rb == 0.0 || rc == 0.0) {
     out_scale = 0.0;
     return true;
@@ -656,8 +654,7 @@ __device__ __forceinline__ void md_prepare_prim_geminal_dd(
             v = md_dd_mul(w_dd, md_dd_mul(base, pw));
           } else {
             const MdDD inner = md_dd_sub(
-                md_dd_mul(c15_hT, pw),
-                md_dd_mul(md_dd_mul_d(h, static_cast<double>(n)), prev_pw));
+                md_dd_mul(c15_hT, pw), md_dd_mul(md_dd_mul_d(h, static_cast<double>(n)), prev_pw));
             v = md_dd_mul(w_dd, md_dd_mul(md_dd_mul(base, inner), inv));
           }
           out_hi[n] = v.hi;
@@ -694,10 +691,12 @@ __device__ __forceinline__ void md_prepare_prim_geminal_dd(
 }
 
 template <int BlockThreads>
-__device__ __forceinline__ void md_prepare_prim_coulomb(
-    int lane, int la, int lb, int lc, int order, bool need_E, double pa_x, double pa_y,
-    double pa_z, double pb_x, double pb_y, double pb_z, double ip, double iq, double T,
-    double* s_E0, double* s_E1, double* s_E2, double* s_Ec, double* s_F) {
+__device__ __forceinline__ void md_prepare_prim_coulomb(int lane, int la, int lb, int lc, int order,
+                                                        bool need_E, double pa_x, double pa_y,
+                                                        double pa_z, double pb_x, double pb_y,
+                                                        double pb_z, double ip, double iq, double T,
+                                                        double* s_E0, double* s_E1, double* s_E2,
+                                                        double* s_Ec, double* s_F) {
   if (lane == 0) {
     if (!range_detail::long_moments<double>(static_cast<unsigned>(order), T, 1.0, s_F)) {
       for (int n = 0; n <= order; ++n) s_F[n] = NAN;
@@ -716,9 +715,9 @@ __device__ __forceinline__ void md_prepare_prim_coulomb(
 
 template <int BlockThreads>
 __device__ __forceinline__ void md_prepare_prim_coulomb_dd(
-    int lane, int la, int lb, int lc, int order, bool need_E, double pa_x, double pa_y,
-    double pa_z, double pb_x, double pb_y, double pb_z, double ip, double iq, MdDD T_dd,
-    double* s_E0, double* s_E1, double* s_E2, double* s_Ec, double* s_F_hi, double* s_F_lo) {
+    int lane, int la, int lb, int lc, int order, bool need_E, double pa_x, double pa_y, double pa_z,
+    double pb_x, double pb_y, double pb_z, double ip, double iq, MdDD T_dd, double* s_E0,
+    double* s_E1, double* s_E2, double* s_Ec, double* s_F_hi, double* s_F_lo) {
   if (lane == 0) {
     if (!md_boys_dd(order, T_dd, s_F_hi, s_F_lo)) {
       for (int n = 0; n <= order; ++n) {
@@ -790,12 +789,14 @@ __device__ __forceinline__ double* md_build_R_table(int lane, int M, double pc_x
   return buf0;
 }
 
-// Parallel 106-bit DD McMurchie-Davidson R_{t,u,v}^{(0)} builder (always lands FP64 R in phase1_buf).
+// Parallel 106-bit DD McMurchie-Davidson R_{t,u,v}^{(0)} builder (always lands FP64 R in
+// phase1_buf).
 template <int BlockThreads>
-__device__ __forceinline__ double* md_build_R_table_dd(
-    int lane, int M, double pc_x, double pc_y, double pc_z, double neg2rho, double scale,
-    const double* F_hi, const double* F_lo, double* s_pow_hi, double* s_pow_lo,
-    double* phase1_buf, std::size_t r_stride) {
+__device__ __forceinline__ double* md_build_R_table_dd(int lane, int M, double pc_x, double pc_y,
+                                                       double pc_z, double neg2rho, double scale,
+                                                       const double* F_hi, const double* F_lo,
+                                                       double* s_pow_hi, double* s_pow_lo,
+                                                       double* phase1_buf, std::size_t r_stride) {
   double* b0_hi = phase1_buf;
   double* b0_lo = phase1_buf + r_stride;
   double* b1_hi = phase1_buf + 2 * r_stride;
@@ -831,24 +832,21 @@ __device__ __forceinline__ double* md_build_R_table_dd(
         val = md_dd_mul_d({prev_hi[i1], prev_lo[i1]}, pc_x);
         if (t > 1) {
           const int i2 = md_tuv_idx(t - 2, u, v);
-          val = md_dd_add(val,
-                          md_dd_mul_d({prev_hi[i2], prev_lo[i2]}, static_cast<double>(t - 1)));
+          val = md_dd_add(val, md_dd_mul_d({prev_hi[i2], prev_lo[i2]}, static_cast<double>(t - 1)));
         }
       } else if (u > 0) {
         const int i1 = md_tuv_idx(0, u - 1, v);
         val = md_dd_mul_d({prev_hi[i1], prev_lo[i1]}, pc_y);
         if (u > 1) {
           const int i2 = md_tuv_idx(0, u - 2, v);
-          val = md_dd_add(val,
-                          md_dd_mul_d({prev_hi[i2], prev_lo[i2]}, static_cast<double>(u - 1)));
+          val = md_dd_add(val, md_dd_mul_d({prev_hi[i2], prev_lo[i2]}, static_cast<double>(u - 1)));
         }
       } else {
         const int i1 = md_tuv_idx(0, 0, v - 1);
         val = md_dd_mul_d({prev_hi[i1], prev_lo[i1]}, pc_z);
         if (v > 1) {
           const int i2 = md_tuv_idx(0, 0, v - 2);
-          val = md_dd_add(val,
-                          md_dd_mul_d({prev_hi[i2], prev_lo[i2]}, static_cast<double>(v - 1)));
+          val = md_dd_add(val, md_dd_mul_d({prev_hi[i2], prev_lo[i2]}, static_cast<double>(v - 1)));
         }
       }
       next_hi[idx] = val.hi;
@@ -998,8 +996,8 @@ inline void ensure_md_dyn_shmem(KernelPtr kernel, std::size_t bytes) {
                              cudaGetErrorString(qst));
   }
   if (bytes <= static_cast<std::size_t>(attr.maxDynamicSharedSizeBytes)) return;
-  const cudaError_t st = cudaFuncSetAttribute(
-      kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes));
+  const cudaError_t st = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                              static_cast<int>(bytes));
   if (st != cudaSuccess) {
     throw std::runtime_error(std::string("df_i_md_cuda: cudaFuncSetAttribute(shmem=") +
                              std::to_string(bytes) + "): " + cudaGetErrorString(st));
@@ -1027,8 +1025,10 @@ __device__ __forceinline__ void md_contract_weighted_from_Jc(
     int lo = 0, hi = n_azbz;
     while (lo + 1 < hi) {
       const int mid = (lo + hi) >> 1;
-      if (s_vz0_off[mid] <= idx) lo = mid;
-      else hi = mid;
+      if (s_vz0_off[mid] <= idx)
+        lo = mid;
+      else
+        hi = mid;
     }
     const int tu = idx - s_vz0_off[lo];
     const int az = lo / z_stride;
@@ -1279,8 +1279,8 @@ __global__ void __launch_bounds__(BlockThreads) k_md_3c_deriv_bucket(
   const double abx = Ax - Bx, aby = Ay - By, abz = Az - Bz;
   const double ab2 = abx * abx + aby * aby + abz * abz;
   if (!::isfinite(ab2) || !::isfinite(Ax) || !::isfinite(Ay) || !::isfinite(Az) ||
-      !::isfinite(Bx) || !::isfinite(By) || !::isfinite(Bz) || !::isfinite(Cx) ||
-      !::isfinite(Cy) || !::isfinite(Cz)) {
+      !::isfinite(Bx) || !::isfinite(By) || !::isfinite(Bz) || !::isfinite(Cx) || !::isfinite(Cy) ||
+      !::isfinite(Cz)) {
     if (lane == 0 && d_nonfinite != nullptr) atomicExch(d_nonfinite, 1);
     return;
   }
@@ -1352,14 +1352,13 @@ __global__ void __launch_bounds__(BlockThreads) k_md_3c_deriv_bucket(
         if (use_dd) {
           const MdDD T_dd = md_dd_mul({rho, 0.0}, md_dd_pc2(pc_x, pc_y, pc_z));
           if constexpr (IsCoulombOnly) {
-            md_prepare_prim_coulomb_dd<BlockThreads>(lane, la, lb, lc, M, need_E, pa_x, pa_y,
-                                                     pa_z, pb_x, pb_y, pb_z, ip, iq, T_dd, s_E0,
-                                                     s_E1, s_E2, s_Ec, s_F, s_F_lo);
+            md_prepare_prim_coulomb_dd<BlockThreads>(lane, la, lb, lc, M, need_E, pa_x, pa_y, pa_z,
+                                                     pb_x, pb_y, pb_z, ip, iq, T_dd, s_E0, s_E1,
+                                                     s_E2, s_Ec, s_F, s_F_lo);
           } else {
-            md_prepare_prim_geminal_dd<BlockThreads>(lane, la, lb, lc, M, op, need_E, pa_x,
-                                                     pa_y, pa_z, pb_x, pb_y, pb_z, ip, iq, rho,
-                                                     T_dd, slater, s_E0, s_E1, s_E2, s_Ec, s_R0,
-                                                     s_F, s_F_lo);
+            md_prepare_prim_geminal_dd<BlockThreads>(
+                lane, la, lb, lc, M, op, need_E, pa_x, pa_y, pa_z, pb_x, pb_y, pb_z, ip, iq, rho,
+                T_dd, slater, s_E0, s_E1, s_E2, s_Ec, s_R0, s_F, s_F_lo);
           }
         } else {
           if constexpr (IsCoulombOnly) {
@@ -1367,19 +1366,19 @@ __global__ void __launch_bounds__(BlockThreads) k_md_3c_deriv_bucket(
                                                   pb_x, pb_y, pb_z, ip, iq, T, s_E0, s_E1, s_E2,
                                                   s_Ec, s_F);
           } else {
-            md_prepare_prim_geminal<BlockThreads>(lane, la, lb, lc, M, op, need_E, pa_x, pa_y,
-                                                  pa_z, pb_x, pb_y, pb_z, ip, iq, rho, T, slater,
-                                                  s_E0, s_E1, s_E2, s_Ec, s_R0, s_F);
+            md_prepare_prim_geminal<BlockThreads>(lane, la, lb, lc, M, op, need_E, pa_x, pa_y, pa_z,
+                                                  pb_x, pb_y, pb_z, ip, iq, rho, T, slater, s_E0,
+                                                  s_E1, s_E2, s_Ec, s_R0, s_F);
           }
         }
         e_ready = true;
 
-        const double* R = use_dd ? md_build_R_table_dd<BlockThreads>(
-                                       lane, M, pc_x, pc_y, pc_z, -2.0 * rho, scale, s_F, s_F_lo,
-                                       s_pow_n, s_pow_lo, s_R0, sh.r_stride)
-                                 : md_build_R_table<BlockThreads>(
-                                       lane, M, pc_x, pc_y, pc_z, -2.0 * rho, scale, s_F, s_pow_n,
-                                       s_R0, s_R1);
+        const double* R =
+            use_dd ? md_build_R_table_dd<BlockThreads>(lane, M, pc_x, pc_y, pc_z, -2.0 * rho, scale,
+                                                       s_F, s_F_lo, s_pow_n, s_pow_lo, s_R0,
+                                                       sh.r_stride)
+                   : md_build_R_table<BlockThreads>(lane, M, pc_x, pc_y, pc_z, -2.0 * rho, scale,
+                                                    s_F, s_pow_n, s_R0, s_R1);
 
         for (int c = 0; c < nc; ++c) {
           if ((c_mask & (1u << c)) == 0u) continue;
@@ -1429,14 +1428,17 @@ __global__ void __launch_bounds__(BlockThreads) k_md_3c_deriv_bucket(
 // ============================================================================
 
 template <bool IsCoulombOnly>
-__global__ void __launch_bounds__(64) k_md_metric_deriv(
-    std::uint64_t n_pairs, const std::int32_t* __restrict__ pair_sa,
-    const std::int32_t* __restrict__ pair_sc, const std::int32_t* __restrict__ pair_cart_offsets,
-    const std::int32_t* __restrict__ angular, const std::int32_t* __restrict__ atom,
-    const std::int32_t* __restrict__ prim_offsets, const double* __restrict__ exponents,
-    const double* __restrict__ radial, const double* __restrict__ centers, int op,
-    MdDeviceSlater slater, std::size_t r_elems, const double* __restrict__ w_cart,
-    double* __restrict__ d_grad, int* __restrict__ d_nonfinite) {
+__global__ void __launch_bounds__(64)
+    k_md_metric_deriv(std::uint64_t n_pairs, const std::int32_t* __restrict__ pair_sa,
+                      const std::int32_t* __restrict__ pair_sc,
+                      const std::int32_t* __restrict__ pair_cart_offsets,
+                      const std::int32_t* __restrict__ angular,
+                      const std::int32_t* __restrict__ atom,
+                      const std::int32_t* __restrict__ prim_offsets,
+                      const double* __restrict__ exponents, const double* __restrict__ radial,
+                      const double* __restrict__ centers, int op, MdDeviceSlater slater,
+                      std::size_t r_elems, const double* __restrict__ w_cart,
+                      double* __restrict__ d_grad, int* __restrict__ d_nonfinite) {
   extern __shared__ double dyn_mem[];
   __shared__ double s_F[kMdMaxOrder + 1];
   __shared__ double s_F_lo[kMdMaxOrder + 1];
@@ -1545,9 +1547,9 @@ __global__ void __launch_bounds__(64) k_md_metric_deriv(
           }
           __syncthreads();
         } else {
-          md_prepare_prim_geminal_dd<64>(lane, 0, 0, lc, M, op, false, 0.0, 0.0, 0.0, 0.0, 0.0,
-                                         0.0, ip, iq, rho, T_dd, slater, nullptr, nullptr, nullptr,
-                                         s_Ec, s_R0, s_F, s_F_lo);
+          md_prepare_prim_geminal_dd<64>(lane, 0, 0, lc, M, op, false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                         ip, iq, rho, T_dd, slater, nullptr, nullptr, nullptr, s_Ec,
+                                         s_R0, s_F, s_F_lo);
         }
       } else {
         if constexpr (IsCoulombOnly) {
@@ -1561,16 +1563,16 @@ __global__ void __launch_bounds__(64) k_md_metric_deriv(
           __syncthreads();
         } else {
           md_prepare_prim_geminal<64>(lane, 0, 0, lc, M, op, false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                                      ip, iq, rho, T, slater, nullptr, nullptr, nullptr, s_Ec,
-                                      s_R0, s_F);
+                                      ip, iq, rho, T, slater, nullptr, nullptr, nullptr, s_Ec, s_R0,
+                                      s_F);
         }
       }
 
-      const double* R = use_dd ? md_build_R_table_dd<64>(lane, M, pc_x, pc_y, pc_z, -2.0 * rho,
-                                                         scale, s_F, s_F_lo, s_pow_n, s_pow_lo,
-                                                         s_R0, r_elems)
-                               : md_build_R_table<64>(lane, M, pc_x, pc_y, pc_z, -2.0 * rho, scale,
-                                                      s_F, s_pow_n, s_R0, s_R1);
+      const double* R = use_dd
+                            ? md_build_R_table_dd<64>(lane, M, pc_x, pc_y, pc_z, -2.0 * rho, scale,
+                                                      s_F, s_F_lo, s_pow_n, s_pow_lo, s_R0, r_elems)
+                            : md_build_R_table<64>(lane, M, pc_x, pc_y, pc_z, -2.0 * rho, scale,
+                                                   s_F, s_pow_n, s_R0, s_R1);
       for (int idx = lane; idx < ncart; idx += 64) {
         const double w = wp[idx];
         if (w == 0.0) continue;

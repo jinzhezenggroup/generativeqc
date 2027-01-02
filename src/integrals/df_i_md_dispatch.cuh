@@ -104,8 +104,7 @@ inline MdSlabBucketLayout pack_md_slab_buckets(const MdPairGroups& groups, int p
   const std::size_t n2 = groups.pair_ids[2].size();
   plan.counts[0] = n_aux_for_grp[0] * n0;
   plan.counts[1] = n_aux_for_grp[0] * n1 + n_aux_for_grp[1] * (n0 + n1);
-  plan.counts[2] =
-      (n_aux_for_grp[0] + n_aux_for_grp[1]) * n2 + n_aux_for_grp[2] * (n0 + n1 + n2);
+  plan.counts[2] = (n_aux_for_grp[0] + n_aux_for_grp[1]) * n2 + n_aux_for_grp[2] * (n0 + n1 + n2);
   plan.offsets[0] = 0;
   plan.offsets[1] = plan.counts[0];
   plan.offsets[2] = plan.offsets[1] + plan.counts[1];
@@ -193,12 +192,14 @@ inline void launch_md_3c_deriv_buckets(
 }
 
 template <bool IsCoulombOnly>
-inline void launch_md_metric_deriv(
-    cudaStream_t stream, std::size_t n_pairs, int max_aux_l, const std::int32_t* d_pair_sa,
-    const std::int32_t* d_pair_sc, const std::int32_t* d_pair_cart_off,
-    const std::int32_t* d_angular, const std::int32_t* d_atom, const std::int32_t* d_prim_off,
-    const double* d_exp, const double* d_rad, const double* d_ctr, int op,
-    const MdDeviceSlater& slater, const double* d_w_cart, double* d_grad, int* d_nonfinite) {
+inline void launch_md_metric_deriv(cudaStream_t stream, std::size_t n_pairs, int max_aux_l,
+                                   const std::int32_t* d_pair_sa, const std::int32_t* d_pair_sc,
+                                   const std::int32_t* d_pair_cart_off,
+                                   const std::int32_t* d_angular, const std::int32_t* d_atom,
+                                   const std::int32_t* d_prim_off, const double* d_exp,
+                                   const double* d_rad, const double* d_ctr, int op,
+                                   const MdDeviceSlater& slater, const double* d_w_cart,
+                                   double* d_grad, int* d_nonfinite) {
   if (n_pairs == 0) return;
   const int max_M = 2 * max_aux_l + 1;
   int r_elems = md_tet_count(max_M + 1);

@@ -47,8 +47,7 @@ constexpr Size kMaxSlabTotalBytes = Size(6144) << 20;
 constexpr Size kAutoSingleShellFallbackCapBytes = Size(12288) << 20;
 constexpr Size kRetainedArenaCapBytes = Size(64) << 20;
 constexpr Size kRetainedPinnedCapBytes = Size(64) << 20;
-static_assert(kMaxSlabTotalBytes >= (Size(6144) << 20),
-              "default 3c slab cap must be >= 6 GiB");
+static_assert(kMaxSlabTotalBytes >= (Size(6144) << 20), "default 3c slab cap must be >= 6 GiB");
 
 #ifdef GQC_DF_I_OPERATOR_COULOMB
 constexpr bool kDfIsCoulombOnly = true;
@@ -100,8 +99,8 @@ inline SlabBudget compute_target_slab_budget() {
   if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
     return {kMinSlabTotalBytes, kMinSlabTotalBytes, false};
   }
-  const Size target = std::clamp<Size>(static_cast<Size>(free_bytes / 4), kMinSlabTotalBytes,
-                                       kMaxSlabTotalBytes);
+  const Size target =
+      std::clamp<Size>(static_cast<Size>(free_bytes / 4), kMinSlabTotalBytes, kMaxSlabTotalBytes);
   const Size fallback_cap = std::max(
       target, std::min<Size>(static_cast<Size>(free_bytes / 2), kAutoSingleShellFallbackCapBytes));
   return {target, fallback_cap, false};
@@ -1336,7 +1335,8 @@ void run_metric_cuda(const PackedSystemData& p, cudaStream_t stream, int op,
         "d2h(nf)");
     check_cuda(cudaStreamSynchronize(stream), "sync(metric weighted)");
     stream_guard.disarm();
-    if (nonfinite != 0) throw std::runtime_error("df_i_cuda: non-finite metric weights or derivative");
+    if (nonfinite != 0)
+      throw std::runtime_error("df_i_cuda: non-finite metric weights or derivative");
     for (std::size_t k = 0; k < g_tmp.size(); ++k) {
       if (!std::isfinite(g_tmp[k])) {
         throw std::runtime_error("df_i_cuda: non-finite metric nuclear derivative");
@@ -1403,9 +1403,8 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
       Size auto_cap = slab_budget.auto_fallback_cap_bytes;
       std::size_t live_free = 0, live_total = 0;
       if (cudaMemGetInfo(&live_free, &live_total) == cudaSuccess) {
-        auto_cap = std::max(
-            target_slab_bytes,
-            std::min<Size>(static_cast<Size>(live_free / 2), kAutoSingleShellFallbackCapBytes));
+        auto_cap = std::max(target_slab_bytes, std::min<Size>(static_cast<Size>(live_free / 2),
+                                                              kAutoSingleShellFallbackCapBytes));
       }
       if (host_fixed_bytes <= auto_cap) {
         target_slab_bytes = host_fixed_bytes;
@@ -1489,8 +1488,7 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
     ThreeCenterLayout L{};
     const Size pub_elems = checked_mul_size(Size(mx_q), norb_pub_sq);
     const Size sac_elems = checked_add_size(Size(mx_sh), Size(1));
-    const Size task_elems =
-        Forward ? Size(0) : checked_mul_size(Size(n_orb_pairs), Size(mx_sh));
+    const Size task_elems = Forward ? Size(0) : checked_mul_size(Size(n_orb_pairs), Size(mx_sh));
     L.exp_pos = L.layout.take<double>(nprim);
     L.rad_pos = L.layout.take<double>(nprim);
     L.ctr_pos = L.layout.take<double>(checked_mul_size(Size(p.nshell), Size(3)));
@@ -1518,8 +1516,8 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
     L.pub_pos[0] = L.layout.take<double>(pub_elems);
     L.pub_pos[1] = L.layout.take<double>(pub_elems);
     L.nf_pos = L.layout.take<int>(Size(1));
-    L.grd_pos = L.layout.take<double>(
-        Forward ? Size(0) : checked_mul_size(Size(p.natoms), Size(3)));
+    L.grd_pos =
+        L.layout.take<double>(Forward ? Size(0) : checked_mul_size(Size(p.natoms), Size(3)));
     return L;
   };
 
@@ -1527,13 +1525,12 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
     const ThreeCenterLayout L = build_layout(mx_q, mx_c, mx_sh);
     const Size pub_elems = checked_mul_size(Size(mx_q), norb_pub_sq);
     const Size sac_elems = checked_add_size(Size(mx_sh), Size(1));
-    const Size task_elems =
-        Forward ? Size(0) : checked_mul_size(Size(n_orb_pairs), Size(mx_sh));
+    const Size task_elems = Forward ? Size(0) : checked_mul_size(Size(n_orb_pairs), Size(mx_sh));
     Size total = L.layout.length;
     total = checked_add_size(
         total, checked_mul_size(Size(2), checked_mul_size(pub_elems, sizeof(double))));
-    total = checked_add_size(
-        total, checked_mul_size(Size(2), checked_mul_size(sac_elems, sizeof(Index))));
+    total = checked_add_size(total,
+                             checked_mul_size(Size(2), checked_mul_size(sac_elems, sizeof(Index))));
     total = checked_add_size(
         total, checked_mul_size(Size(2), checked_mul_size(task_elems, sizeof(std::uint64_t))));
     total = checked_add_size(total, host_fixed_bytes);
@@ -1562,10 +1559,9 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
       }
     }
     if (min_single_shell_peak > target_slab_bytes) {
-      throw std::runtime_error(
-          "df_i_cuda: single auxiliary shell exceeds 3c slab memory budget (" +
-          std::to_string(min_single_shell_peak) + " > " + std::to_string(target_slab_bytes) +
-          " bytes)");
+      throw std::runtime_error("df_i_cuda: single auxiliary shell exceeds 3c slab memory budget (" +
+                               std::to_string(min_single_shell_peak) + " > " +
+                               std::to_string(target_slab_bytes) + " bytes)");
     }
   }
 
@@ -1767,9 +1763,8 @@ void run_three_center_cuda(const PackedSystemData& p, cudaStream_t stream, int o
         }
         h_sac[slot][n_slab_aux] = run_c;
 
-        const MdSlabBucketLayout bplan =
-            pack_md_slab_buckets(pair_groups, p0_shell, n_slab_aux, p.angular.data(),
-                                 !kDfIsCoulombOnly, h_tasks[slot]);
+        const MdSlabBucketLayout bplan = pack_md_slab_buckets(
+            pair_groups, p0_shell, n_slab_aux, p.angular.data(), !kDfIsCoulombOnly, h_tasks[slot]);
 
         gather_slab_mnq_to_qmn(
             three_center_weights_mnq, h_slab[slot], static_cast<std::size_t>(p.norb_pub),
