@@ -8,7 +8,7 @@ from threading import RLock
 from types import SimpleNamespace
 
 import pytest
-from generativeqc._stationary_cuda import _grid_metric_delta
+from generativeqc._stationary_cuda_prepared import _grid_metric_delta
 from generativeqc_compiler.dft.cuda import CudaGrid, _AoGridWork
 
 ROOT = Path(__file__).resolve().parents[2]

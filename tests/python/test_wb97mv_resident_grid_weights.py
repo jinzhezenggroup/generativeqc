@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 JOIN = (ROOT / "python/generativeqc/_stationary_nonlocal_cuda.py").read_text()
-SCHEDULER = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+SCHEDULER = (ROOT / "python/generativeqc/_stationary_cuda_sources.py").read_text()
 NATIVE = (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text()
 
 

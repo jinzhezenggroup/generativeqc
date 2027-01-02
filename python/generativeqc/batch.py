@@ -1772,10 +1772,10 @@ class PreparedBatch:
             composite_stationary_aot_profile,
             requires_composite_stationary_cuda,
         )
-        from ._stationary_cuda import (
+        from ._stationary_cuda import complete_rks_cuda_gradient_diagnostic
+        from ._stationary_cuda_prepared import (
             PreparedStationaryCudaExecution,
             PreparedStationaryCudaTopologyMismatch,
-            complete_rks_cuda_gradient_diagnostic,
         )
 
         calculator = self._calculator

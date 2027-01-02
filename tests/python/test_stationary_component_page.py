@@ -11,7 +11,8 @@ import pytest
 
 def _owner(capacity: int, work_budget: int) -> typing.Any:
     """Build an owner with signed ragged components and non-local artifact kinds."""
-    from generativeqc._stationary_cuda import _component_domain, _CudaSources
+    from generativeqc._stationary_cuda_policies import _component_domain
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc_compiler.integral.first_derivative_schedule import (
         derivative_requests,
     )
@@ -65,7 +66,7 @@ def _owner(capacity: int, work_budget: int) -> typing.Any:
 
 def test_native_ao_task_borrow_converts_ionic_charges() -> None:
     from generative_compiler.common.runtime_domain import RuntimeTaskDomain
-    from generativeqc._stationary_cuda import (
+    from generativeqc._stationary_cuda_policies import (
         _BoundedStationaryTaskExecutor,
         _OrderedAoTaskInput,
     )

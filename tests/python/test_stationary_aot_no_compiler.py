@@ -11,7 +11,13 @@ import pytest
 from _stationary_artifact_test_support import stationary_route
 from conftest import cuda_force_limits_query
 from generative_compiler.common.cuda_target import cuda_target_info
-from generativeqc import _dft_gradient, _native, _stationary_cuda
+from generativeqc import (
+    _dft_gradient,
+    _native,
+    _stationary_cuda,
+    _stationary_cuda_planning,
+    _stationary_cuda_prepared,
+)
 from generativeqc._snapshot_grid_cache import SnapshotGridCache
 from generativeqc.batch import PreparedBatch
 from generativeqc_compiler import dft
@@ -32,7 +38,10 @@ def test_gpu_qualification_guards_bind_current_source_owners(
     for guarded in (
         batch._stationary_cuda_compiler,
         _stationary_cuda.compile_stationary_cuda,
-        _stationary_cuda.cached_derivative_cuda_source,
+        _stationary_cuda_planning.compile_stationary_cuda,
+        _stationary_cuda_planning.cached_derivative_cuda_source,
+        _stationary_cuda_prepared.compile_stationary_cuda,
+        _stationary_cuda_prepared.cached_derivative_cuda_source,
         first_derivative_schedule.emit_first_derivative_cuda,
         first_derivative_schedule.derivative_cuda_sources,
         stationary_cuda.emit_stationary_wrapper_cuda,
@@ -116,9 +125,18 @@ def test_stationary_artifact_route_keeps_source_emission_lazy(
         )
         raise Selected
 
-    monkeypatch.setattr(_stationary_cuda, "cached_derivative_cuda_source", emit)
+    monkeypatch.setattr(
+        _stationary_cuda_planning, "cached_derivative_cuda_source", emit
+    )
+    monkeypatch.setattr(
+        _stationary_cuda_prepared, "cached_derivative_cuda_source", emit
+    )
     monkeypatch.setattr(_stationary_cuda, "compile_stationary_cuda", compile_source)
+    monkeypatch.setattr(
+        _stationary_cuda_prepared, "compile_stationary_cuda", compile_source
+    )
     monkeypatch.setattr(_stationary_cuda, "load_stationary_aot_artifact", load)
+    monkeypatch.setattr(_stationary_cuda_prepared, "load_stationary_aot_artifact", load)
     with pytest.raises(Selected):
         probe.run(aot=aot, ecp=ecp)
     assert bool(emitted) is (expected_jit and materialize)
@@ -140,6 +158,9 @@ def test_missing_stationary_package_fails_without_jit_fallback(
         raise FileNotFoundError("missing packaged stationary CUDA artifact")
 
     monkeypatch.setattr(_stationary_cuda, "load_stationary_aot_artifact", missing)
+    monkeypatch.setattr(
+        _stationary_cuda_prepared, "load_stationary_aot_artifact", missing
+    )
     with pytest.raises(FileNotFoundError, match="missing packaged"):
         probe.run(aot=True)
 

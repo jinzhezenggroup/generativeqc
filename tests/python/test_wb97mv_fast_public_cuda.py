@@ -14,7 +14,8 @@ from generativeqc import (
     PrecisionCalculator,
     PrecisionPolicy,
 )
-from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_policies as policies
+from generativeqc import _stationary_cuda_sources as sources
 from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 from generativeqc.force_aware_numerics import TargetErrorBudget
 from test_dft_complete_cuda import no_cpu_derivatives
@@ -169,7 +170,7 @@ def test_missing_optional_capability_audits_strict(
     symbol = (
         "__init__" if during_construction else "geometry_molecular_resident_weights"
     )
-    original = getattr(runtime._CudaSources, symbol)
+    original = getattr(sources._CudaSources, symbol)
 
     def missing(owner: Any, *args: Any, **kwargs: Any) -> Any:
         selected = (
@@ -178,12 +179,12 @@ def test_missing_optional_capability_audits_strict(
             else owner.fp32_geometry_requested
         )
         if selected:
-            raise runtime._Fp32GeometryUnavailable(
+            raise policies._Fp32GeometryUnavailable(
                 "injected optional composite transport"
             )
         return original(owner, *args, **kwargs)
 
-    monkeypatch.setattr(runtime._CudaSources, symbol, missing)
+    monkeypatch.setattr(sources._CudaSources, symbol, missing)
     calculator = PrecisionCalculator(policy="fast", **options())
     try:
         result = calculator.singlepoint(benchmark_cases()[CASE].atoms)
@@ -207,7 +208,7 @@ def test_retry_failed_peer_and_energy_evidence_lifetime(
     pytest.importorskip("pyscf")
     case = benchmark_cases()[CASE]
     expected = independent_reference(CASE)
-    original = runtime._CudaSources._call
+    original = sources._CudaSources._call
     injected = False
 
     def call(owner: Any, symbol: str, *args: Any) -> Any:
@@ -222,7 +223,7 @@ def test_retry_failed_peer_and_energy_evidence_lifetime(
             raise ArithmeticError("injected after enqueued composite geometry")
         return original(owner, symbol, *args)
 
-    monkeypatch.setattr(runtime._CudaSources, "_call", call)
+    monkeypatch.setattr(sources._CudaSources, "_call", call)
     calculator = PrecisionCalculator(policy="fast", **options())
     try:
         with calculator.prepare_batch([case.atoms, case.atoms]) as batch:

@@ -36,7 +36,7 @@ def test_native_wb97mv_pairs_stationary_one_electron_sources() -> None:
 
 def test_wb97mv_geometry_layout_admits_f_without_spdf_integral_schedule() -> None:
     """WB97M-V geometry composition must not require the generic SPD inventory."""
-    from generativeqc._stationary_cuda import _layout
+    from generativeqc._stationary_cuda_policies import _layout
 
     packed = np.zeros(3 + 2 + 16, dtype=np.float64)
     packed[3:5] = (1.0, 1.0)
@@ -160,7 +160,7 @@ def test_cuda_geometry_only_f_nuclear_pair(tmp_path: Path) -> None:
     assert os.environ.get("SLURM_JOB_ID"), "real GPU tests require Slurm"
     from generative_compiler.common.cuda_adapter import CudaCompilerAdapter
     from generative_compiler.common.cuda_target import cuda_target_info
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc.profiles import find_nvcc
     from generativeqc_compiler.dft import NativeAO
     from generativeqc_compiler.integral.first_derivative_native import (

@@ -15,7 +15,8 @@ from generativeqc import (
     PrecisionCalculator,
     PrecisionPolicy,
 )
-from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_policies as policies
+from generativeqc import _stationary_cuda_sources as sources
 from generativeqc.accuracy import ObservableTarget, TargetAccuracy
 from generativeqc.force_aware_numerics import TargetErrorBudget
 from test_df_fast_candidate_cuda import auxiliary_bases as spherical_auxiliary_bases
@@ -263,15 +264,15 @@ def test_public_fitted_missing_capability_audits_strict_result(
     case_name = "water-def2-svp-spherical"
     case = benchmark_cases()[case_name]
     calculator = PrecisionCalculator(**options(case_name, "PBE0"), policy="fast")
-    original = runtime._CudaSources.geometry_molecular_resident_weights
+    original = sources._CudaSources.geometry_molecular_resident_weights
 
     def unavailable(owner: Any, *args: Any, **kwargs: Any) -> Any:
         if owner.fp32_geometry_requested:
-            raise runtime._Fp32GeometryUnavailable("injected absent mixed transport")
+            raise policies._Fp32GeometryUnavailable("injected absent mixed transport")
         return original(owner, *args, **kwargs)
 
     monkeypatch.setattr(
-        runtime._CudaSources, "geometry_molecular_resident_weights", unavailable
+        sources._CudaSources, "geometry_molecular_resident_weights", unavailable
     )
     try:
         result = calculator.singlepoint(case.atoms)
@@ -300,7 +301,7 @@ def test_public_fitted_retry_and_batch_evidence_lifetime(
     _, auxiliary = auxiliary_bases(case)
     oracle = reference(case_name, GRID, 4, auxiliary_basis=auxiliary)
     calculator = PrecisionCalculator(**options(case_name, "PBE0"), policy="fast")
-    original_call = runtime._CudaSources._call
+    original_call = sources._CudaSources._call
     injected = False
 
     def call(owner: Any, symbol: str, *args: Any) -> Any:
@@ -315,7 +316,7 @@ def test_public_fitted_retry_and_batch_evidence_lifetime(
             raise ArithmeticError("injected after public DF mixed submission")
         return original_call(owner, symbol, *args)
 
-    monkeypatch.setattr(runtime._CudaSources, "_call", call)
+    monkeypatch.setattr(sources._CudaSources, "_call", call)
     try:
         recovered = calculator.singlepoint(case.atoms)
         assert injected

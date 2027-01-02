@@ -3,9 +3,11 @@
 from types import SimpleNamespace
 
 import pytest
-from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_policies as policies
+from generativeqc import _stationary_cuda_prepared as prepared
 from generativeqc_compiler.integral.first_derivative_schedule import (
     COMPONENT_LABELS,
+    CUDA_REQUESTS_PER_UNIT,
     derivative_requests,
 )
 from generativeqc_compiler.method.stationary_cuda import (
@@ -66,7 +68,7 @@ def test_demand_requires_explicit_booleans(flag: str) -> None:
 def test_ordinary_layout_still_rejects_f_shells_before_projection() -> None:
     basis = SimpleNamespace(shells=(SimpleNamespace(angular_momentum=3),))
     with pytest.raises(NotImplementedError, match="s/p/d"):
-        runtime._layout(basis)
+        policies._layout(basis)
 
 
 @pytest.mark.parametrize("pruned", (False, True))
@@ -78,10 +80,10 @@ def test_prepared_jit_emits_only_admitted_roots(
     class CompilationReached(Exception):
         pass
 
-    owner = runtime.PreparedStationaryCudaExecution()
+    owner = prepared.PreparedStationaryCudaExecution()
     monkeypatch.setattr(owner, "_request", lambda **_: None)
     monkeypatch.setattr(
-        runtime, "_layout", lambda _: (None, None, ((("xx", 1.0),),), None)
+        prepared, "_layout", lambda _: (None, None, ((("xx", 1.0),),), None)
     )
     requests = (("nuclear", ()),)
 
@@ -109,12 +111,12 @@ def test_prepared_jit_emits_only_admitted_roots(
         source, _ = provider()
         assert source == ("nuclear-only" if pruned else ("component-shard",))
         assert options["primitive_shard_width"] == (
-            None if pruned else runtime.CUDA_REQUESTS_PER_UNIT
+            None if pruned else CUDA_REQUESTS_PER_UNIT
         )
         raise CompilationReached
 
-    monkeypatch.setattr(runtime, "cached_derivative_cuda_source", cached_source)
-    monkeypatch.setattr(runtime, "compile_stationary_cuda", compile_source)
+    monkeypatch.setattr(prepared, "cached_derivative_cuda_source", cached_source)
+    monkeypatch.setattr(prepared, "compile_stationary_cuda", compile_source)
     with pytest.raises(CompilationReached):
         owner.ensure(
             state=SimpleNamespace(_source=SimpleNamespace()),

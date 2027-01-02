@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from generativeqc._stationary_composite_cuda import composite_stationary_aot_profile
-from generativeqc._stationary_cuda import _artifact_derivative_requests
+from generativeqc._stationary_cuda_policies import _artifact_derivative_requests
 from generativeqc_compiler.dft.nonlocal_policy import MOLECULAR_VV10_DENSITY_POLICY
 from generativeqc_compiler.method import resolve_method
 from generativeqc_compiler.method.stationary_cuda import qualified_sp_requests

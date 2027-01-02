@@ -168,6 +168,11 @@ def endpoint(
             owners=np.zeros(5, dtype=int),
         ),
     )
+    from generativeqc import _stationary_cuda_planning as planning
+    from generativeqc import _stationary_cuda_policies as policies
+    from generativeqc import _stationary_cuda_prepared as prepared
+    from generativeqc_compiler.method.stationary_cuda import qualified_sp_requests
+
     monkeypatch.setattr(
         runtime,
         "_layout",
@@ -175,7 +180,7 @@ def endpoint(
             np.zeros((2, 2)),
             np.array([[0, 0, 1], [1, 0, 1]]),
             ((("", 1.0),), (("", 1.0),)),
-            runtime.qualified_sp_requests(),
+            qualified_sp_requests(),
         ),
     )
     layout = SimpleNamespace(
@@ -212,8 +217,9 @@ def endpoint(
     def forbidden(*args: Any, **kwargs: Any) -> Any:
         pytest.fail("orchestration control attempted compiler/device work")
 
-    for name in ("compile_grid", "compile_cuda", "cached_derivative_cuda_source"):
-        monkeypatch.setattr(runtime, name, forbidden)
+    monkeypatch.setattr(runtime, "compile_grid", forbidden)
+    monkeypatch.setattr(prepared, "compile_cuda", forbidden)
+    monkeypatch.setattr(planning, "cached_derivative_cuda_source", forbidden)
 
     class Grid:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -273,7 +279,7 @@ def endpoint(
             pages.append((operator, coordinates.shape))
 
         def nuclear_all(self, charges: Any) -> None:
-            charges = runtime._checked(charges, (basis.natom,))
+            charges = policies._checked(charges, (basis.natom,))
             np.testing.assert_array_equal(
                 charges, [atom.atomic_number for atom in basis.atoms]
             )

@@ -12,7 +12,6 @@ from typing import Any, Self
 import numpy as np
 import pytest
 from generativeqc import _stationary_composite_cuda as r
-from generativeqc import _stationary_cuda as shared
 from generativeqc._composite_precision import (
     COMPOSITE_GRADIENT_QUALIFICATION,
     composite_gradient_precision,
@@ -242,7 +241,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[NS]:
         "_metric_delta": lambda a, b: {k: a[k] - b.get(k, 0) for k in a},
     }.items():
         monkeypatch.setattr(r, name, value)
-    monkeypatch.setattr(shared, "_prepare_force_memory", lambda *a: {})
+    monkeypatch.setattr(r, "_prepare_force_memory", lambda *a: {})
     monkeypatch.setattr(r._native, "check", lambda *a, **k: None)
     h.owner = r.PreparedCompositeStationaryCudaGradient()
     h.source = source

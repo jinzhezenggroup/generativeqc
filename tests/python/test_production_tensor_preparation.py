@@ -84,7 +84,7 @@ def test_production_generators_cannot_restore_private_optimizer_bypasses() -> No
     assert "prepare_for_backend" in scf
     assert "preserve_reduction_order=True" in scf
 
-    stationary = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+    stationary = (ROOT / "python/generativeqc/_stationary_cuda_planning.py").read_text()
     assert "plan_cuda(" in stationary
     # Composite source coverage and host composition have executable checks in
     # test_wb97mv_final_reduction; they need no runtime reduction-IR emission.
