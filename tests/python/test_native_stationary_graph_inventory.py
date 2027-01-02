@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -149,8 +150,18 @@ def test_prepared_admission_retains_graph_and_capacity(
         _generate_stationary_nlc_parameters,
     )
 
-    production = (ROOT / "src/methods/dft_method.cpp").read_text()
-    admission = cpp_function_definition(production, "native_cuda_stationary_binding")
+    admission_header = (ROOT / "src/methods/dft_method_admission.hpp").read_text()
+    admission_decl_match = re.search(
+        r"const dft::CudaStationaryBinding\*\s+native_cuda_stationary_binding\([^;]+\)\s*noexcept;",
+        admission_header,
+    )
+    assert admission_decl_match is not None
+    production = (ROOT / "src/methods/dft_method_admission.cpp").read_text()
+    admission = (
+        admission_decl_match.group(0)
+        + "\n"
+        + cpp_function_definition(production, "native_cuda_stationary_binding")
+    )
     _configure_stationary_domains(tmp_path)
     _generate_stationary_nlc_parameters(tmp_path)
     source = tmp_path / "graph_admission.cpp"
