@@ -12,7 +12,14 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
 
 import pytest
+from generative_compiler.common.prepared_execution import (
+    PreparedArtifactBinding,
+    PreparedExecutionRequest,
+)
 from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_policies as policies
+from generativeqc import _stationary_cuda_prepared as prepared
+from generativeqc import _stationary_cuda_sources as sources
 from generativeqc_compiler.dft.cuda import GridTaskView
 from test_stationary_restricted_point import _NATIVE_PREFIX
 from test_stationary_task_work_budget import _block
@@ -31,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
         RuntimeError,
         MemoryError,
         OSError,
-        runtime._Fp32GeometryUnavailable,
+        policies._Fp32GeometryUnavailable,
     ),
 )
 @pytest.mark.parametrize("strict_fails", (False, True))
@@ -61,7 +68,7 @@ def test_ordinary_candidate_retry_is_typed_bounded_and_drains_before_rebuild(
         ),
         0,
     )
-    owner = runtime.PreparedStationaryCudaExecution()
+    owner = prepared.PreparedStationaryCudaExecution()
     drained = []
     attempts = []
     published = Mock(wraps=owner._lease.mark_success)
@@ -70,12 +77,12 @@ def test_ordinary_candidate_retry_is_typed_bounded_and_drains_before_rebuild(
     def execute(state: Any, basis: Any, **kwargs: Any) -> Any:
         mixed = kwargs["fp32_semilocal_geometry"]
         attempts.append(mixed)
-        request = runtime.PreparedExecutionRequest(
+        request = PreparedExecutionRequest(
             "candidate", "a" * 64, "b" * 64, "c" * 64, "d" * 64
         )
         owner._lease.install(
             request,
-            (runtime.PreparedArtifactBinding("e" * 64, "f" * 64),),
+            (PreparedArtifactBinding("e" * 64, "f" * 64),),
             host_bytes=0,
             device_bytes=0,
         )
@@ -99,7 +106,7 @@ def test_ordinary_candidate_retry_is_typed_bounded_and_drains_before_rebuild(
         "prepared": owner,
         "fp32_semilocal_geometry": True,
     }
-    optional = failure is runtime._Fp32GeometryUnavailable
+    optional = failure is policies._Fp32GeometryUnavailable
     retry = (failure is ArithmeticError and attempted > 0) or optional
     try:
         if retry and not strict_fails:
@@ -142,7 +149,7 @@ def test_optional_capability_absent_before_owner_installation(
     class Observed:
         work: dict
 
-    owner = runtime.PreparedStationaryCudaExecution()
+    owner = prepared.PreparedStationaryCudaExecution()
     attempts = []
 
     def execute(state: Any, basis: Any, **kwargs: Any) -> Any:
@@ -150,13 +157,13 @@ def test_optional_capability_absent_before_owner_installation(
         attempts.append(mixed)
         if mixed:
             assert owner._attempt_source_metrics is None
-            raise runtime._Fp32GeometryUnavailable("missing transport counters")
-        request = runtime.PreparedExecutionRequest(
+            raise policies._Fp32GeometryUnavailable("missing transport counters")
+        request = PreparedExecutionRequest(
             "strict", "a" * 64, "b" * 64, "c" * 64, "d" * 64
         )
         owner._lease.install(
             request,
-            (runtime.PreparedArtifactBinding("e" * 64, "f" * 64),),
+            (PreparedArtifactBinding("e" * 64, "f" * 64),),
             host_bytes=0,
             device_bytes=0,
         )
@@ -198,7 +205,7 @@ def test_runtime_preserves_native_failure_category(
         args[-2].value = b"native diagnostic"
         return status
 
-    owner = object.__new__(runtime._CudaSources)
+    owner = object.__new__(sources._CudaSources)
     owner.library = SimpleNamespace(probe=native)
     with pytest.raises(error_type, match="native diagnostic"):
         owner._call("probe")
@@ -212,7 +219,7 @@ def test_runtime_preserves_native_failure_category(
         RuntimeError,
         MemoryError,
         OSError,
-        runtime._Fp32GeometryUnavailable,
+        policies._Fp32GeometryUnavailable,
     ),
 )
 def test_composite_retries_only_executed_numerical_candidate(
@@ -264,7 +271,7 @@ def test_composite_retries_only_executed_numerical_candidate(
         "library": Path("unused"),
         "fp32_semilocal_geometry": True,
     }
-    optional = failure is runtime._Fp32GeometryUnavailable
+    optional = failure is policies._Fp32GeometryUnavailable
     if (failure is ArithmeticError and attempted) or optional:
         forces, work = owner.execute(None, None, **arguments)
         assert forces == "complete strict forces" and work["complete_sources"]
@@ -333,7 +340,7 @@ def test_candidate_requires_live_producer_without_widening(
     proof: bool, flags: int
 ) -> None:
     """Missing producer capability fails before submission; flags remain opaque."""
-    owner = object.__new__(runtime._CudaSources)
+    owner = object.__new__(sources._CudaSources)
     owner.handle = ct.c_void_p()
     owner.device = 0
     owner.profile_device = False

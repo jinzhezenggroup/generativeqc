@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from _stationary_artifact_test_support import stationary_route
 from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_prepared as prepared
 
 
 @pytest.mark.parametrize("entrypoint", ("cold", "prepared"))
@@ -31,6 +32,7 @@ def test_constructor_receives_requested_profile_and_admitted_derivatives(
     )
     artifact = object()
     monkeypatch.setattr(runtime, "compile_stationary_cuda", lambda *a, **k: artifact)
+    monkeypatch.setattr(prepared, "compile_stationary_cuda", lambda *a, **k: artifact)
 
     def construct(
         basis: object,
@@ -54,6 +56,7 @@ def test_constructor_receives_requested_profile_and_admitted_derivatives(
 
     captured = {}
     monkeypatch.setattr(runtime, "_CudaSources", construct)
+    monkeypatch.setattr(prepared, "_CudaSources", construct)
     with pytest.raises(ConstructionReached):
         probe.run(aot=False, profile_device=profile_device)
     assert captured == {

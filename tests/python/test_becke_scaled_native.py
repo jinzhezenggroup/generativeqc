@@ -105,7 +105,7 @@ def test_automatic_crossover_keeps_unqualified_small_owners_on_incumbent(
 
 
 def test_scaled_native_metric_delta_keeps_admission_and_counts_actual_calls() -> None:
-    from generativeqc._stationary_cuda import _metric_delta
+    from generativeqc._stationary_cuda_prepared import _metric_delta
 
     base = dict.fromkeys(
         (

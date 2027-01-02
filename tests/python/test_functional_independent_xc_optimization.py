@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
-from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_policies as policies
+from generativeqc import _stationary_cuda_prepared as prepared
 from generativeqc_compiler.dft import ao_cuda
 from generativeqc_compiler.dft._generated_native_semilocal import SEMILOCAL_FAMILIES
 from generativeqc_compiler.xc._generated_split_hybrids import SPLIT_HYBRIDS
@@ -38,10 +39,10 @@ def test_stationary_ao_derivatives_follow_ingredients_not_codes(
 ) -> None:
     """Opaque rho-only and tau-only consumers must not inherit a code-range policy."""
     record = {"requires_gradient": gradient, "requires_tau": tau}
-    monkeypatch.setattr(runtime, "SEMILOCAL_FAMILY_BY_CODE", {917: record})
-    assert runtime._stationary_density_jet_count(917) == jets
-    assert runtime._stationary_density_jet_count(0) == 4
-    source = inspect.getsource(runtime.PreparedStationaryCudaExecution.ensure)
+    monkeypatch.setattr(policies, "SEMILOCAL_FAMILY_BY_CODE", {917: record})
+    assert policies._stationary_density_jet_count(917) == jets
+    assert policies._stationary_density_jet_count(0) == 4
+    source = inspect.getsource(prepared.PreparedStationaryCudaExecution.ensure)
     assert "needs_first = _stationary_density_jet_count(functional) > 1" in source
     assert "needs_first = functional !=" not in source
 

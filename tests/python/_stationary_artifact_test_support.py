@@ -9,9 +9,12 @@ import numpy as np
 import pytest
 from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_planning as planning
+from generativeqc import _stationary_cuda_prepared as prepared
 from generativeqc_compiler.integral import first_derivative_schedule
 from generativeqc_compiler.integral.first_derivative_schedule import derivative_requests
 from generativeqc_compiler.method import resolve_method
+from generativeqc_compiler.method.stationary_cuda import qualified_sp_requests
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -60,15 +63,16 @@ def stationary_route(
     )
     expansions = ((("xx" if component_mode else "", 1.0),),)
     requests = (
-        derivative_requests(("xx",))
-        if component_mode
-        else runtime.qualified_sp_requests()
+        derivative_requests(("xx",)) if component_mode else qualified_sp_requests()
     )
-    monkeypatch.setattr(
-        runtime,
-        "_layout",
-        lambda _: (np.array([[1.0, 1.0]]), np.array([[0, 0, 1]]), expansions, requests),
+    layout_stub = lambda _: (
+        np.array([[1.0, 1.0]]),
+        np.array([[0, 0, 1]]),
+        expansions,
+        requests,
     )
+    monkeypatch.setattr(runtime, "_layout", layout_stub)
+    monkeypatch.setattr(prepared, "_layout", layout_stub)
     spec = SimpleNamespace(partition_iterations=3)
     source = SimpleNamespace(
         backend="cuda",
@@ -130,26 +134,31 @@ def stationary_route(
             grid_closed.append(True)
 
     monkeypatch.setattr(runtime, "CudaGrid", Grid)
+    monkeypatch.setattr(prepared, "CudaGrid", Grid)
     monkeypatch.setattr(runtime, "_native_grid_artifact", lambda *a, **k: object())
+    monkeypatch.setattr(prepared, "_native_grid_artifact", lambda *a, **k: object())
 
     def forbidden(*args: Any, **kwargs: Any) -> Any:
         pytest.fail("unexpected compiler, derivative emission, or device construction")
 
     for name in (
         "compile_grid",
-        "compile_cuda",
         "compile_stationary_cuda",
-        "cached_derivative_cuda_source",
         "load_stationary_aot_artifact",
         "_CudaSources",
     ):
         monkeypatch.setattr(runtime, name, forbidden)
+        monkeypatch.setattr(prepared, name, forbidden)
+    for name in ("compile_cuda", "cached_derivative_cuda_source"):
+        monkeypatch.setattr(prepared, name, forbidden)
+    monkeypatch.setattr(planning, "cached_derivative_cuda_source", forbidden)
     # No test may accidentally generate real derivative source, even after a
     # route regression. The admitted lazy cached provider is supplied by tests.
     for name in ("emit_first_derivative_cuda", "derivative_cuda_sources"):
         monkeypatch.setattr(first_derivative_schedule, name, forbidden)
         monkeypatch.setattr(runtime, name, forbidden, raising=False)
-    owner = runtime.PreparedStationaryCudaExecution()
+        monkeypatch.setattr(prepared, name, forbidden, raising=False)
+    owner = prepared.PreparedStationaryCudaExecution()
 
     def run(*, aot: bool, ecp: bool = False, profile_device: bool = False) -> None:
         source.hamiltonian = "scalar-semilocal-ecp" if ecp else "all-electron"

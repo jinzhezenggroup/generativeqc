@@ -102,7 +102,7 @@ def test_native_task_budget_is_per_page_not_cumulative(
 
 
 def test_task_metrics_are_reported_per_execution() -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_prepared as runtime
 
     before = {
         "owned_device_bytes": 1024,
@@ -162,7 +162,8 @@ def test_task_metrics_are_reported_per_execution() -> None:
 
 
 def test_becke_delta_preserves_optional_abi_and_differences_every_phase() -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as policies
+    from generativeqc import _stationary_cuda_prepared as prepared
 
     required = dict.fromkeys(
         (
@@ -177,16 +178,16 @@ def test_becke_delta_preserves_optional_abi_and_differences_every_phase() -> Non
         ),
         0,
     )
-    before = {**required, **dict.fromkeys(runtime._BECKE_PHASE_COUNTER_NAMES, 3)}
-    after = {**required, **dict.fromkeys(runtime._BECKE_PHASE_COUNTER_NAMES, 11)}
-    before["becke_phase_ms"] = dict.fromkeys(runtime._BECKE_PHASE_NAMES, 0.25)
-    after["becke_phase_ms"] = dict.fromkeys(runtime._BECKE_PHASE_NAMES, 0.75)
+    before = {**required, **dict.fromkeys(policies._BECKE_PHASE_COUNTER_NAMES, 3)}
+    after = {**required, **dict.fromkeys(policies._BECKE_PHASE_COUNTER_NAMES, 11)}
+    before["becke_phase_ms"] = dict.fromkeys(policies._BECKE_PHASE_NAMES, 0.25)
+    after["becke_phase_ms"] = dict.fromkeys(policies._BECKE_PHASE_NAMES, 0.75)
     after["becke_primitive_selected"] = 1
-    delta = runtime._metric_delta(after, before)
-    assert all(delta[name] == 8 for name in runtime._BECKE_PHASE_COUNTER_NAMES)
-    assert delta["becke_phase_ms"] == dict.fromkeys(runtime._BECKE_PHASE_NAMES, 0.5)
+    delta = prepared._metric_delta(after, before)
+    assert all(delta[name] == 8 for name in policies._BECKE_PHASE_COUNTER_NAMES)
+    assert delta["becke_phase_ms"] == dict.fromkeys(policies._BECKE_PHASE_NAMES, 0.5)
     assert delta["becke_primitive_selected"] == 1
-    assert runtime._metric_delta(required, required) == required
+    assert prepared._metric_delta(required, required) == required
 
 
 @pytest.mark.parametrize("abi", [False, True])
@@ -197,12 +198,13 @@ def test_becke_metric_abi_is_optional_and_reports_profile_state(
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as policies
+    from generativeqc import _stationary_cuda_sources as sources
 
     from benchmarks.dft_force_components import BECKE_PHASES
 
-    assert BECKE_PHASES == runtime._BECKE_PHASE_NAMES
-    owner = object.__new__(runtime._CudaSources)
+    assert BECKE_PHASES == policies._BECKE_PHASE_NAMES
+    owner = object.__new__(sources._CudaSources)
     owner.handle = None
     owner.profile_device = profiled
     owner.library = SimpleNamespace(
@@ -230,7 +232,7 @@ def test_becke_metric_abi_is_optional_and_reports_profile_state(
     assert metrics["becke_phase_profile_enabled"] is (abi and profiled)
     if abi:
         assert tuple(
-            metrics[name] for name in runtime._BECKE_PHASE_COUNTER_NAMES
+            metrics[name] for name in policies._BECKE_PHASE_COUNTER_NAMES
         ) == tuple(range(1, 18))
         assert metrics["becke_phase_ms"] == {
             name: index + 0.5 for index, name in enumerate(BECKE_PHASES)

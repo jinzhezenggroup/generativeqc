@@ -368,7 +368,7 @@ def test_cuda_ecp_native_ao_pages_preserve_descriptor_reduction(
     d_shell: bool, compiler: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Compare the two bounded AO packers without a higher-level integral owner."""
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
 
     representation = "spherical" if d_shell else "cartesian"
     atoms, record, mol = fixture(
@@ -558,7 +558,7 @@ def test_cuda_ecp_admission_failure_recovery_and_legacy_guard(
 def test_cuda_ecp_native_resident_windows_match_per_tile(
     method: str, compiler: typing.Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc_compiler.dft.cuda import CudaGrid
 
     spin = int(method.endswith("uks"))
@@ -626,7 +626,7 @@ def test_cuda_ecp_native_indexed_windows_preserve_components_and_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from generativeqc._resident_ao_maps import ResidentDeviceAoMapOwner
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
 
     spin = int(method.endswith("uks"))
     atoms, record, mol = fixture(spin=spin, representation="cartesian")

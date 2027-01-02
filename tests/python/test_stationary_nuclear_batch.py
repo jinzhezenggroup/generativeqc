@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 COMPILER = (ROOT / "python/generativeqc_compiler/method/stationary_cuda.py").read_text()
 RUNTIME = (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text()
-PYTHON = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+PYTHON = (ROOT / "python/generativeqc/_stationary_cuda_sources.py").read_text()
 WB97MV = (ROOT / "python/generativeqc/_stationary_composite_cuda.py").read_text()
 
 

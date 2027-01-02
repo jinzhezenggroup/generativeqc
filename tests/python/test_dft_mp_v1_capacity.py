@@ -33,7 +33,14 @@ SPD_CONTRACT_FILES = (
     "src/molecule/basis.hpp",
     "src/dft/ao_grid.cpp",
     "src/dft/bridge.cpp",
+    "python/generativeqc/_stationary_cuda_policies.py",
+)
+STATIONARY_CUDA_FILES = (
     "python/generativeqc/_stationary_cuda.py",
+    "python/generativeqc/_stationary_cuda_policies.py",
+    "python/generativeqc/_stationary_cuda_sources.py",
+    "python/generativeqc/_stationary_cuda_prepared.py",
+    "python/generativeqc/_stationary_cuda_planning.py",
 )
 PUBLIC_ROUTE_FILES = (
     "python/generativeqc/calculator.py",
@@ -163,7 +170,12 @@ def copy_contract_files(tmp_path: Path, files: tuple[str, ...]) -> None:
         )
 
 
-def stationary_contract_tree(tmp_path: Path, source: str) -> None:
+def stationary_contract_tree(
+    tmp_path: Path,
+    source: str | None = None,
+    *,
+    overrides: dict[str, str] | None = None,
+) -> None:
     copy_contract_files(
         tmp_path,
         (
@@ -173,11 +185,18 @@ def stationary_contract_tree(tmp_path: Path, source: str) -> None:
             "python/generativeqc/_snapshot_grid_cache.py",
             "python/generativeqc_compiler/method/stationary_resources.py",
             "python/generativeqc_compiler/dft/ao_map_plan.py",
+            *STATIONARY_CUDA_FILES,
         ),
     )
-    target = tmp_path / "python/generativeqc/_stationary_cuda.py"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(source, encoding="utf-8")
+    if source is not None:
+        target = tmp_path / "python/generativeqc/_stationary_cuda.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+    if overrides:
+        for relative, content in overrides.items():
+            target = tmp_path / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -194,7 +213,7 @@ def test_optional_ao_schedule_contract_executes_capacity_and_failure_policy(
     new: str,
 ) -> None:
     """Keep no-map, dense fallback, explicit tiles and runtime errors truthful."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+    source = (ROOT / "python/generativeqc/_stationary_cuda_planning.py").read_text()
     tree = ast.parse(source)
     owner = next(
         node
@@ -286,31 +305,40 @@ def test_fitted_geometry_semantic_contract_rejects_admission_drift(
     tmp_path: Path, owner: str, old: str, new: str
 ) -> None:
     """A digest refresh cannot silently spend reserves or broaden DF policy."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+    planning_rel = "python/generativeqc/_stationary_cuda_planning.py"
+    driver_rel = "python/generativeqc/_stationary_cuda.py"
+    planning_source = (ROOT / planning_rel).read_text()
+    driver_source = (ROOT / driver_rel).read_text()
 
-    def check(value: str) -> None:
-        owners = {
-            node.name: node
+    def parse_owner(value: str, name: str) -> ast.FunctionDef:
+        return next(
+            node
             for node in ast.parse(value).body
-            if isinstance(node, ast.FunctionDef)
-        }
-        qualify_capacity._fitted_geometry_policy_contract(
-            owners["_plan_stationary_cuda_tile"],
-            owners["_complete_rks_cuda_gradient_diagnostic"],
+            if isinstance(node, ast.FunctionDef) and node.name == name
         )
 
-    check(source)
-    node = next(
-        node
-        for node in ast.parse(source).body
-        if isinstance(node, ast.FunctionDef) and node.name == owner
+    qualify_capacity._fitted_geometry_policy_contract(
+        parse_owner(planning_source, "_plan_stationary_cuda_tile"),
+        parse_owner(driver_source, "_complete_rks_cuda_gradient_diagnostic"),
     )
+    relative = planning_rel if owner == "_plan_stationary_cuda_tile" else driver_rel
+    source = planning_source if relative == planning_rel else driver_source
+    node = parse_owner(source, owner)
     segment = ast.get_source_segment(source, node)
     assert segment is not None and old in segment
     mutated = source.replace(segment, segment.replace(old, new, 1), 1)
     with pytest.raises(RuntimeError, match="fitted geometry .*contract changed"):
-        check(mutated)
-    stationary_contract_tree(tmp_path, mutated)
+        qualify_capacity._fitted_geometry_policy_contract(
+            parse_owner(
+                mutated if relative == planning_rel else planning_source,
+                "_plan_stationary_cuda_tile",
+            ),
+            parse_owner(
+                mutated if relative == driver_rel else driver_source,
+                "_complete_rks_cuda_gradient_diagnostic",
+            ),
+        )
+    stationary_contract_tree(tmp_path, overrides={relative: mutated})
     with pytest.raises(RuntimeError, match="fitted geometry .*contract changed"):
         qualify_capacity._source_limits(tmp_path)
 
@@ -469,7 +497,7 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
     )
     assert result["basis"]["stationary_layout_contract_sha256"] == (
         current_python_owner_identity(
-            "python/generativeqc/_stationary_cuda.py", "_layout"
+            "python/generativeqc/_stationary_cuda_policies.py", "_layout"
         )
     )
     assert result["basis"]["native_spherical_ao_count_contract_sha256"] == (
@@ -549,7 +577,7 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
             owner="PreparedBatch",
         ),
         "prepared_aot_selection_sha256": current_python_owner_identity(
-            "python/generativeqc/_stationary_cuda.py",
+            "python/generativeqc/_stationary_cuda_prepared.py",
             "ensure",
             owner="PreparedStationaryCudaExecution",
         ),
@@ -652,9 +680,13 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
     )
     stationary_source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
     stationary_tree = ast.parse(stationary_source)
+    planning_source = (
+        ROOT / "python/generativeqc/_stationary_cuda_planning.py"
+    ).read_text()
+    planning_tree = ast.parse(planning_source)
     layout = next(
         node
-        for node in stationary_tree.body
+        for node in planning_tree.body
         if isinstance(node, ast.ClassDef) and node.name == "_StationaryCudaTileLayout"
     )
     endpoint_owner = next(
@@ -669,24 +701,28 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         if isinstance(node, ast.FunctionDef) and node.name == "submit_page"
     )
     stationary_py = "python/generativeqc/_stationary_cuda.py"
+    policies_py = "python/generativeqc/_stationary_cuda_policies.py"
+    sources_py = "python/generativeqc/_stationary_cuda_sources.py"
+    prepared_py = "python/generativeqc/_stationary_cuda_prepared.py"
+    planning_py = "python/generativeqc/_stationary_cuda_planning.py"
     assert result["admission_limits"]["primitive_page_contract_sha256"] == {
         "density_jet_policy_sha256": current_python_owner_identity(
-            stationary_py, "_stationary_density_jet_count"
+            policies_py, "_stationary_density_jet_count"
         ),
         "restricted_point_policy_sha256": current_python_owner_identity(
-            stationary_py, "_resolve_restricted_point_policy"
+            policies_py, "_resolve_restricted_point_policy"
         ),
         "kind_table_sha256": current_python_owner_identity(
-            stationary_py, "_kind_table", owner="_CudaSources"
+            sources_py, "_kind_table", owner="_CudaSources"
         ),
         "component_arrays_sha256": current_python_owner_identity(
-            stationary_py, "_component_arrays", owner="_CudaSources"
+            sources_py, "_component_arrays", owner="_CudaSources"
         ),
         "component_page_sha256": current_python_owner_identity(
-            stationary_py, "_component_integral_page", owner="_CudaSources"
+            sources_py, "_component_integral_page", owner="_CudaSources"
         ),
         "descriptor_packer_sha256": current_python_owner_identity(
-            stationary_py, "_pack_integral_descriptors", owner="_CudaSources"
+            sources_py, "_pack_integral_descriptors", owner="_CudaSources"
         ),
         "exact_ao_map_resources_sha256": qualify_capacity._lf_sha256(
             (ROOT / "python/generativeqc_compiler/dft/ao_map_plan.py").read_bytes()
@@ -709,55 +745,55 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
             stationary_py, "complete_rks_cuda_gradient_diagnostic"
         ),
         "ordinary_tile_layout_sha256": qualify_capacity._source_node_sha256(
-            stationary_source, layout
+            planning_source, layout
         ),
         "phased_becke_policy_sha256": current_python_owner_identity(
-            stationary_py, "_resolve_phased_becke_policy"
+            policies_py, "_resolve_phased_becke_policy"
         ),
         "becke_primitive_policy_sha256": current_python_owner_identity(
-            stationary_py, "_resolve_becke_primitive_policy"
+            policies_py, "_resolve_becke_primitive_policy"
         ),
         "becke_zero_seed_policy_sha256": current_python_owner_identity(
-            stationary_py, "_resolve_becke_zero_seed_policy"
+            policies_py, "_resolve_becke_zero_seed_policy"
         ),
         "metric_delta_sha256": current_python_owner_identity(
-            stationary_py, "_metric_delta"
+            prepared_py, "_metric_delta"
         ),
         "metrics_sha256": current_python_owner_identity(
-            stationary_py, "metrics", owner="_CudaSources"
+            sources_py, "metrics", owner="_CudaSources"
         ),
         "ordinary_tile_resources_sha256": current_python_owner_identity(
-            stationary_py, "_plan_stationary_cuda_tile"
+            planning_py, "_plan_stationary_cuda_tile"
         ),
         "initializer_sha256": current_python_owner_identity(
-            stationary_py, "__init__", owner="_CudaSources"
+            sources_py, "__init__", owner="_CudaSources"
         ),
         "flush_sha256": current_python_owner_identity(
-            stationary_py, "flush", owner="_CudaSources"
+            sources_py, "flush", owner="_CudaSources"
         ),
         "bulk_sha256": current_python_owner_identity(
-            stationary_py, "integral_page", owner="_CudaSources"
+            sources_py, "integral_page", owner="_CudaSources"
         ),
         "scalar_sha256": current_python_owner_identity(
-            stationary_py, "_append_task", owner="_CudaSources"
+            sources_py, "_append_task", owner="_CudaSources"
         ),
         "component_integral_sha256": current_python_owner_identity(
-            stationary_py, "integral", owner="_CudaSources"
+            sources_py, "integral", owner="_CudaSources"
         ),
         "nuclear_sha256": current_python_owner_identity(
-            stationary_py, "nuclear_all", owner="_CudaSources"
+            sources_py, "nuclear_all", owner="_CudaSources"
         ),
         "geometry_sha256": current_python_owner_identity(
-            stationary_py, "geometry", owner="_CudaSources"
+            sources_py, "geometry", owner="_CudaSources"
         ),
         "finish_span_sha256": current_python_owner_identity(
-            stationary_py, "finish_span", owner="_CudaSources"
+            sources_py, "finish_span", owner="_CudaSources"
         ),
         "component_mode_sha256": current_python_owner_identity(
-            stationary_py, "_component_mode"
+            policies_py, "_component_mode"
         ),
         "executor_sha256": current_python_owner_identity(
-            stationary_py, "execute_pages", owner="_BoundedStationaryTaskExecutor"
+            policies_py, "execute_pages", owner="_BoundedStationaryTaskExecutor"
         ),
         "submit_page_sha256": qualify_capacity._source_node_sha256(
             stationary_source, submit_page
@@ -766,13 +802,13 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
             stationary_py, "_complete_rks_cuda_gradient_diagnostic"
         ),
         "ao_map_reserve_sha256": current_python_owner_identity(
-            stationary_py, "_stationary_ao_map_reserve"
+            planning_py, "_stationary_ao_map_reserve"
         ),
         "device_ao_map_reserve_sha256": current_python_owner_identity(
-            stationary_py, "_stationary_device_ao_map_reserve"
+            planning_py, "_stationary_device_ao_map_reserve"
         ),
         "resident_ao_cache_sha256": current_python_owner_identity(
-            stationary_py, "_stationary_resident_ao_cache"
+            planning_py, "_stationary_resident_ao_cache"
         ),
         "native_owner_sha256": current_native_identity("struct Owner {"),
         "native_allocation_sha256": current_native_identity("size_t allocation("),
@@ -1429,7 +1465,7 @@ def test_source_contract_hashes_do_not_use_version_dependent_ast_dump(
     )
     assert expansion["stationary_layout_contract_sha256"] == (
         current_python_owner_identity(
-            "python/generativeqc/_stationary_cuda.py", "_layout"
+            "python/generativeqc/_stationary_cuda_policies.py", "_layout"
         )
     )
 
@@ -2096,9 +2132,9 @@ int main() {
 def test_stationary_layout_unpacks_spherical_spd_expansions_and_guards_f_shells() -> (
     None
 ):
-    """Execute _stationary_cuda._layout on packed s/p/d AO records directly."""
+    """Execute _stationary_cuda_policies._layout on packed s/p/d AO records directly."""
     import numpy as np
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as runtime
 
     # Pack 1 atom (3 doubles), 2 primitives (4 doubles), 2 AOs (32 doubles):
     # AO 0: s shell (1 term), AO 1: spherical dz2 (3 Cartesian terms).
@@ -2223,8 +2259,10 @@ def test_force_promotion_reports_provenance_and_checks_published_capability(
 def test_prepared_aot_route_fails_closed_when_selection_moves(
     tmp_path: Path,
 ) -> None:
-    relative = "python/generativeqc/_stationary_cuda.py"
-    copy_contract_files(tmp_path, (relative,))
+    relative = "python/generativeqc/_stationary_cuda_prepared.py"
+    copy_contract_files(
+        tmp_path, (relative, "python/generativeqc/_stationary_cuda_planning.py")
+    )
     target = tmp_path / relative
     source = target.read_text(encoding="utf-8")
     old = "if aot_directory is None or ecp"
@@ -2239,8 +2277,10 @@ def test_prepared_aot_route_accepts_equivalent_selection(
     tmp_path: Path,
 ) -> None:
     """Provenance changes without invalidating equivalent backend behavior."""
-    relative = "python/generativeqc/_stationary_cuda.py"
-    copy_contract_files(tmp_path, (relative,))
+    relative = "python/generativeqc/_stationary_cuda_prepared.py"
+    copy_contract_files(
+        tmp_path, (relative, "python/generativeqc/_stationary_cuda_planning.py")
+    )
     before = qualify_capacity._prepared_aot_route_contract(tmp_path)
     path = tmp_path / relative
     source = path.read_text()
@@ -2264,8 +2304,10 @@ def test_prepared_aot_route_checks_grid_fallback_and_early_budgets(
     new: str,
 ) -> None:
     """Execute invalid routing and capacity policies against inert boundaries."""
-    relative = "python/generativeqc/_stationary_cuda.py"
-    copy_contract_files(tmp_path, (relative,))
+    relative = "python/generativeqc/_stationary_cuda_prepared.py"
+    copy_contract_files(
+        tmp_path, (relative, "python/generativeqc/_stationary_cuda_planning.py")
+    )
     qualify_capacity._prepared_aot_route_contract(tmp_path)
     path = tmp_path / relative
     source = path.read_text()
@@ -2283,8 +2325,10 @@ def test_prepared_aot_route_checks_grid_fallback_and_early_budgets(
 def test_prepared_request_cannot_drop_the_resident_ao_policy(
     tmp_path: Path, field: str, replacement: str
 ) -> None:
-    relative = "python/generativeqc/_stationary_cuda.py"
-    copy_contract_files(tmp_path, (relative,))
+    relative = "python/generativeqc/_stationary_cuda_prepared.py"
+    copy_contract_files(
+        tmp_path, (relative, "python/generativeqc/_stationary_cuda_planning.py")
+    )
     qualify_capacity._prepared_aot_route_contract(tmp_path)
     target = tmp_path / relative
     source = target.read_text(encoding="utf-8")
@@ -2300,8 +2344,10 @@ def test_prepared_request_cannot_drop_the_resident_ao_policy(
 def test_prepared_request_cannot_drop_the_restricted_point_policy(
     tmp_path: Path,
 ) -> None:
-    relative = "python/generativeqc/_stationary_cuda.py"
-    copy_contract_files(tmp_path, (relative,))
+    relative = "python/generativeqc/_stationary_cuda_prepared.py"
+    copy_contract_files(
+        tmp_path, (relative, "python/generativeqc/_stationary_cuda_planning.py")
+    )
     qualify_capacity._prepared_aot_route_contract(tmp_path)
     target = tmp_path / relative
     source = target.read_text(encoding="utf-8")
@@ -2340,8 +2386,10 @@ def test_prepared_request_cannot_drop_the_restricted_point_policy(
 def test_prepared_precision_mode_binds_replay_identity_and_source_owner(
     tmp_path: Path, method: str, old: str, new: str, gate: str
 ) -> None:
-    relative = "python/generativeqc/_stationary_cuda.py"
-    copy_contract_files(tmp_path, (relative,))
+    relative = "python/generativeqc/_stationary_cuda_prepared.py"
+    copy_contract_files(
+        tmp_path, (relative, "python/generativeqc/_stationary_cuda_planning.py")
+    )
     path = tmp_path / relative
     source = path.read_text()
     owner = next(
@@ -3440,61 +3488,63 @@ def test_stationary_policy_helpers_and_defaults_behave_as_contracted(
     import inspect
 
     from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_planning as planning
+    from generativeqc import _stationary_cuda_policies as policies
     from generativeqc_compiler.dft.ao_map_plan import ExactAoMapResources
 
     # Phased Becke automatic threshold at 48 atoms, with explicit boolean overrides.
-    assert runtime._resolve_phased_becke_policy(1, None) is False
-    assert runtime._resolve_phased_becke_policy(47, None) is False
-    assert runtime._resolve_phased_becke_policy(48, None) is True
-    assert runtime._resolve_phased_becke_policy(96, None) is True
-    assert runtime._resolve_phased_becke_policy(96, False) is False
-    assert runtime._resolve_phased_becke_policy(4, True) is True
+    assert policies._resolve_phased_becke_policy(1, None) is False
+    assert policies._resolve_phased_becke_policy(47, None) is False
+    assert policies._resolve_phased_becke_policy(48, None) is True
+    assert policies._resolve_phased_becke_policy(96, None) is True
+    assert policies._resolve_phased_becke_policy(96, False) is False
+    assert policies._resolve_phased_becke_policy(4, True) is True
     with pytest.raises(ValueError, match="positive integer"):
-        runtime._resolve_phased_becke_policy(0, None)
+        policies._resolve_phased_becke_policy(0, None)
     with pytest.raises(TypeError, match="boolean or None"):
-        runtime._resolve_phased_becke_policy(48, 1)  # type: ignore[arg-type]
+        policies._resolve_phased_becke_policy(48, 1)  # type: ignore[arg-type]
 
     # Becke primitive policy defaults off and distinguishes coefficient vs adjoint modes.
     monkeypatch.delenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", raising=False)
-    assert runtime._resolve_becke_primitive_policy() is False
+    assert policies._resolve_becke_primitive_policy() is False
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", "coefficients")
-    assert runtime._resolve_becke_primitive_policy() is True
+    assert policies._resolve_becke_primitive_policy() is True
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", "normalized-adjoints")
-    assert runtime._resolve_becke_primitive_policy() == 2
-    assert runtime._resolve_becke_primitive_policy(False) is False
-    assert runtime._resolve_becke_primitive_policy(True) is True
+    assert policies._resolve_becke_primitive_policy() == 2
+    assert policies._resolve_becke_primitive_policy(False) is False
+    assert policies._resolve_becke_primitive_policy(True) is True
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", "invalid")
     with pytest.raises(ValueError, match="Becke primitive mode"):
-        runtime._resolve_becke_primitive_policy()
+        policies._resolve_becke_primitive_policy()
 
     # Becke zero-seed policy defaults to None (legacy-safe) with explicit on/off control.
     monkeypatch.delenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", raising=False)
-    assert runtime._resolve_becke_zero_seed_policy() is None
+    assert policies._resolve_becke_zero_seed_policy() is None
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", "off")
-    assert runtime._resolve_becke_zero_seed_policy() is False
+    assert policies._resolve_becke_zero_seed_policy() is False
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", "on")
-    assert runtime._resolve_becke_zero_seed_policy() is True
+    assert policies._resolve_becke_zero_seed_policy() is True
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", "auto")
     with pytest.raises(ValueError, match="Becke zero-seed mode"):
-        runtime._resolve_becke_zero_seed_policy()
+        policies._resolve_becke_zero_seed_policy()
 
     # Restricted point policy defaults on with explicit opt-out and legacy env fallback.
     monkeypatch.delenv("GENERATIVEQC_STATIONARY_RESTRICTED_POINT", raising=False)
     monkeypatch.delenv("GENERATIVEQC_STATIONARY_PBE0_RESTRICTED_POINT", raising=False)
-    assert runtime._resolve_restricted_point_policy() is True
+    assert policies._resolve_restricted_point_policy() is True
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_PBE0_RESTRICTED_POINT", "off")
-    assert runtime._resolve_restricted_point_policy() is False
+    assert policies._resolve_restricted_point_policy() is False
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_RESTRICTED_POINT", "on")
-    assert runtime._resolve_restricted_point_policy() is True
+    assert policies._resolve_restricted_point_policy() is True
     monkeypatch.setenv("GENERATIVEQC_STATIONARY_RESTRICTED_POINT", "invalid")
     with pytest.raises(ValueError, match="restricted point mode"):
-        runtime._resolve_restricted_point_policy()
+        policies._resolve_restricted_point_policy()
 
     # Density jet counts admit 1 component for LDA and 4 for GGA/meta-GGA/unknown codes.
-    assert runtime._stationary_density_jet_count(0) == 1
-    assert runtime._stationary_density_jet_count(1) == 4
-    assert runtime._stationary_density_jet_count(2) == 4
-    assert runtime._stationary_density_jet_count(9999) == 4
+    assert policies._stationary_density_jet_count(0) == 1
+    assert policies._stationary_density_jet_count(1) == 4
+    assert policies._stationary_density_jet_count(2) == 4
+    assert policies._stationary_density_jet_count(9999) == 4
 
     # Device and host AO map reserves never spend the dense fallback or provider reserve.
     layout = SimpleNamespace(
@@ -3503,14 +3553,14 @@ def test_stationary_policy_helpers_and_defaults_behave_as_contracted(
         tensor_plans={"t": SimpleNamespace(peak_bytes=50)},
         native_geometry_reserve=75,
     )
-    assert runtime._stationary_device_ao_map_reserve(layout, 64, 1000) == 64
-    assert runtime._stationary_device_ao_map_reserve(layout, 64, 460) == 35
-    assert runtime._stationary_device_ao_map_reserve(layout, 64, 425) == 0
-    assert runtime._stationary_device_ao_map_reserve(layout, 64, 300) == 0
-    assert runtime._stationary_ao_map_reserve(None, 64, 100, 200) == 0
-    assert runtime._stationary_ao_map_reserve(1e-16, 64, 150, 200) == 50
+    assert planning._stationary_device_ao_map_reserve(layout, 64, 1000) == 64
+    assert planning._stationary_device_ao_map_reserve(layout, 64, 460) == 35
+    assert planning._stationary_device_ao_map_reserve(layout, 64, 425) == 0
+    assert planning._stationary_device_ao_map_reserve(layout, 64, 300) == 0
+    assert planning._stationary_ao_map_reserve(None, 64, 100, 200) == 0
+    assert planning._stationary_ao_map_reserve(1e-16, 64, 150, 200) == 50
     with pytest.raises(ValueError, match="additional-host byte budget exceeded"):
-        runtime._stationary_ao_map_reserve(1e-16, 64, 201, 200)
+        planning._stationary_ao_map_reserve(1e-16, 64, 201, 200)
 
     # Exact bitmask resource accounting enforces exact peak bounds and fails closed on overflow.
     plan = ExactAoMapResources(768, 7_962_624, 256)
@@ -3582,7 +3632,7 @@ def test_normalized_adjoint_request_preserves_resource_accounting(
 
 def test_metric_delta_differences_per_call_work_and_preserves_capabilities() -> None:
     """_metric_delta subtracts cumulative work counters without altering capabilities."""
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_prepared as runtime
 
     counters = (
         "h2d_bytes",
@@ -3814,7 +3864,7 @@ def test_capacity_provenance_tracks_benign_owner_source_changes(tmp_path: Path) 
             None,
             "complete_rks_cuda_gradient_diagnostic",
         ),
-        ("python/generativeqc/_stationary_cuda.py", None, "_layout"),
+        ("python/generativeqc/_stationary_cuda_policies.py", None, "_layout"),
         ("python/generativeqc/_model_resolution.py", None, "snapshot_basis"),
         ("python/generativeqc_compiler/dft/ao.py", "NativeAO", "__init__"),
     ):
@@ -4225,7 +4275,7 @@ def test_native_grid_abi_provenance_accepts_benign_reader_edits(
         ("grid.geometry_generation,", "0,"),
         ("float(cutoff),", "1e-16,"),
         (
-            "if owner is None or prepared._resident_ao_map_key != key:",
+            "if owner is None or (prepared is not None and prepared._resident_ao_map_key != key):",
             "if owner is None:",
         ),
         ("owner.reset_work()", "None"),
@@ -4239,7 +4289,7 @@ def test_resident_ao_binding_witness_rejects_lifecycle_drift(
 ) -> None:
     from tools.dft_mp_v1.prepared_contracts import check_resident_ao_binding
 
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+    source = (ROOT / "python/generativeqc/_stationary_cuda_planning.py").read_text()
     owner = next(
         node
         for node in ast.parse(source).body

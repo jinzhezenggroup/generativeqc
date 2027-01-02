@@ -34,7 +34,7 @@ def cooperative_becke_qualification(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     if os.environ.get("GENERATIVEQC_TEST_COOPERATIVE_BECKE") != "1":
         return
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
 
     original = _CudaSources.__init__
 
@@ -156,7 +156,7 @@ def test_complete_cuda_independent_analytic(
 ) -> None:
     from generative_compiler.common.provenance import file_hash
     from generativeqc._dft_gradient import StationaryKsState
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc_compiler.dft import NativeAO
     from test_dft_complete_cpu import ATOMS, independent_gradient
 
@@ -620,7 +620,8 @@ def test_cuda_reconverged_finite_differences_and_replay(
 def test_cuda_source_failure_zero_tail_and_recovery(compiler: typing.Any) -> None:
     """Exercise actual source kernels, late failure and a fresh transaction."""
 
-    from generativeqc._stationary_cuda import _checked, _CudaSources, _layout, _ptr
+    from generativeqc._stationary_cuda_policies import _checked, _layout, _ptr
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc_compiler.dft import NativeAO
     from generativeqc_compiler.dft.cuda import CudaGrid
     from generativeqc_compiler.dft.cuda import compile_cuda as compile_grid
@@ -753,7 +754,7 @@ def test_cuda_late_owner_replay_and_geometry_replacement(
     compiler: typing.Any, monkeypatch: typing.Any
 ) -> None:
     from generativeqc._dft_gradient import StationaryKsState
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc_compiler.dft import NativeAO
 
     atoms = [("H", (0.1, 0.2, -0.7)), ("H", (-0.2, 0.1, 0.8))]
@@ -1319,7 +1320,7 @@ def test_cuda_geometry_lane_budget_tail_and_changed_geometry_replay(
     """
     from contextlib import ExitStack
 
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
     from generativeqc_compiler.dft import NativeAO
     from generativeqc_compiler.dft.cuda import CudaGrid
     from generativeqc_compiler.dft.cuda import compile_cuda as compile_grid

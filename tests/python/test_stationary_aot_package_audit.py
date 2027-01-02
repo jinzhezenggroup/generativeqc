@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 def test_packaged_entry_namespaces_dispatch_to_distinct_symbols(
     tmp_path: Path, native_cxx: "NativeCxx"
 ) -> None:
-    from generativeqc._stationary_cuda import _PackagedStationarySymbols
+    from generativeqc._stationary_cuda_policies import _PackagedStationarySymbols
     from generativeqc_compiler.method.stationary_cuda import (
         stationary_aot_symbol_prefix,
     )

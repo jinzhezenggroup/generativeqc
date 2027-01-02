@@ -126,7 +126,7 @@ def test_numerical_retry_drains_pending_sources_and_isolates_failed_peer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Inject after actual mixed launches; never combine rejected and strict sources."""
-    from generativeqc._stationary_cuda import _CudaSources
+    from generativeqc._stationary_cuda_sources import _CudaSources
 
     pytest.importorskip("pyscf")
     name = "water-def2-svp-spherical"

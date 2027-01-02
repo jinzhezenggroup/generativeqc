@@ -539,7 +539,7 @@ def test_fitted_provider_retains_its_full_admitted_allowance(
         stationary_native_pair_reserve,
     )
 
-    path = ROOT / "python/generativeqc/_stationary_cuda.py"
+    path = ROOT / "python/generativeqc/_stationary_cuda_planning.py"
     owner = next(
         node
         for node in ast.parse(path.read_text()).body

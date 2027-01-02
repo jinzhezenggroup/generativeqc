@@ -10,8 +10,11 @@ import pytest
 from generative_compiler.common.cuda_target import cuda_target_info
 from generativeqc import _stationary_cpu as cpu
 from generativeqc import _stationary_cuda as cuda
+from generativeqc import _stationary_cuda_planning as planning
+from generativeqc import _stationary_cuda_prepared as prepared
 from generativeqc_compiler.integral import first_derivative_schedule
 from generativeqc_compiler.method import resolve_method
+from generativeqc_compiler.method.stationary_cuda import qualified_sp_requests
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -105,7 +108,7 @@ def cuda_provider_selection(
             np.array([[1.0, 1.0]]),
             np.array([[0, 0, 1]]),
             ((("", 1.0),),),
-            cuda.qualified_sp_requests(),
+            qualified_sp_requests(),
         ),
     )
     layout = SimpleNamespace(
@@ -128,8 +131,9 @@ def cuda_provider_selection(
             "provider admission must not execute compilers or derivative generation"
         )
 
-    for name in ("cached_derivative_cuda_source", "compile_cuda", "compile_grid"):
-        monkeypatch.setattr(cuda, name, forbid)
+    monkeypatch.setattr(cuda, "compile_grid", forbid)
+    monkeypatch.setattr(planning, "cached_derivative_cuda_source", forbid)
+    monkeypatch.setattr(prepared, "compile_cuda", forbid)
     for name in ("emit_first_derivative_cuda", "derivative_cuda_sources"):
         monkeypatch.setattr(first_derivative_schedule, name, forbid)
         monkeypatch.setattr(cuda, name, forbid, raising=False)

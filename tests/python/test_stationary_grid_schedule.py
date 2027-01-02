@@ -587,9 +587,11 @@ def test_tight_ecp_candidate_includes_prepared_tensor_host_storage(
     def stop_after_admission(*args: typing.Any) -> typing.NoReturn:
         raise AdmittedBeforeCompilation
 
-    owner = runtime.PreparedStationaryCudaExecution()
+    from generativeqc import _stationary_cuda_prepared as prepared
+
+    owner = prepared.PreparedStationaryCudaExecution()
     monkeypatch.setattr(owner, "_request", lambda **kwargs: None)
-    monkeypatch.setattr(runtime, "_layout", stop_after_admission)
+    monkeypatch.setattr(prepared, "_layout", stop_after_admission)
     with pytest.raises(AdmittedBeforeCompilation):
         owner.ensure(
             state=scope["state"],

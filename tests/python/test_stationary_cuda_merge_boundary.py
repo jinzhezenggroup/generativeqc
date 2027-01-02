@@ -52,7 +52,7 @@ def test_qualified_mgga_reaches_native_state_admission(
 def test_phased_becke_policy_defaults_only_in_measured_large_domain(
     atoms: int, selection: bool | None, expected: bool
 ) -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as runtime
 
     assert runtime._resolve_phased_becke_policy(atoms, selection) is expected
 
@@ -66,7 +66,7 @@ def test_primitive_physical_fixture_uses_real_existing_admission(
 ) -> None:
     """Dry fixture eligibility is not a replacement for executed GPU selection."""
     from generative_compiler.common.cuda_target import cuda_target_info
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as runtime
     from generativeqc_compiler.method.stationary_resources import (
         plan_stationary_cuda_resources,
     )
@@ -104,7 +104,7 @@ def test_primitive_physical_fixture_uses_real_existing_admission(
 def test_phased_becke_policy_rejects_non_boolean_explicit_values(
     selection: int | str,
 ) -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as runtime
 
     with pytest.raises(TypeError, match="boolean or None"):
         runtime._resolve_phased_becke_policy(96, selection)
@@ -113,7 +113,7 @@ def test_phased_becke_policy_rejects_non_boolean_explicit_values(
 def test_becke_primitive_policy_is_explicit_and_never_promotes_losing_schedule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as runtime
 
     monkeypatch.delenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", raising=False)
     assert runtime._resolve_becke_primitive_policy() is False
@@ -138,7 +138,7 @@ def test_becke_zero_seed_override_preserves_legacy_and_rejects_bad_controls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An unspecified diagnostic override must not demand a newer native ABI."""
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_policies as runtime
 
     monkeypatch.delenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", raising=False)
     assert runtime._resolve_becke_zero_seed_policy() is None
@@ -161,7 +161,7 @@ def test_source_owner_validates_spin_storage_and_packs_ao_indices(
     normalized_abi: bool,
     primitive_mode: str,
 ) -> None:
-    from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_sources as runtime
 
     names = (
         "stationary_create",
@@ -319,6 +319,9 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     bad_resident_grid: str | None = None,
 ) -> None:
     from generativeqc import _stationary_cuda as runtime
+    from generativeqc import _stationary_cuda_planning as planning
+    from generativeqc import _stationary_cuda_policies as policies
+    from generativeqc import _stationary_cuda_prepared as prepared
 
     monkeypatch.setenv("GENERATIVEQC_DIRECT_FORCE_REDUCTION", force_reduction)
     native_required = native != "off"
@@ -332,7 +335,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     if phase_case == "mismatch":
         actual_phase_bytes = 1023
     allocation_delta += actual_phase_bytes - planned_phase_bytes
-    original_plan = runtime.plan_stationary_cuda_resources
+    original_plan = planning.plan_stationary_cuda_resources
 
     def phase_plan(**arguments: object) -> object:
         planned = original_plan(**arguments)
@@ -342,7 +345,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
             allocation_bytes=planned.allocation_bytes + planned_phase_bytes,
         )
 
-    monkeypatch.setattr(runtime, "plan_stationary_cuda_resources", phase_plan)
+    monkeypatch.setattr(planning, "plan_stationary_cuda_resources", phase_plan)
     contract = SimpleNamespace(
         family="lda", spin="unpolarized", validate=lambda state: state
     )
@@ -370,7 +373,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     }
 
     class FakePlan:
-        source_names = runtime._SOURCE_NAMES
+        source_names = policies._SOURCE_NAMES
         range_exchange_sources = ()
         spin_blocks = 1
         identity = "plan-id"
@@ -418,7 +421,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
         ),
     )
     monkeypatch.setattr(
-        runtime,
+        planning,
         "plan_tiles",
         lambda *_a, **options: SimpleNamespace(
             peak_bytes=1024,
@@ -430,7 +433,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
         ),
     )
     tensor_plan = SimpleNamespace(peak_bytes=128, host_bytes=64)
-    monkeypatch.setattr(runtime, "plan_cuda", lambda *_a, **_k: tensor_plan)
+    monkeypatch.setattr(planning, "plan_cuda", lambda *_a, **_k: tensor_plan)
 
     def artifact(name: str) -> SimpleNamespace:
         metadata = {"binary_sha256": f"{name}-sha", "key": f"{name}-key"}
@@ -453,16 +456,21 @@ def test_weight_fusion_orchestration_runs_without_a_device(
         provider()
         return artifact("stationary")
 
-    monkeypatch.setattr(runtime, "cached_derivative_cuda_source", emit)
+    monkeypatch.setattr(planning, "cached_derivative_cuda_source", emit)
     monkeypatch.setattr(runtime, "compile_stationary_cuda", compile_stationary)
     monkeypatch.setattr(runtime, "compile_grid", lambda *_a, **_k: artifact("grid"))
-    monkeypatch.setattr(runtime, "compile_cuda", lambda *_a, **_k: artifact("tensor"))
+    monkeypatch.setattr(prepared, "compile_cuda", lambda *_a, **_k: artifact("tensor"))
 
     if aot:
-        for name in ("compile_stationary_cuda", "compile_grid", "compile_cuda"):
+        for name in ("compile_stationary_cuda", "compile_grid"):
             monkeypatch.setattr(
                 runtime, name, lambda *a, **k: pytest.fail("compiler used by AOT")
             )
+        monkeypatch.setattr(
+            prepared,
+            "compile_cuda",
+            lambda *a, **k: pytest.fail("compiler used by AOT"),
+        )
         monkeypatch.setattr(
             runtime,
             "load_stationary_aot_artifact",
@@ -478,7 +486,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
         outputs={"gradient": np.zeros((2, 3))},
         metrics={"owned_device_bytes": 128, "endpoint_ms": 0.1, "device_ms": 0.05},
     )
-    monkeypatch.setattr(runtime, "PreparedCuda", lambda *_a, **_k: reduction)
+    monkeypatch.setattr(prepared, "PreparedCuda", lambda *_a, **_k: reduction)
 
     owner = MagicMock()
     # These fixtures model the per-tile fallback, not the optional window ABI.
@@ -489,7 +497,7 @@ def test_weight_fusion_orchestration_runs_without_a_device(
     owner.supports_ordered_ao_tasks = False
     owner.borrowed_streams = set()
     owner.finish.return_value = {
-        name: np.zeros((2, 3)) for name in runtime._SOURCE_NAMES
+        name: np.zeros((2, 3)) for name in policies._SOURCE_NAMES
     }
     owner.reduced.return_value = np.zeros((2, 3))
     admitted: dict[str, int] = {}
@@ -508,13 +516,13 @@ def test_weight_fusion_orchestration_runs_without_a_device(
         page_work_budget: int = 2_000_000,
         timeline: object = None,
         profile_device: bool = False,
-        source_names: tuple[str, ...] = runtime._SOURCE_NAMES,
+        source_names: tuple[str, ...] = policies._SOURCE_NAMES,
         integral_derivatives: bool = True,
         fp32_geometry: bool = False,
     ) -> MagicMock:
         assert timeline is not None
         assert profile_device is False
-        assert source_names == runtime._SOURCE_NAMES
+        assert source_names == policies._SOURCE_NAMES
         assert fp32_geometry is False
         admitted["budget"] = budget
         admitted["spin_blocks"] = spin_blocks
@@ -839,15 +847,17 @@ def test_borrowed_grid_owner_outlives_stationary_consumer() -> None:
     """Deferred geometry must drain before its borrowed CUDA stream is destroyed."""
     from pathlib import Path
 
-    source = (
-        Path(__file__).resolve().parents[2] / "python/generativeqc/_stationary_cuda.py"
+    root = Path(__file__).resolve().parents[2]
+    prepared_source = (
+        root / "python/generativeqc/_stationary_cuda_prepared.py"
     ).read_text()
-    prepared = source.split("        stack = ExitStack()", 1)[1].split(
+    prepared = prepared_source.split("        stack = ExitStack()", 1)[1].split(
         "        self._stack = stack", 1
     )[0]
     assert prepared.index("grid = stack.enter_context(") < prepared.index(
         "sources = stack.enter_context("
     )
+    source = (root / "python/generativeqc/_stationary_cuda.py").read_text()
     runtime = source.split("    with ExitStack() as stack:", 1)[1]
     assert runtime.index("ao = stack.enter_context(") < runtime.index(
         "sources = stack.enter_context("

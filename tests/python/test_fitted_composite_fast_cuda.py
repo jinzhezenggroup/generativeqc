@@ -19,7 +19,7 @@ from generativeqc import (
     PrecisionPolicy,
     load_r2scan3c_basis,
 )
-from generativeqc import _stationary_cuda as runtime
+from generativeqc import _stationary_cuda_sources as runtime
 from generativeqc.force_aware_numerics import TargetErrorBudget
 from test_df_fast_public_cuda import auxiliary_bases
 from test_dft_complete_cuda import no_cpu_derivatives

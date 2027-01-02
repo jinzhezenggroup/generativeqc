@@ -24,7 +24,8 @@ from generative_compiler.common.performance import (
     measure_interleaved,
 )
 from generative_compiler.common.timing import interleaved_selection_order
-from generativeqc import Calculator, GridSpec, KsOptions, _stationary_cuda
+from generativeqc import Calculator, GridSpec, KsOptions
+from generativeqc._stationary_cuda_sources import _CudaSources
 
 from benchmarks._support import (
     cuda_accelerator_metadata,
@@ -99,7 +100,7 @@ def main() -> None:
     sources = []
     previous_counts: dict[int, tuple[int, int]] = {}
     force_work = None
-    original_init = _stationary_cuda._CudaSources.__init__
+    original_init = _CudaSources.__init__
 
     def configured(source: Any, *values: Any, **options: Any) -> None:
         options["becke_normalize"] = selection == "candidate"
@@ -158,7 +159,7 @@ def main() -> None:
             "normalize_metrics": metrics,
         }
 
-    with patch.object(_stationary_cuda._CudaSources, "__init__", configured):
+    with patch.object(_CudaSources, "__init__", configured):
         calculator = Calculator(
             method="pbe0-rks",
             basis=basis,
