@@ -14,12 +14,12 @@ from generative_compiler.tensor.history_combination import (
 )
 from generative_compiler.tensor.ir import einsum, input_tensor
 from generative_compiler.tensor.program import Program
+from generative_compiler.tensor.scf import diis_extrapolation_program
+from generative_compiler.tensor.scf_cuda import emit_density_cuda
 from generative_compiler.tensor.weighted_gram import (
     canonical_regions,
     retained_candidate,
 )
-from generativeqc_compiler.tensor.scf import diis_extrapolation_program
-from generativeqc_compiler.tensor.scf_cuda import emit_density_cuda
 
 from tools.generate_scf_array_native import diis_cuda_header, native_header
 

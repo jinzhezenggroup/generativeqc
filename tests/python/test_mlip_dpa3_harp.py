@@ -11,11 +11,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 from generative_compiler.common.paths import asset_path as compiler_asset_path
+from generative_compiler.mlip.wasm_export import export_traced_mlip_bundle
 from generativeqc.mlip import (
     load_dpa3_dpmodel,
     trace_dpa3_model,
 )
-from generativeqc.mlip.wasm_export import export_traced_mlip_bundle
 
 ROOT = Path(__file__).resolve().parents[2]
 

@@ -13,7 +13,7 @@ import pytest
 from generative_compiler.tensor.basis_transform import basis_transform_program
 from generative_compiler.tensor.interpreter import execute
 from generative_compiler.tensor.lowering import TensorLoweringAdapter
-from generativeqc_compiler.tensor.structured_scf import (
+from generative_compiler.tensor.structured_scf import (
     emit_structured_scf_cuda,
     structured_program,
     structured_scf_portfolios,

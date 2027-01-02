@@ -12,22 +12,22 @@ from pathlib import Path
 import numpy as np
 import pytest
 from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.mlip.array_api_trace import (
+    ArrayApiTracer,
+    TracedMlipProgram,
+    build_energy_and_forces_program,
+)
+from generative_compiler.mlip.wasm_export import (
+    _build_molecular_bridge_cpp,
+    export_traced_mlip_bundle,
+)
 from generative_compiler.tensor import execute
 from generative_compiler.tensor.cpu_resident_dynamic_emit import (
     pack_cpu_resident_dynamic_bundle,
 )
 from generative_compiler.tensor.cuda_plan import TensorSchedule, plan_cuda
 from generative_compiler.tensor.webgpu_emit import pack_webgpu_dynamic_bundle
-from generativeqc.mlip.array_api_trace import (
-    ArrayApiTracer,
-    TracedMlipProgram,
-    build_energy_and_forces_program,
-)
 from generativeqc.mlip.frontends.deepmd import LoadedDpa4Model
-from generativeqc.mlip.wasm_export import (
-    _build_molecular_bridge_cpp,
-    export_traced_mlip_bundle,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = cuda_target_info("sm_80")
@@ -628,8 +628,8 @@ def test_wasm_molecular_bridge_respects_manifest_dtypes(tmp_path: Path) -> None:
     """WASM C ABI E/F and HVP bridges must honor manifest dtypes (e.g. f64 coords/forces, f32 energy)."""
     import subprocess
 
-    from generativeqc.mlip.array_api_trace import build_hvp_program
-    from generativeqc.mlip.wasm_export import _build_molecular_hvp_bridge_cpp
+    from generative_compiler.mlip.array_api_trace import build_hvp_program
+    from generative_compiler.mlip.wasm_export import _build_molecular_hvp_bridge_cpp
 
     compiler = shutil.which("g++") or shutil.which("clang++")
     if compiler is None:

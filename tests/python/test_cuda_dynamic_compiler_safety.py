@@ -114,8 +114,8 @@ def test_direct_swap_fp16_gemm_sizes_dynamic_fp16_scratch() -> None:
 
 def test_smem_inlined_transpose_read_emits_syncwarp() -> None:
     """A step writing directly to HBM while reading an SMEM-inlined transpose must sync."""
+    from generative_compiler.mlip.array_api_trace import ArrayApiTracer
     from generative_compiler.tensor import Program, compile_dynamic_program
-    from generativeqc.mlip.array_api_trace import ArrayApiTracer
 
     tr = ArrayApiTracer(weight_min_elements=1)
     x = tr.register_input("x", (8, 4, 4), dtype="float32")
@@ -153,8 +153,8 @@ def test_smem_inlined_transpose_read_emits_syncwarp() -> None:
 def test_cross_region_remat_blocks_gemm_beta1_clobber() -> None:
     """Pass 3b-ii rematerialization must register external reads in all_consumers
     so Pass 3e gemm_beta1_alias cannot overwrite a still-live dynamic tensor."""
+    from generative_compiler.mlip.array_api_trace import ArrayApiTracer
     from generative_compiler.tensor import Program, compile_dynamic_program
-    from generativeqc.mlip.array_api_trace import ArrayApiTracer
 
     tr = ArrayApiTracer(weight_min_elements=1)
     x = tr.register_input("x", (8, 128), dtype="float32")
@@ -251,8 +251,8 @@ def test_csr_edge_fp16_uint4_dual_channel_and_fallback() -> None:
 
 def test_sparse_static_einsum_and_fp16_fast_mlp_codegen() -> None:
     """Verify sparse constexpr CSR einsum lowering and fp16_fast / BM=80 MLP emission."""
+    from generative_compiler.mlip.array_api_trace import ArrayApiTracer
     from generative_compiler.tensor import Program, compile_dynamic_program
-    from generativeqc.mlip.array_api_trace import ArrayApiTracer
 
     # 1. Sparse static matrix contraction (e.g. Clebsch-Gordan / Wigner-3j tensor)
     #    inside a NodeLocal SMEM region must emit constexpr sp_ptr/sp_r/sp_v tables.
@@ -279,7 +279,9 @@ def test_sparse_static_einsum_and_fp16_fast_mlp_codegen() -> None:
 
     # 2. Fused residual MLP under gemm_precision="fp16_fast" must emit f16-acc MMA
     #    with BM=80 wave-balanced launch and convergent ((BM + 31) & ~31) reduction.
-    from generativeqc.mlip.array_api_trace import build_energy_and_forces_program
+    from generative_compiler.mlip.array_api_trace import (
+        build_energy_and_forces_program,
+    )
 
     rng = np.random.default_rng(11)
     tr_m = ArrayApiTracer(weight_min_elements=1)
