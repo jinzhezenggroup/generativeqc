@@ -24,8 +24,6 @@ CLASSIFIER_JOBS = (
 CHEAP_CPU = {
     "Audit generated CUDA ABI call coverage",
     "Test native CLI archive/metadata contracts",
-    "Generate current CUDA ownership report",
-    "Preserve current CUDA ownership report",
 }
 SELECTOR = "Select README-only CI scope"
 
