@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from generative_compiler.common.cuda_target import cuda_target_info
+from generative_compiler.common.paths import asset_path as compiler_asset_path
 from generative_compiler.tensor import (
     Index,
     IndexSpace,
@@ -60,7 +61,12 @@ def _run_cpu_resident(
     so = native_cxx.build_shared(
         [src],
         tmp_path / "model.so",
-        compile_args=["-std=c++17", "-O2", "-I", str(ROOT / "src" / "tensor")],
+        compile_args=[
+            "-std=c++17",
+            "-O2",
+            "-I",
+            str(compiler_asset_path("src/tensor/cpu_resident_runtime.hpp").parent),
+        ],
     )
     lib = ctypes.CDLL(str(so))
     lib.gqc_model_create.restype = ctypes.c_void_p

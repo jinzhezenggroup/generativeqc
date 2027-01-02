@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from generative_compiler.common.paths import asset_path as compiler_asset_path
 from generativeqc.mlip import (
     load_dpa3_dpmodel,
     trace_dpa3_model,
@@ -162,7 +163,7 @@ def test_dpa3_harp_trace_export_and_native_parity(tmp_path: Path) -> None:
             "-std=c++17",
             "-shared",
             "-fPIC",
-            f"-I{ROOT / 'src' / 'tensor'}",
+            f"-I{compiler_asset_path('src/tensor/cpu_resident_runtime.hpp').parent}",
             str(artifact.cpp_path),
             str(artifact.hvp_cpp_path),
             "-o",
@@ -455,7 +456,7 @@ def test_dpa3_sparse_checkpoint_matches_dense_and_reduces_arena(
                 "-std=c++17",
                 "-shared",
                 "-fPIC",
-                f"-I{ROOT / 'src' / 'tensor'}",
+                f"-I{compiler_asset_path('src/tensor/cpu_resident_runtime.hpp').parent}",
                 str(art.cpp_path),  # type: ignore[attr-defined]
                 "-o",
                 str(so_path),
@@ -582,7 +583,7 @@ def test_dpa3_sparse_trace_handles_nonuniform_3d_davg_and_dstd(
                 "-std=c++17",
                 "-shared",
                 "-fPIC",
-                f"-I{ROOT / 'src' / 'tensor'}",
+                f"-I{compiler_asset_path('src/tensor/cpu_resident_runtime.hpp').parent}",
                 str(art.cpp_path),  # type: ignore[attr-defined]
                 "-o",
                 str(so_path),

@@ -149,24 +149,24 @@ def _follow_compiler_shim(path: Path, pkg_root: Path, max_hops: int = 4) -> Path
                             and _resolve_module_file(pkg_root, alias.name) is not None
                         ):
                             target_modules.append(alias.name)
-            elif isinstance(node, ast.Assign):
+            elif (
+                isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Attribute)
+                and node.value.func.attr == "import_module"
+                and node.value.args
+                and isinstance(node.value.args[0], ast.Constant)
+                and isinstance(node.value.args[0].value, str)
+            ):
                 # Support ``importlib.import_module("generative_compiler.backends.cuda.foo")``.
-                if (
-                    isinstance(node.value, ast.Call)
-                    and isinstance(node.value.func, ast.Attribute)
-                    and node.value.func.attr == "import_module"
-                    and node.value.args
-                    and isinstance(node.value.args[0], ast.Constant)
-                    and isinstance(node.value.args[0].value, str)
-                ):
-                    mod = node.value.args[0].value
-                    if mod.startswith("generative_compiler."):
-                        sub = mod.split(".", 2)[1]
-                        if (
-                            sub in _CANONICAL_TENSOR_LAYERS
-                            and _resolve_module_file(pkg_root, mod) is not None
-                        ):
-                            target_modules.append(mod)
+                mod = node.value.args[0].value
+                if mod.startswith("generative_compiler."):
+                    sub = mod.split(".", 2)[1]
+                    if (
+                        sub in _CANONICAL_TENSOR_LAYERS
+                        and _resolve_module_file(pkg_root, mod) is not None
+                    ):
+                        target_modules.append(mod)
 
         unique_targets = list(dict.fromkeys(target_modules))
         if len(unique_targets) != 1:
