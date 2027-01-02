@@ -1565,6 +1565,7 @@ class _KsRequestPolicy:
     libxc_recipe: bool
     wb97x_rks: bool
     wb97x_df: bool
+    host_range_df: bool
     automatic_df: bool
     automatic_cuda: bool
     rvv10: bool
@@ -1749,6 +1750,7 @@ def _resolve_ks_request_policy(
         and model.method_ir.spin == "unpolarized"
     )
     wb97x_df = wb97x_rks and fitted is not None
+    host_range_df = libxc_recipe and fitted is not None
     automatic_df = backend == "cuda" and automatic and fitted is not None
     automatic_cuda = backend == "cuda" and (automatic or libxc_recipe)
     rvv10 = (
@@ -1852,9 +1854,9 @@ def _resolve_ks_request_policy(
         raise NotImplementedError(
             "CUDA Libxc recipe capacity requires strict FP64 and order-3 grids"
         )
-    if libxc_recipe and fitted is not None and not (wb97x_df and fitted[0] is not None):
+    if wb97x_df and fitted is not None and fitted[0] is None:
         raise NotImplementedError(
-            "CUDA Libxc recipe fitting requires WB97X RKS with an explicit auxiliary"
+            "CUDA WB97X RKS fitting requires an explicit auxiliary basis"
         )
     if backend == "cuda" and model.has_nonlocal_correlation and not cuda_nonlocal:
         raise NotImplementedError(
@@ -1903,12 +1905,13 @@ def _resolve_ks_request_policy(
                 or split_hybrid_energy
                 or range_pbe
                 or gqc_rxn3c
-                or wb97x_df
+                or host_range_df
                 or automatic_df
             )
             or application_precision_budget is not None
             or (
                 cuda_nonlocal
+                and not libxc_recipe
                 and not _matches_cuda_fitted_provider_catalog(
                     library, model.method_ir, method
                 )
@@ -1962,6 +1965,7 @@ def _resolve_ks_request_policy(
         libxc_recipe=libxc_recipe,
         wb97x_rks=wb97x_rks,
         wb97x_df=wb97x_df,
+        host_range_df=host_range_df,
         automatic_df=automatic_df,
         automatic_cuda=automatic_cuda,
         rvv10=rvv10,
@@ -2038,7 +2042,7 @@ def _build_ks_request_items(
             density_tolerance=density_tolerance,
             screening_tolerance=screening_tolerance,
             fitted=(fitted[1], fitted[2])
-            if (policy.wb97x_df or policy.automatic_df)
+            if (policy.host_range_df or policy.automatic_df)
             else None,
         )
         if (
@@ -2182,22 +2186,18 @@ def _build_ks_request_items(
                 (3, 3)
                 if policy.cpu_fitted
                 else (3, 4)
-                if policy.automatic_df
-                else (2, 4)
-                if policy.wb97x_df
+                if (policy.automatic_df or policy.host_range_df)
                 else (1, 1)
                 if policy.include_forces
                 else (3, 4)
             )
-            if policy.wb97x_df and (
-                orbital["representation"] != "spherical"
-                or auxiliary["representation"] != "spherical"
-                or orbital.get("ecp_terms")
+            if policy.host_range_df and (
+                orbital.get("ecp_terms")
                 or any(orbital.get("ecp_core_electrons", ()))
                 or any(auxiliary.get("ecp_core_electrons", ()))
             ):
                 raise NotImplementedError(
-                    "CUDA WB97X RKS fitting requires all-electron spherical bases"
+                    "CUDA host-range fitting requires all-electron orbital and auxiliary bases"
                 )
             if (
                 orbital["maximum_angular"] > orbital_limit
@@ -2356,25 +2356,14 @@ def _build_ks_controls_and_identity(
         policy.libxc_recipe
         and policy.include_forces
         and any(
-            item["orbital"]["maximum_angular"]
-            > (
-                3
-                if fitted is None
-                else (
-                    2
-                    if policy.wb97x_rks
-                    and item["orbital"]["representation"] == "spherical"
-                    else 1
-                )
-            )
+            item["orbital"]["maximum_angular"] > 3
             or any(item["orbital"].get("ecp_core_electrons", ()))
             or item["orbital"].get("ecp_terms")
             for item in items
         )
     ):
         raise NotImplementedError(
-            "CUDA Libxc recipe forces require all-electron shells through f "
-            "for Direct or spherical shells through d for fitted WB97X RKS"
+            "CUDA Libxc recipe forces require all-electron orbital shells through f"
         )
     # Serialized generated-force ownership can retain the largest member's
     # arena across the next SCF replay. Charge exactly the execution policy's
@@ -2886,7 +2875,9 @@ def _resolve_ks_cuda_device_inventory(
                 policy.wb97mv
                 or policy.gqc_rxn3c
                 or policy.range_pbe
-                or policy.libxc_recipe
+                or (
+                    policy.libxc_recipe and (fitted is None or model.has_range_exchange)
+                )
                 or (policy.rvv10 and fitted is None)
                 or direct_hybrid_energy
             )
@@ -2900,7 +2891,15 @@ def _resolve_ks_cuda_device_inventory(
                             if fitted is not None
                             else 0,
                             radial_model=1
-                            if (policy.wb97mv or policy.gqc_rxn3c)
+                            if (
+                                policy.wb97mv
+                                or policy.gqc_rxn3c
+                                or (
+                                    policy.host_range_df
+                                    and model.has_range_exchange
+                                    and not policy.wb97x_rks
+                                )
+                            )
                             else 2
                             if policy.range_pbe
                             else 3
@@ -3018,7 +3017,7 @@ def _resolve_ks_cuda_device_inventory(
                     _native_cuda_stationary_inventory(
                         library, item, descriptor, require_representation=True
                     )
-                    if policy.wb97x_df
+                    if policy.host_range_df
                     or (policy.wb97x_rks and item["orbital"]["maximum_angular"] == 2)
                     or (
                         policy.automatic

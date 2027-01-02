@@ -437,14 +437,14 @@ int main(int argc, char** argv) {
     assert(automatic.impl_->requested_budget == 1U<<30);
     assert(automatic.matches(system,nullptr,strategy,0,1U<<30,0,0));
     assert(!automatic.matches(system,nullptr,strategy,0,1U<<30,0,1));
-    // Stationary-capable automatic Libxc programs retain first-order DF force staging,
-    // while catalog range-point recipes stay at 0 unless explicitly exempted above.
+    // Stationary-capable automatic Libxc programs and CUDA host-range catalog
+    // recipes both retain first-order DF force staging.
     execution.functional=1;
     const auto automatic_stationary=method_prepare(system,execution,strategy);
     assert(automatic_stationary.impl_->retained_fitted_derivative_order == 1);
     execution.functional=2;
     const auto catalog_range=method_prepare(system,execution,strategy);
-    assert(catalog_range.impl_->retained_fitted_derivative_order == 0);
+    assert(catalog_range.impl_->retained_fitted_derivative_order == 1);
   } else if (mode == "coulomb_planning") {
     const auto dense = DfPairStorage::Dense;
     auto j_only = strategy;
