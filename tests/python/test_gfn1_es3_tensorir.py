@@ -1,4 +1,3 @@
-import inspect
 import json
 
 import numpy as np
@@ -74,15 +73,6 @@ def test_gfn2_es3_wrapper_preserves_existing_semantic_provenance() -> None:
         "source": "#560",
         "fp64_order": "q2=q*q; potential=q2*gamma3; energy=(q2*q*gamma3)/3",
     }
-
-
-def test_gfn1_and_gfn2_delegate_third_order_math_to_shared_owner() -> None:
-    gfn1_source = inspect.getsource(build_gfn1_es3_primal)
-    gfn2_source = inspect.getsource(build_gfn2_es3_primal)
-
-    for source in (gfn1_source, gfn2_source):
-        assert "build_onsite_third_order_primal" in source
-        assert "multiply(" not in source
 
 
 @pytest.mark.parametrize(

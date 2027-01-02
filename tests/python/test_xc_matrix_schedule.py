@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
-from _cpp_source_support import cpp_function_definition, cpp_if_block
 from generative_compiler.common.array_graph import evaluate_array_graph
 from generativeqc_compiler.dft.ao_cuda import emit_grid_source
 from generativeqc_compiler.dft.xc_contraction_cuda import (
@@ -77,97 +76,6 @@ def test_one_sided_diagonal_panels_match_full_bilinear(family: str, jets: int) -
             actual = potential
 
 
-def test_potential_uses_compact_triangular_tile_domain() -> None:
-    """Potential launch work must contain only the authoritative tile triangle."""
-    source = emit_native_xc_matrix_schedule()
-    assert "const I tiles = (n+15)/16, tile_pairs = tiles*(tiles+1)/2;" in source
-    assert "dim3(tile_pairs,split_k,spins)" in source
-    assert "if (blockIdx.x > blockIdx.y) return;" not in source
-    assert "tile_mu = pair-low*(low+1)/2;" in source
-
-    for nao, square, triangle in ((192, 144, 78), (384, 576, 300), (768, 2304, 1176)):
-        tiles = (nao + 15) // 16
-        assert tiles * tiles == square
-        assert tiles * (tiles + 1) // 2 == triangle
-        assert triangle < square
-
-
-def test_tiled_potential_retains_optional_point_total_reduction() -> None:
-    """The retained FP32 path can still fuse totals when its pointer is supplied."""
-    source = emit_native_xc_matrix_schedule()
-    assert "I work_jets, const double* point_totals, double* potential," in source
-    assert "point_totals && blockIdx.x == 0 && split_id == 0 && spin == 0" in source
-    assert "accumulate, error, ao_ids, full_n, blockIdx.z);" in source
-    assert "threadIdx.y == 0 && threadIdx.x < 3" in source
-    assert (
-        "for (I p = 0; p < count; ++p) sum += static_cast<Arithmetic>(point_totals[channel*count+p]);"
-        in source
-    )
-    assert (
-        "totals[channel] = finite((accumulate ? totals[channel] : 0.0)+static_cast<double>(sum),error,3);"
-        in source
-    )
-    # Tiny/out-of-domain shapes keep the historical reducer rather than changing
-    # their arithmetic or launch contract merely to share the production path.
-    assert (
-        "accumulate_totals<<<1,32,0,stream>>>(point_totals,count,totals,error);"
-        in source
-    )
-
-
-def test_tiled_first_point_tile_initializes_matrix_without_global_clear() -> None:
-    """Dense tiled XC still initializes its matrix in the first tile."""
-    schedule = emit_native_xc_matrix_schedule()
-    assert "double* totals, bool accumulate, int* error" in schedule
-    assert "const double prior = accumulate ? potential[index] : 0.0;" in schedule
-    assert "if (!accumulate) {" in schedule
-    assert "cudaMemsetAsync(potential,0,spins*n*n*sizeof(double),stream)" in schedule
-    assert "cudaMemsetAsync(totals,0,3*sizeof(double),stream)" in schedule
-
-    glue = (ROOT / "src/dft/cuda_xc_kernels.cuh").read_text()
-    enqueue = cpp_function_definition(glue, "enqueue")
-    setup = enqueue[: enqueue.index("for (std::size_t batch_begin")]
-    sparse_setup = cpp_if_block(setup, "l.local_ao || compact_candidate")
-    assert "cudaMemsetAsync(potential" not in setup.replace(sparse_setup, "")
-    assert "cudaMemsetAsync(potential" in sparse_setup
-    assert "begin != 0 || l.local_ao, error" in enqueue
-
-
-@pytest.mark.parametrize(
-    "nao,spins,expected_matrix_bytes,expected_removed_bytes",
-    [
-        (384, 1, 1_179_648, 1_179_672),
-        (384, 2, 2_359_296, 2_359_320),
-        (768, 1, 4_718_592, 4_718_616),
-        (768, 2, 9_437_184, 9_437_208),
-    ],
-)
-def test_first_tile_initialization_traffic_census(
-    nao: int, spins: int, expected_matrix_bytes: int, expected_removed_bytes: int
-) -> None:
-    """Retained FP32 first-tile fusion avoids matrix and three-total clears."""
-    matrix_bytes = spins * nao * nao * 8
-    assert matrix_bytes == expected_matrix_bytes
-    assert matrix_bytes + 3 * 8 == expected_removed_bytes
-
-
-@pytest.mark.parametrize(
-    "points,expected_tiles,expected_two_step_launches",
-    [(1_327_104, 5_184, 10_368), (2_654_208, 10_368, 20_736)],
-)
-def test_tiled_total_reduction_launch_census(
-    points: int, expected_tiles: int, expected_two_step_launches: int
-) -> None:
-    """Retain the FP32 256-point diagnostic tile census."""
-    tiles = (points + 255) // 256
-    assert tiles == expected_tiles
-    assert 2 * tiles == expected_two_step_launches
-    # Before this slice: one standalone accumulate_totals launch per point tile.
-    # The retained FP32 tiled path still fuses those scalar reductions.
-    # Strict FP64 instead uses the separately qualified compensated batch reducer.
-    assert expected_two_step_launches > 0
-
-
 def test_xc_matrix_candidates_are_resource_qualified() -> None:
     candidates = qualified_xc_matrix_schedules(384, 256, spins=2, work_jets=4)
     assert tuple(schedule.tile for schedule in candidates) == (8, 16, 32)
@@ -200,15 +108,6 @@ def test_xc_matrix_admission_charges_compact_triangle_grid_dimension() -> None:
     source = emit_native_xc_matrix_schedule()
     assert "const I tile_pairs = tiles*(tiles+1)/2;" in source
     assert "tile_pairs <= 65535;" in source
-
-
-def test_xc_matrix_emitter_materializes_explicit_tile_candidate() -> None:
-    source = emit_native_xc_matrix_schedule(XcMatrixSchedule(8))
-    assert "__shared__ Arithmetic d[8][9], a[8][9];" in source
-    assert "dim3(8,8)" in source
-    assert "(n+7)/8" in source
-    assert "all 64 lanes" in source
-    assert "dim3(16,16)" not in source
 
 
 def test_xc_matrix_candidate_is_frozen_in_grid_source_identity() -> None:

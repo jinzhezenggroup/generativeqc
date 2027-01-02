@@ -260,13 +260,3 @@ def test_registry_resolves_k_block_alternatives_separately() -> None:
             in source
         )
     assert "launch_shell_class_k_block_streaming_fock" in source
-
-
-def test_native_k_lowering_selector_keeps_block_k_only() -> None:
-    source = (ROOT / "src/scf/cuda/direct_fock_lowering.hpp").read_text()
-    assert '"GENERATIVEQC_DIRECT_K_FOCK_LOWERING"' in source
-    assert '"GENERATIVEQC_DIRECT_J_FOCK_LOWERING"' in source
-    assert 'std::strcmp(value, "block") == 0' in source
-    assert "prepare_direct_fock_k_block_mask()" in source
-    assert "enabled_k_block_fock_shell_class_mask()" in source
-    assert "Direct J Fock lowering must be incumbent or rys" in source

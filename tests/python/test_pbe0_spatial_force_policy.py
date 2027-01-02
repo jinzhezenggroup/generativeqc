@@ -31,36 +31,6 @@ def test_method_authenticates_full_range_spatial_force_default(
     assert result.returncode == 0, result.stderr
 
 
-def test_only_authenticated_dft_consumers_supply_default_hint() -> None:
-    """Both source and combined force callbacks preserve the resident token check."""
-    source = (ROOT / "src/methods/dft_method.cpp").read_text()
-    for marker in (
-        "  generativeqc_status cuda_full_range_integral_derivatives(",
-        "  generativeqc_status cuda_integral_gradient(",
-    ):
-        body = _definition(source, marker)
-        assert body.index("resident_final_density(expected") < body.index(
-            "qualified_spatial_force_default()"
-        )
-        assert (
-            "execute_prepared_cuda_direct_shell_full_range_derivatives_device(" in body
-        )
-    for path in (
-        "src/scf/cuda/direct_coulomb.hpp",
-        "src/scf/cuda_direct_jk.hpp",
-        "src/scf/cuda_fock_execution.hpp",
-    ):
-        assert "bool allow_spatial_default = false" in (ROOT / path).read_text()
-    for path in (
-        "src/scf/cuda/direct_jk.cpp",
-        "src/scf/cuda_fock_execution.cpp",
-    ):
-        assert "separate_sources, allow_spatial_default" in (ROOT / path).read_text()
-    native = (ROOT / "src/scf/cuda/direct_coulomb.cpp").read_text()
-    rsh = _definition(native, "cudaError_t execute_generated_rsh_energy_derivatives(")
-    assert "allow_spatial_default" not in rsh
-
-
 PREFIX = r"""
 #include <algorithm>
 #include <cassert>

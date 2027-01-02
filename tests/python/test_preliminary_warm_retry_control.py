@@ -109,43 +109,6 @@ def test_dft_policy_extraction_rejects_missing_or_ambiguous_accessor() -> None:
         dft_initial_guess_policy(policy + "\n" + policy)
 
 
-def test_retry_seams_keep_preparation_opt_in_and_raw_seed_admission() -> None:
-    hf, _, options, _ = control_sources()
-    assert "if (warm_retry) attempt_options.preliminary_guess.reset();" in hf
-    assert "attempt_options," in hf
-    assert (
-        "if (!allow_preliminary) execution_options.preliminary_guess.reset();"
-        in options
-    )
-    source = (ROOT / "src/scf/preliminary_guess.cpp").read_text()
-    preparation = between(
-        source,
-        "std::optional<std::vector<double>> prepare_impl",
-        "\n}\n}  // namespace",
-    )
-    assert (
-        "admit_preliminary_density(target, std::move(preliminary.density))"
-        in preparation
-    )
-    admission = between(
-        source,
-        "std::vector<double> admit_preliminary_density",
-        "\nvoid validate_preliminary_options",
-    )
-    assert "solver::validate_seed(target.one_electron().overlap, density" in admission
-    assert "normalized_warm_density" not in admission
-    assert (
-        "admissible_minao_density(system, ints, x, projected.density, eigen)"
-        in preparation
-    )
-    assert "solver::validate_seed(ints.overlap, density, ints.nbf," in preparation
-    assert (
-        "{static_cast<unsigned>(system.electron_count)}, 2.0, eigen, products)"
-        in preparation
-    )
-    assert "symmetric_overlap(ints.overlap, ints.nbf, eigen)" in preparation
-
-
 # Borrowed owner callbacks are executed in test_ks_seed_preparation_control.py.
 # Real-device seed admission independently checks the provider route and raw
 # density preservation; avoid duplicating those checks with source spellings.

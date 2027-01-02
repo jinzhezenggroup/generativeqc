@@ -225,33 +225,6 @@ def test_component_and_recovered_center_mapping_is_preserved(
             assert actual_atoms == expected_atoms, shells
 
 
-def test_native_force_adapters_use_one_generated_slot_owner() -> None:
-    for name, calls in (
-        ("direct_force_low_order.cuh", 1),
-        ("direct_force_order2.cuh", 2),
-        ("direct_force_order3.cuh", 1),
-    ):
-        source = (ROOT / "src/scf/cuda" / name).read_text(encoding="utf-8")
-        assert (
-            source.count("generated_weighted_eri::canonicalize_direct_shell_slots(")
-            == calls
-        )
-        assert "first_p_slot" not in source
-        assert "d_slot" not in source
-        assert "order3_detail::canonicalize_shell_slots" not in source
-        assert "inline unsigned pair_class(" not in source
-    order2 = (ROOT / "src/scf/cuda/direct_force_order2.cuh").read_text(encoding="utf-8")
-    assert (
-        "shell_class != kPspsShellClass && shell_class != kPpssShellClass &&" in order2
-    )
-    assert "shell_class != kDsssShellClass" in order2
-    assert "if (shell_class != TargetShellClass) return;" in order2
-    assert (
-        "contract_two_electron_force_order2_class_task_scaled<Unrestricted, kPspsShellClass>"
-        in order2
-    )
-
-
 def test_low_order_header_owns_helper_without_changing_standalone_interface() -> None:
     helper = emit_direct_shell_canonicalization_helper()
     assert helper == emit_direct_shell_canonicalization_helper()

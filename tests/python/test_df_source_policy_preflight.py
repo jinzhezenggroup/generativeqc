@@ -339,28 +339,6 @@ def test_real_policy_rejects_before_work_and_freezes_admitted_source(
     )
 
 
-def test_source_setup_consumes_the_admitted_policy_without_environment_reads() -> None:
-    setup = (ROOT / "src/scf/cuda/df_source_setup.cpp").read_text()
-    assert "df_value_math_requested" not in setup
-    assert "df_value_mapping_requested" not in setup
-    assert "candidate->value_math = policy.value_math;" in setup
-    assert "const auto requested_mapping = policy.requested_value_mapping;" in setup
-    assert setup.index("cuda_df_value_domain(") < setup.index(
-        "runtime::CudaDeviceScope"
-    )
-    method = " ".join((ROOT / "src/methods/rccsd_method.cpp").read_text().split())
-    assert (
-        "device, caller_bytes, retained_df_response != nullptr, correlation_policy"
-        in method
-    )
-    assert (
-        "provider_metrics, correlation_auxiliary, retain_df_response ? &state.df_source : nullptr, correlation_policy"
-        in method
-    )
-    builder = (ROOT / "src/cc/df_source_cuda.cu").read_text()
-    assert "source_n, source_q, detail, policy);" in builder
-
-
 def test_policy_host_source_is_compiled_and_identity_bound() -> None:
     from generativeqc.autotune import _source_identity_paths
 

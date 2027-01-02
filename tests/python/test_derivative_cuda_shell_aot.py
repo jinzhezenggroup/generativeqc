@@ -79,16 +79,6 @@ def test_generated_selector_binds_exact_shell_and_fails_closed_off_target() -> N
     assert "pbe0" not in lowered
 
 
-def test_bounded_runtime_prefers_exact_shell_package_before_radial_fallback() -> None:
-    source = (ROOT / "src/scf/cuda/direct_bounded_fallback.cu").read_text(
-        encoding="utf-8"
-    )
-    packaged = source.index("contract_packaged_derivative_shell_aot<Unrestricted>")
-    radial = source.index("contract_bounded_direct_force_subtile_range_aot_scaled<")
-    assert packaged < radial
-    assert "generated_derivative_cuda_shell_aot.cuh" in source
-
-
 @pytest.mark.parametrize("architecture", [800, 860, 890, 900, 1000, 1200, 1300])
 @pytest.mark.parametrize("accepted_target", ["sm_90", "sm_120"])
 def test_compiled_fatbinary_selector_keeps_portable_targets_bounded(

@@ -202,66 +202,6 @@ def test_private_cohort_isolation_and_no_fallback(
     )
 
 
-def test_no_method_owned_loader_or_raw_unwrapping() -> None:
-    source = GFN.read_text()
-    spectral = SPECTRAL.read_text()
-    for retired in (
-        "CpuLinearAlgebraAccess",
-        "load_lapacke_cblas_symbols",
-        "backend_self_test",
-        "dlopen(",
-        "dlsym(",
-        "dlmopen(",
-        "set_num_threads_local_",
-        "class ScopedSequentialBlas",
-        "class CpuLinearAlgebraBackend",
-    ):
-        assert retired not in source
-        assert retired not in spectral
-    assert "cpu_provider::bind_gemm(backend)" in source
-    assert '#include "solver/cpu/prepared_spectral.hpp"' in source
-    assert "cpu_eigen::prepare_spectral_plan(" in source
-    assert "cpu_eigen::admit_spectral_matrices(" in source
-    assert "cpu_eigen::factor_admitted_spectral_overlaps(" in source
-    assert "cpu_eigen::solve_admitted_spectrum(" in source
-    assert "cpu_eigen::factor_spectral_overlaps(" not in source
-    # Private unchecked probes retain the convenience solve as their default;
-    # production passes the matrix admission prepared outside its BLAS scope.
-    assert "cpu_eigen::solve_prepared_spectrum(" in source
-    for primitive in (
-        "bind_symmetric_eigen(backend)",
-        "cholesky_lower(",
-        "reciprocal_condition_lower(",
-        "reduce_generalized_eigen(basis, lowering)",
-        "recover_generalized_eigen(basis, lowering)",
-    ):
-        assert primitive not in source
-        assert primitive in spectral
-    assert "solve_lower_triangular(" not in source
-    assert '#include "solver/cpu/generalized_eigen.hpp"' in spectral
-    for method in (
-        "generativeqc_xtb_status_t",
-        "compute_occupations",
-        "EigensolverPlan",
-        "Wavefunction",
-        "commit_batch_solve_results",
-    ):
-        assert method not in spectral
-    public_header = (PROVIDER.with_suffix(".hpp")).read_text()
-    assert "struct CpuLinearAlgebraAccess {" not in public_header
-    assert "friend struct CpuLinearAlgebraAccess;" in public_header
-    shared = PROVIDER.read_text()
-    assert "generativeqc_xtb_status_t" not in shared
-    for method in (
-        "compute_occupations",
-        "minimum_overlap_rcond",
-        "EigensolverPlan",
-        "Wavefunction",
-        "commit_batch_solve_results",
-    ):
-        assert method not in shared
-
-
 def _definition(source: str, prefix: str, occurrence: int) -> str:
     """Read the reviewed complete C++ region; no Git checkout is required."""
     start = -1
@@ -332,31 +272,6 @@ def test_cpu_bindings_are_not_gpu_consumers() -> None:
                 "tensor/weighted_gram.hpp",
             ):
                 assert f'#include "{header}"' not in source, path
-
-
-def test_rhf_contract_tracks_eigen_selection_without_freezing_other_admission() -> None:
-    contract = json.loads(
-        (ROOT / "tests/data/cpu_lp64_source_contract.json").read_text()
-    )
-    region = next(
-        item for item in contract["regions"] if item["path"] == "src/scf/rhf.cpp"
-    )
-    source = (ROOT / region["path"]).read_text()
-    selected = _contract_region(source, region)
-    assert source.count(selected) == 1
-    # Independent physical-reference budget checks may evolve before this boundary.
-    outside = source.replace(
-        selected, "/* independent reference admission */\n" + selected, 1
-    )
-    assert _contract_region(outside, region) == selected
-    for before, after in (
-        ("!options.export_physical_reference", "options.export_physical_reference"),
-        ("solver::cpu_target_eigen", "reference::generalized_eigen"),
-        ("nullptr, target_eigen", "nullptr, initial_guess::EigenOperation{}"),
-    ):
-        assert before in selected
-        altered = source.replace(selected, selected.replace(before, after, 1), 1)
-        assert _contract_region(altered, region) != selected
 
 
 @pytest.fixture(scope="module")

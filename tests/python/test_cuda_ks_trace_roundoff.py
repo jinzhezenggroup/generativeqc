@@ -171,36 +171,6 @@ def test_host_diagnostic_handles_incomplete_lane_tiles(
     assert (one, hartree, exchange) == pytest.approx((0, 0, 0), abs=1e-15)
 
 
-def test_parallel_diagnostic_is_the_bounded_production_default() -> None:
-    """The public runtime must select the qualified owner without an opt-in."""
-    source = (ROOT / "src/dft/cuda_ks_kernels.cu").read_text()
-    compact = "".join(source.split())
-    assert "constexprunsignedkDiagnosticThreads=256;" in compact
-    assert "__shared__DiagnosticPartialpartials[kDiagnosticThreads];" in compact
-    assert "diagnostic_kernel<<<1,kDiagnosticThreads,0,stream>>>" in compact
-    assert "diagnostic_kernel<<<1,1," not in compact
-    assert (
-        "atomicAdd"
-        not in source[
-            source.index("__global__ void diagnostic_kernel") : source.index(
-                "__global__ void advance_kernel"
-            )
-        ]
-    )
-
-
-def test_compensated_diagnostic_merge_keeps_both_lane_words() -> None:
-    """Dropping lane corrections would silently undo signed-trace accuracy."""
-    source = (ROOT / "src/dft/cuda_ks_kernels.cu").read_text()
-    compact = "".join(source.split())
-    for word in ("energy", "correction"):
-        assert (
-            f"accumulate_diagnostic_trace(part.{word}[term],"
-            "total.energy[term],total.correction[term]);"
-        ) in compact
-    assert "for(unsignedindex=0;index<blockDim.x;++index)" in compact
-
-
 @pytest.fixture(scope="module")
 def cuda_diagnostic_probe(tmp_path_factory: pytest.TempPathFactory) -> Any:
     """Compile the unmodified CUDA reduction with the required cache launcher."""

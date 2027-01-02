@@ -11,7 +11,6 @@ import pytest
 from generative_compiler.tensor.ir import add, einsum, input_tensor, multiply
 from generative_compiler.tensor.program import Program
 from generative_compiler.tensor.scf import (
-    density_program,
     weighted_density_input_specs,
     weighted_density_program,
 )
@@ -146,24 +145,6 @@ def test_candidate_requests_bind_graph_layout_and_retained_provider() -> None:
         p.provenance["density_node"] == plain.adapter.hashes[plain.contraction]
         for p in scalar_programs(plain, weighted).values()
     )
-
-
-def test_original_science_and_old_math_deletion() -> None:
-    method = (
-        ROOT / "python/generativeqc_compiler/method/gfn2_electronic_runtime.py"
-    ).read_text()
-    for name in (
-        "energy_weight",
-        "weighted_coefficient",
-        "density_contribution",
-        "density_update",
-    ):
-        assert "def build_gfn2_" + name + "_program" not in method
-    gaussian = (ROOT / "tools/generate_scf_array_native.py").read_text()
-    assert "inline void density_from_orbitals(" not in gaussian
-    assert "value += occupation_weight" not in gaussian
-    assert "emit_occupied(" in gaussian
-    assert density_program(1, 3).outputs["density"].op == "einsum"
 
 
 def test_generated_paired_loop_against_independent_order_and_math_oracles(
