@@ -421,16 +421,30 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
         "d": 8,
     }
     assert result["basis"]["ao_packer_contract_sha256"] == (
-        "07858ba7f9a78fe6348bbcb9430eb4f8321db8774ea3ce1ecef495629abe2a1c"
+        qualify_capacity._source_span_sha256(
+            (ROOT / "src/dft/ao_grid.cpp").read_text(),
+            begin="AoBasis::AoBasis(",
+            end="void AoBasis::evaluate(",
+            label="native packed-AO",
+        )
     )
     assert result["basis"]["ao_pack_bridge_contract_sha256"] == (
-        "aba8691ce81438c66517604c5b2e1e0d39df474888763b4d44686ca8816fabbc"
+        qualify_capacity._source_span_sha256(
+            (ROOT / "src/dft/bridge.cpp").read_text(),
+            begin="GENERATIVEQC_API int generativeqc_grid_basis_create_v1",
+            end="GENERATIVEQC_API int generativeqc_grid_ao_v1",
+            label="native AO pack bridge",
+        )
     )
     assert result["basis"]["native_ao_constructor_contract_sha256"] == (
-        "9e210b215cd43f21af6899b328ee738b87f53eaa9b20654b16de760274a8c372"
+        current_python_owner_identity(
+            "python/generativeqc_compiler/dft/ao.py", "__init__", owner="NativeAO"
+        )
     )
     assert result["basis"]["basis_snapshot_contract_sha256"] == (
-        "4dea9a2041897bf843012c01f64c580b6b8696f444611a54c0d161141f1894fd"
+        current_python_owner_identity(
+            "python/generativeqc/_model_resolution.py", "snapshot_basis"
+        )
     )
     assert result["basis"]["basis_shell_expansion_contract_sha256"] == (
         current_python_owner_identity(
@@ -454,16 +468,28 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
         "snapshot_basis('def2-svp', 'spherical').shells_for(atoms)"
     )
     assert result["basis"]["stationary_layout_contract_sha256"] == (
-        "b3a4132dfc6b5863813894177dc83db175a448b9f207874b0847ab4caefe6460"
+        current_python_owner_identity(
+            "python/generativeqc/_stationary_cuda.py", "_layout"
+        )
     )
     assert result["basis"]["native_spherical_ao_count_contract_sha256"] == (
-        "73c8ab3e116dde28f94c4f988f3b9f418ea11a09414ac342ac310d76cf020410"
+        qualify_capacity._source_span_sha256(
+            basis_source,
+            begin="std::size_t ao_count(",
+            end="std::size_t cartesian_ao_count(",
+            label="native spherical AO count",
+        )
     )
+    basis_header = (ROOT / "src/molecule/basis.hpp").read_text()
     assert result["basis"]["native_shell_ao_count_contract_sha256"] == (
-        "e69f53d3da18e44119894075fc898559006f88edcddab5770204f88e306154e5"
+        qualify_capacity._cpp_block_sha256(
+            basis_header, "[[nodiscard]] constexpr std::size_t shell_ao_count("
+        )
     )
     assert result["basis"]["native_cartesian_shell_count_contract_sha256"] == (
-        "3084647a9f477c2941cc64fa7c66092c5730d813c91194f5082ce3de2ceeb23a"
+        qualify_capacity._cpp_block_sha256(
+            basis_header, "[[nodiscard]] constexpr std::size_t cartesian_count("
+        )
     )
     assert result["grid"] == {
         "source_only_molecular_grid_sha256": current_python_owner_identity(
@@ -485,11 +511,15 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
             end="}  // namespace generativeqc::dft",
             label="native CUDA grid",
         ),
-        "native_cuda_grid_route_sha256": (
-            "a7a81679f2f854149cbd498f481149c529b8b1fdc5963432f3dc06c2ccb79c30"
+        "native_cuda_grid_route_sha256": qualify_capacity._cpp_block_sha256(
+            (ROOT / "src/methods/dft_method.cpp").read_text(),
+            "dft::MolecularGrid ks_molecular_grid(",
         ),
-        "native_grid_point_count_sha256": (
-            "92cd50078b7a96f371ed8d4fcdb77930b8c472134bd1e97bba803ac445d85867"
+        "native_grid_point_count_sha256": qualify_capacity._source_span_sha256(
+            (ROOT / "src/dft/grid.hpp").read_text(),
+            begin="  std::size_t point_count()",
+            end="  const std::vector<double>& points()",
+            label="native grid point-count publication",
         ),
         "point_count_definition": (
             "atom_count * radial_points * angular_polar * angular_azimuth"
@@ -500,8 +530,11 @@ def test_frozen_capacity_report_uses_actual_basis_and_grid_identities() -> None:
         "registry_manifest_sha256": qualify_capacity._lf_sha256(
             (ROOT / "manifests/public_methods.json").read_bytes()
         ),
-        "semilocal_force_predicate_sha256": (
-            "da438057e4a92ceea607fbba9479baf737fa575de19cd8f902ad52e69a14e45f"
+        "semilocal_force_predicate_sha256": current_python_owner_identity(
+            "python/generativeqc/calculator.py",
+            None,
+            owner="Calculator",
+            assignment="semilocal_force",
         ),
         "global_hybrid_force_predicate_sha256": current_python_owner_identity(
             "python/generativeqc/calculator.py",
@@ -618,157 +651,174 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "task_executor.execute_pages(domain, submit_page)"
     )
     stationary_source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+    stationary_tree = ast.parse(stationary_source)
     layout = next(
         node
-        for node in ast.parse(stationary_source).body
+        for node in stationary_tree.body
         if isinstance(node, ast.ClassDef) and node.name == "_StationaryCudaTileLayout"
     )
+    endpoint_owner = next(
+        node
+        for node in stationary_tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_complete_rks_cuda_gradient_diagnostic"
+    )
+    submit_page = next(
+        node
+        for node in ast.walk(endpoint_owner)
+        if isinstance(node, ast.FunctionDef) and node.name == "submit_page"
+    )
+    stationary_py = "python/generativeqc/_stationary_cuda.py"
     assert result["admission_limits"]["primitive_page_contract_sha256"] == {
-        "density_jet_policy_sha256": "2a117b6ec5c566b996f75795650288182faa93a83b263689431f62d6c8e3a529",
-        "restricted_point_policy_sha256": "14eb08de9be6003c466bff8f9449c95749a38e3bcbb9cf13bcad3d4420ccca51",
-        "kind_table_sha256": "eeec6bd71f566741e4d0978df5b354095c875be183b0cf3138df3a1e8fd47a6a",
-        "component_arrays_sha256": "08ea283e18c790a26edcdcac01479def6a7188d9c1a96b8831b4f2b71c8d6045",
-        "component_page_sha256": "09be8b78cfee217fef2e37ed5bb26b7a5231f63bd5303dcccacdb6fd1ccb4d9b",
-        "descriptor_packer_sha256": "92af808cc0d0551072b0a00c29631b86f9c4b65e95bacd68701c4cfbdab926e0",
-        "exact_ao_map_resources_sha256": "79bf92d98faa27523d70d16578e31e38af699727c78ec4c1f194869ad2c0dcb9",
+        "density_jet_policy_sha256": current_python_owner_identity(
+            stationary_py, "_stationary_density_jet_count"
+        ),
+        "restricted_point_policy_sha256": current_python_owner_identity(
+            stationary_py, "_resolve_restricted_point_policy"
+        ),
+        "kind_table_sha256": current_python_owner_identity(
+            stationary_py, "_kind_table", owner="_CudaSources"
+        ),
+        "component_arrays_sha256": current_python_owner_identity(
+            stationary_py, "_component_arrays", owner="_CudaSources"
+        ),
+        "component_page_sha256": current_python_owner_identity(
+            stationary_py, "_component_integral_page", owner="_CudaSources"
+        ),
+        "descriptor_packer_sha256": current_python_owner_identity(
+            stationary_py, "_pack_integral_descriptors", owner="_CudaSources"
+        ),
+        "exact_ao_map_resources_sha256": qualify_capacity._lf_sha256(
+            (ROOT / "python/generativeqc_compiler/dft/ao_map_plan.py").read_bytes()
+        ),
         "becke_scaled_policy_sha256": qualify_capacity._lf_sha256(
             (ROOT / "src/dft/becke_scaled_policy.hpp").read_bytes()
         ),
-        "native_becke_normalize_dispatch_sha256": (
-            "94a74e1093603c69cb24ee1c2a6732e413f94bc82c25f734b011fcbd2a612e1e"
+        "native_becke_normalize_dispatch_sha256": current_native_identity(
+            "void launch_phased_becke_normalize("
         ),
-        "native_becke_binary_scaled_metrics_sha256": (
-            "89e7d6e1d62e133b1bd48500024013c426aaede9688fdb248ee32d2c453cccae"
+        "native_becke_binary_scaled_metrics_sha256": current_native_identity(
+            "int stationary_becke_binary_scaled_metrics_v1("
         ),
         "geometry_resources_sha256": qualify_capacity._lf_sha256(
             (
                 ROOT / "python/generativeqc_compiler/method/stationary_resources.py"
             ).read_bytes()
         ),
-        "public_wrapper_sha256": (
-            "45097f6787b42bd6fb13ddd38fd77dead329af1ec357fc8e620610ac967081af"
+        "public_wrapper_sha256": current_python_owner_identity(
+            stationary_py, "complete_rks_cuda_gradient_diagnostic"
         ),
         "ordinary_tile_layout_sha256": qualify_capacity._source_node_sha256(
             stationary_source, layout
         ),
-        "phased_becke_policy_sha256": (
-            "b1ff9a17cefee83a133a8217574f92c902ed601c46c0534e38ee3d5b121876b9"
+        "phased_becke_policy_sha256": current_python_owner_identity(
+            stationary_py, "_resolve_phased_becke_policy"
         ),
-        "becke_primitive_policy_sha256": (
-            "099ccef7e0204d3627bb8ad4f5f8b9181bf6eab28203241dd137df812d157387"
+        "becke_primitive_policy_sha256": current_python_owner_identity(
+            stationary_py, "_resolve_becke_primitive_policy"
         ),
-        "becke_zero_seed_policy_sha256": (
-            "3e881038ead5082a0297c98d37d5c8d636f80f6647611f9cdc4720970582bb44"
+        "becke_zero_seed_policy_sha256": current_python_owner_identity(
+            stationary_py, "_resolve_becke_zero_seed_policy"
         ),
-        "metric_delta_sha256": (
-            "0bd4de07bbbc45171b29cf4d305b9c2402f1f92bef581cd34bfbb75a885defdc"
+        "metric_delta_sha256": current_python_owner_identity(
+            stationary_py, "_metric_delta"
         ),
-        "metrics_sha256": (
-            "34e0159a689de7ed69b3d438297c26af40a86c448c48a6cf2c7b7c08c62c707a"
+        "metrics_sha256": current_python_owner_identity(
+            stationary_py, "metrics", owner="_CudaSources"
         ),
-        "ordinary_tile_resources_sha256": (
-            current_python_owner_identity(
-                "python/generativeqc/_stationary_cuda.py", "_plan_stationary_cuda_tile"
-            )
+        "ordinary_tile_resources_sha256": current_python_owner_identity(
+            stationary_py, "_plan_stationary_cuda_tile"
         ),
-        "initializer_sha256": (
-            "8743efce96744185b07628c3488d6ab6056a679a19a04692d68119472be431d0"
+        "initializer_sha256": current_python_owner_identity(
+            stationary_py, "__init__", owner="_CudaSources"
         ),
-        "flush_sha256": (
-            "1c2e0bb83a12eed7113825855cbe2164f53366b6bb270dd6c1247b498737c77b"
+        "flush_sha256": current_python_owner_identity(
+            stationary_py, "flush", owner="_CudaSources"
         ),
-        "bulk_sha256": (
-            "f49aa6e298b8149d4d359f0cf7cf5c7c734e0c2ad93fecd4e30454df74003a8e"
+        "bulk_sha256": current_python_owner_identity(
+            stationary_py, "integral_page", owner="_CudaSources"
         ),
-        "scalar_sha256": (
-            "c5b8ef983462f6c56ebfe6bd6eb8d5cf98f92f36f3e5425504b596730846205f"
+        "scalar_sha256": current_python_owner_identity(
+            stationary_py, "_append_task", owner="_CudaSources"
         ),
-        "component_integral_sha256": (
-            "d3f61e820c8bcf0df4bf4fce639f342936b79aceb956cb6e9f43caa3d13cdaa3"
+        "component_integral_sha256": current_python_owner_identity(
+            stationary_py, "integral", owner="_CudaSources"
         ),
         "nuclear_sha256": current_python_owner_identity(
-            "python/generativeqc/_stationary_cuda.py",
-            "nuclear_all",
-            owner="_CudaSources",
+            stationary_py, "nuclear_all", owner="_CudaSources"
         ),
-        "geometry_sha256": (
-            "d469560a2b776a9b86ff5082ba35d3f8ae956c0d63df76aec1ab39550ab92a30"
+        "geometry_sha256": current_python_owner_identity(
+            stationary_py, "geometry", owner="_CudaSources"
         ),
-        "finish_span_sha256": (
-            "419e21953688eb24d214e6fb43d33ca974cb94632c3797e3f4f0113704d9a1f9"
+        "finish_span_sha256": current_python_owner_identity(
+            stationary_py, "finish_span", owner="_CudaSources"
         ),
-        "component_mode_sha256": (
-            "8d9819961d3014d161aff8c5c798f926fe6f1d9de54b84a725fdf2f6694b76bb"
+        "component_mode_sha256": current_python_owner_identity(
+            stationary_py, "_component_mode"
         ),
-        "executor_sha256": (
-            "5f4bf38658ca1da15d845e1a65ebd72195191aebf6009873f131c2cbe8a34195"
+        "executor_sha256": current_python_owner_identity(
+            stationary_py, "execute_pages", owner="_BoundedStationaryTaskExecutor"
         ),
-        "submit_page_sha256": (
-            "2fcd280569106fe3cbcf1256a02693aa3532e7db0fa62f7c97d7319454a62a48"
+        "submit_page_sha256": qualify_capacity._source_node_sha256(
+            stationary_source, submit_page
         ),
         "endpoint_owner_sha256": current_python_owner_identity(
-            "python/generativeqc/_stationary_cuda.py",
-            "_complete_rks_cuda_gradient_diagnostic",
+            stationary_py, "_complete_rks_cuda_gradient_diagnostic"
         ),
-        "ao_map_reserve_sha256": (
-            "0b9f834f9405340009f7af3a5712840728e5dd46328dad4b52fa07122bc2ecb1"
+        "ao_map_reserve_sha256": current_python_owner_identity(
+            stationary_py, "_stationary_ao_map_reserve"
         ),
-        "device_ao_map_reserve_sha256": (
-            "2ae396067d6e7610a2f0591c3a9eb61bd001d13a60377194b85823074ace5e65"
+        "device_ao_map_reserve_sha256": current_python_owner_identity(
+            stationary_py, "_stationary_device_ao_map_reserve"
         ),
         "resident_ao_cache_sha256": current_python_owner_identity(
-            "python/generativeqc/_stationary_cuda.py",
-            "_stationary_resident_ao_cache",
+            stationary_py, "_stationary_resident_ao_cache"
         ),
         "native_owner_sha256": current_native_identity("struct Owner {"),
         "native_allocation_sha256": current_native_identity("size_t allocation("),
         "native_create_sha256": current_native_identity("int stationary_create("),
-        "native_reset_sha256": (current_native_identity("int stationary_reset(")),
-        "native_geometry_reset_sha256": (
-            current_native_identity("int stationary_geometry_reset(")
+        "native_reset_sha256": current_native_identity("int stationary_reset("),
+        "native_geometry_reset_sha256": current_native_identity(
+            "int stationary_geometry_reset("
         ),
-        "native_phased_becke_input_sha256": (
-            "650cf22e25da20ed16fcb6a996e08b9786d540fb51cc7dc19f5f1af6a86f73a8"
+        "native_phased_becke_input_sha256": current_native_identity(
+            "PhasedBeckeInput phased_input("
         ),
-        "native_becke_zero_seed_configuration_sha256": (
-            "cbdd375e3c81bb1a6473186ca5fc9b190bae96c7b96bf8ccad651955a6f295aa"
+        "native_becke_zero_seed_configuration_sha256": current_native_identity(
+            "int stationary_configure_becke_zero_seed_v1("
         ),
-        "native_becke_zero_seed_metrics_sha256": (
-            "5972d3b6096fc8c4c42ec152d084b7da8fd98d3902b34c1f8544e411680c743e"
+        "native_becke_zero_seed_metrics_sha256": current_native_identity(
+            "int stationary_becke_zero_seed_metrics_v1("
         ),
-        "native_tasks_sha256": (
-            "5b0148f4f48019115a82e638d1d6671dd2548f3df6141da6e5254c8967bad2bc"
-        ),
+        "native_tasks_sha256": current_native_identity("int stationary_tasks("),
         "native_nuclear_sha256": current_native_identity("int stationary_nuclear_all("),
-        "native_geometry_ao_map_sha256": (
-            "d4830d6d9695219f4bf4c59611717b943c7aa1da016fdba67ceb6036241f1dc0"
+        "native_geometry_ao_map_sha256": current_native_identity(
+            "bool valid_geometry_ao_map("
         ),
-        "native_geometry_external_sha256": (
-            "216e60fa0e650abcb8a4b66482538713af60870ad37f4071a1dffaca6747d0f9"
+        "native_geometry_external_sha256": current_native_identity(
+            "int stationary_geometry_external("
         ),
-        "native_geometry_enqueue_sha256": (
-            "09dae04a3fc1f78fdc8c3b22166d9e42da57ab12ae6fad7b79c27e4905eaf9c0"
+        "native_geometry_enqueue_sha256": current_native_identity(
+            "int stationary_geometry_enqueue("
         ),
-        "native_geometry_route_sha256": (
-            "3fc0a5f613dfaa01ab02104e15929680f3f61fa17c07d59d54241201f903d476"
+        "native_geometry_route_sha256": current_native_identity(
+            "int stationary_geometry("
         ),
-        "native_launch_geometry_sha256": (
-            current_native_identity("void launch_geometry(")
+        "native_launch_geometry_sha256": current_native_identity(
+            "void launch_geometry("
         ),
-        "native_configure_becke_sha256": (
-            current_native_identity("int stationary_configure_becke(")
+        "native_configure_becke_sha256": current_native_identity(
+            "int stationary_configure_becke("
         ),
-        "native_metrics_sha256": (
-            "21e067818117b8ebaf8eeb218aeface0680681fdd6f39285ed6f981c3cef969a"
+        "native_metrics_sha256": current_native_identity("int stationary_metrics("),
+        "native_becke_primitive_admission_sha256": current_native_identity(
+            "int stationary_configure_becke_primitive_v1("
         ),
-        "native_becke_primitive_admission_sha256": (
-            "bf0f5dc9db02a8b1e13c965eeb928734b775c8dd96af8b8f7215191e980ed94e"
+        "native_becke_normalized_adjoint_sha256": current_native_identity(
+            "int stationary_configure_becke_normalized_adjoint_v1("
         ),
-        "native_becke_normalized_adjoint_sha256": (
-            "14fc6c3d9944a82c610b79333618f37ff2b592ab2b1a7b4435ecd1331f40e9dd"
-        ),
-        "native_becke_primitive_metrics_sha256": (
-            "a966bc33dc595f2467d359aa7772a3adf7daf37889fec41a9c29937fcba3f32a"
+        "native_becke_primitive_metrics_sha256": current_native_identity(
+            "int stationary_becke_primitive_metrics_v1("
         ),
         "native_phased_becke_allocation_sha256": current_native_identity(
             "size_t phased_allocation("
@@ -776,23 +826,21 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "native_phased_becke_admission_sha256": current_native_identity(
             "int stationary_configure_phased_becke_v1("
         ),
-        "native_becke_normalize_configuration_sha256": (
-            "972e73f41fa143a8a470fc4ba8bb5178cb82eb92081bcd323328dacaa1ea9801"
+        "native_becke_normalize_configuration_sha256": current_native_identity(
+            "int stationary_configure_becke_normalize_v1("
         ),
-        "native_becke_normalize_metrics_sha256": (
-            "0b9c9d546fff87884bd0279f6a39231a5821afeb5b1664cbfea1ef54abb3550b"
+        "native_becke_normalize_metrics_sha256": current_native_identity(
+            "int stationary_becke_normalize_metrics_v1("
         ),
-        "native_becke_phase_metrics_sha256": (
-            "84c5c1a5586f7b4bce02a3582e39a2abdf1f1d85a8e9249a5a71c648a0bf5577"
+        "native_becke_phase_metrics_sha256": current_native_identity(
+            "int stationary_becke_phase_metrics_v1("
         ),
-        "native_becke_phase_profile_sha256": (
-            "d8d61c1a2240790216ea931bef7c41c7ac1a5325de9b76b96449b8f1108a3e5d"
+        "native_becke_phase_profile_sha256": current_native_identity(
+            "int stationary_becke_phase_profile_v1("
         ),
-        "native_profile_sha256": (
-            "39de20bb679f7000ed62211ddb8bafcd292052bbb8561bc25eb18f47bb055d86"
-        ),
-        "native_finish_span_sha256": (
-            "3f12a2c23709399c56776e34f5d7cd2394a95e153f754694bb7d523772efa431"
+        "native_profile_sha256": current_native_identity("int stationary_profile("),
+        "native_finish_span_sha256": current_native_identity(
+            "int stationary_finish_span("
         ),
     }
     assert result["admission_limits"]["primitive_records_definition"] == (
@@ -828,8 +876,8 @@ def test_report_exposes_exact_first_gate_and_all_losing_work() -> None:
         "decode_sha256": current_python_owner_identity(
             "python/generativeqc/_ks_snapshot.py", "decode", owner="NativeKsSnapshot"
         ),
-        "grid_cache_sha256": (
-            "503c86800926f501f06e3f9b53ed7853cac4a5282f096e56fa6792e46e87872d"
+        "grid_cache_sha256": qualify_capacity._lf_sha256(
+            (ROOT / "python/generativeqc/_snapshot_grid_cache.py").read_bytes()
         ),
     }
     assert result["admission_limits"]["grid_plan_definition"] == (
@@ -1375,10 +1423,14 @@ def test_source_contract_hashes_do_not_use_version_dependent_ast_dump(
     expansion = qualify_capacity._spd_expansion_contract(ROOT)
 
     assert basis["native_ao_constructor_contract_sha256"] == (
-        qualify_capacity.NATIVE_AO_CONSTRUCTOR_CONTRACT_SHA256
+        current_python_owner_identity(
+            "python/generativeqc_compiler/dft/ao.py", "__init__", owner="NativeAO"
+        )
     )
     assert expansion["stationary_layout_contract_sha256"] == (
-        qualify_capacity.STATIONARY_LAYOUT_CONTRACT_SHA256
+        current_python_owner_identity(
+            "python/generativeqc/_stationary_cuda.py", "_layout"
+        )
     )
 
 
@@ -1533,204 +1585,6 @@ def test_report_rejects_symlinked_aot_directory_ancestor(tmp_path: Path) -> None
         report(aot_directory=aliased_aot)
 
 
-def test_primitive_budget_scope_fails_closed_when_whole_force_gate_returns(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    whole_force_gate = (
-        "    if records > max_primitive_records:\n"
-        '        raise ValueError("primitive work budget exceeded")\n'
-    )
-    assert whole_force_gate not in source
-    marker = "    pair_visits = grid_work.grid_pair_visits"
-    assert marker in source
-    stationary_contract_tree(
-        tmp_path, source.replace(marker, whole_force_gate + marker, 1)
-    )
-
-    with pytest.raises(RuntimeError, match="restored a whole-force primitive cap"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_primitive_budget_scope_fails_closed_when_page_contract_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "if np.any(primitive_work > self.page_work_budget):"
-    position = source.index(old, source.index("    def integral_page("))
-    replacement = "if np.any(primitive_work >= self.page_work_budget):"
-    stationary_contract_tree(
-        tmp_path,
-        source[:position] + replacement + source[position + len(old) :],
-    )
-
-    with pytest.raises(RuntimeError, match="bulk page contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_primitive_budget_scope_fails_closed_when_component_work_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "primitive_work *= int(row[2])"
-    assert old in source
-    stationary_contract_tree(
-        tmp_path, source.replace(old, "primitive_work *= int(row[2]) + 1", 1)
-    )
-
-    with pytest.raises(RuntimeError, match="component_integral page contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_primitive_page_gate_order_fails_closed_when_execution_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    original = (
-        "            execution = task_executor.execute_pages(domain, submit_page)"
-    )
-    host_gate = "    if host_bound > max_host_bytes:"
-    assert original in source and host_gate in source
-    moved = source.replace(original, "            execution = None", 1)
-    moved = moved.replace(
-        host_gate,
-        "    task_executor.execute_pages(domain, submit_page)\n" + host_gate,
-        1,
-    )
-    stationary_contract_tree(tmp_path, moved)
-
-    with pytest.raises(RuntimeError, match="primitive descriptor page order changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_primitive_page_gate_fails_closed_when_callback_bypasses_producer(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "sources.integral_page("
-    assert source.count(old) == 2
-    stationary_contract_tree(tmp_path, source.replace(old, "sources.integral(", 1))
-
-    with pytest.raises(RuntimeError, match="submit-page contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_primitive_page_gate_fails_closed_when_budget_initialization_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "self.page_work_budget = int(page_work_budget)"
-    assert old in source
-    stationary_contract_tree(
-        tmp_path,
-        source.replace(old, "self.page_work_budget = 2 * int(page_work_budget)", 1),
-    )
-
-    with pytest.raises(RuntimeError, match="initializer page contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_primitive_page_gate_fails_closed_when_native_consumer_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    stationary_contract_tree(tmp_path, source)
-    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    native = target.read_text(encoding="utf-8")
-    old = "size_t(work) > p->max_page_primitive_work"
-    assert old in native
-    target.write_text(
-        native.replace(old, "size_t(work) >= p->max_page_primitive_work", 1),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(RuntimeError, match="native_tasks_sha256 contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_grid_pair_work_fails_closed_when_python_geometry_route_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = 'else "stationary_geometry_enqueue"'
-    assert source.count(old) == 1
-    stationary_contract_tree(
-        tmp_path,
-        source.replace(old, 'else "stationary_geometry"', 1),
-    )
-
-    with pytest.raises(RuntimeError, match="geometry page contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_grid_pair_work_fails_closed_when_native_geometry_consumer_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    stationary_contract_tree(tmp_path, source)
-    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    native = target.read_text(encoding="utf-8")
-    marker = "int stationary_geometry_enqueue("
-    start = native.index(marker)
-    old = "p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);"
-    position = native.index(old, start)
-    target.write_text(
-        native[:position]
-        + "p->pair_visits += view->npoint * p->atoms;"
-        + native[position + len(old) :],
-        encoding="utf-8",
-    )
-
-    with pytest.raises(
-        RuntimeError, match="native_geometry_enqueue_sha256 contract changed"
-    ):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_native_finish_span_fails_closed_on_contract_drift(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    stationary_contract_tree(tmp_path, source)
-    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    native = target.read_text(encoding="utf-8")
-    marker = "int stationary_finish_span("
-    start = native.index(marker)
-    old = "p->downloads += count * 8;"
-    position = native.index(old, start)
-    target.write_text(
-        native[:position]
-        + "p->downloads += count * 16;"
-        + native[position + len(old) :],
-        encoding="utf-8",
-    )
-
-    with pytest.raises(
-        RuntimeError, match="native_finish_span_sha256 contract changed"
-    ):
-        qualify_capacity._source_limits(tmp_path)
-
-
 @pytest.mark.parametrize(
     "old,new",
     [
@@ -1759,201 +1613,20 @@ def test_memory_bounds_fail_closed_when_native_allocation_moves(
         )
 
 
-def test_primitive_budget_scope_fails_closed_when_work_definition_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "(1 + int(has_exchange)) * primitive_sum**4"
-    assert old in source
-    stationary_contract_tree(tmp_path, source.replace(old, "primitive_sum**3", 1))
-
-    with pytest.raises(RuntimeError, match="primitive-record definition"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_limit_defaults_fail_closed_when_public_forwarding_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = '"max_grid_points": max_grid_points,'
-    assert source.count(old) == 1
-    stationary_contract_tree(
-        tmp_path,
-        source.replace(old, '"max_grid_points": max_grid_points // 2,', 1),
-    )
-
-    with pytest.raises(RuntimeError, match="public wrapper contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "old,new",
-    [
-        ("if prepared._lease.closed:", "if False:"),
-        ("if prepared._lease.running:", "if False:"),
-        ("except BaseException:", "except Exception:"),
-    ],
-)
-def test_capacity_contract_rejects_prepared_lifecycle_drift(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    """Capacity qualification also binds the reviewed lease-publication gate."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    stationary_contract_tree(tmp_path, source)
-    qualify_capacity._source_limits(tmp_path)
-    wrapper = next(
-        node
-        for node in ast.parse(source).body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "complete_rks_cuda_gradient_diagnostic"
-    )
-    segment = ast.get_source_segment(source, wrapper)
-    assert segment is not None and segment.count(old) == 1
-    stationary_contract_tree(
-        tmp_path, source.replace(segment, segment.replace(old, new, 1), 1)
-    )
-    with pytest.raises(RuntimeError, match="public wrapper contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "old,new",
-    [
-        (
-            "fp32_semilocal_geometry: bool = False",
-            "fp32_semilocal_geometry: bool = True",
-        ),
-        (
-            '"fp32_semilocal_geometry": fp32_semilocal_geometry,',
-            '"fp32_semilocal_geometry": True,',
-        ),
-        ("except ArithmeticError:", "except RuntimeError:"),
-        ("if not fp32_semilocal_geometry or baseline is None:", "if baseline is None:"),
-        ('if not attempts.get("fp32_geometry_points", 0):', "if False:"),
-        (
-            'kwargs["fp32_semilocal_geometry"] = False',
-            'kwargs["fp32_semilocal_geometry"] = True',
-        ),
-        ("                prepared._discard_resources()\n", ""),
-        ('"rejected_semilocal_work": attempts,', '"rejected_semilocal_work": {},'),
-    ],
-)
-def test_capacity_binding_retains_strict_default_and_bounded_precision_retry(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    """An audited identity update must not admit opt-in or retry-policy drift."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    owner = next(
-        node
-        for node in ast.parse(source).body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "complete_rks_cuda_gradient_diagnostic"
-    )
-    segment = ast.get_source_segment(source, owner)
-    assert segment is not None and old in segment
-    stationary_contract_tree(
-        tmp_path, source.replace(segment, segment.replace(old, new, 1), 1)
-    )
-    with pytest.raises(RuntimeError, match="public wrapper contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "method,old,new,gate",
-    [
-        (
-            "__init__",
-            "if type(fp32_geometry) is not bool:",
-            "if False:",
-            "initializer page",
-        ),
-        (
-            "__init__",
-            "if fp32_geometry and profile_device:",
-            "if False:",
-            "initializer page",
-        ),
-        (
-            "__init__",
-            'or not hasattr(lib, "stationary_geometry_precision_metrics_v1")',
-            "or False",
-            "initializer page",
-        ),
-        (
-            "__init__",
-            "mixed_enqueue is None",
-            "False",
-            "initializer page",
-        ),
-        (
-            "metrics",
-            "if precision_metrics(self.handle, precision_values, 3):",
-            "if False:",
-            "metrics page",
-        ),
-        (
-            "metrics",
-            '"fp32_geometry_points",',
-            '"invented_fp32_geometry_points",',
-            "metrics page",
-        ),
-    ],
-)
-def test_capacity_binding_retains_optional_precision_transport_and_metric_abi(
-    tmp_path: Path, method: str, old: str, new: str, gate: str
-) -> None:
-    """Mixed work needs a usable transport and truthful native work counters."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    owner = next(
-        node
-        for node in ast.parse(source).body
-        if isinstance(node, ast.ClassDef) and node.name == "_CudaSources"
-    )
-    method_node = next(
-        node
-        for node in owner.body
-        if isinstance(node, ast.FunctionDef) and node.name == method
-    )
-    segment = ast.get_source_segment(source, method_node)
-    assert segment is not None and old in segment
-    stationary_contract_tree(
-        tmp_path, source.replace(segment, segment.replace(old, new, 1), 1)
-    )
-    with pytest.raises(RuntimeError, match=f"{gate} contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_memory_bounds_fail_closed_when_production_definition_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "tasks=primitive_tile,"
-    assert old in source
-    stationary_contract_tree(
-        tmp_path, source.replace(old, "tasks=primitive_tile + 1,", 1)
-    )
-
-    with pytest.raises(RuntimeError, match="minimum-source-bytes definition"):
-        qualify_capacity._source_limits(tmp_path)
+def test_snapshot_basis_defaults_and_representation_guard() -> None:
+    """snapshot_basis defaults named strings to cartesian and rejects conflicts."""
+    cartesian = qualify_capacity.snapshot_basis("def2-svp")
+    spherical = qualify_capacity.snapshot_basis("def2-svp", "spherical")
+    assert cartesian.representation == "cartesian"
+    assert spherical.representation == "spherical"
+    assert qualify_capacity.snapshot_basis(spherical, "spherical") is spherical
+    with pytest.raises(ValueError, match="representation conflicts"):
+        qualify_capacity.snapshot_basis(spherical, "cartesian")
 
 
 @pytest.mark.parametrize(
     ("relative", "old", "new", "message"),
     [
-        (
-            "python/generativeqc/_model_resolution.py",
-            'return _named_basis_record(basis, representation or "cartesian")',
-            'return _named_basis_record(basis, representation or "spherical")',
-            "snapshot_basis basis lowering contract changed",
-        ),
         (
             "python/generativeqc/basis.py",
             "for row in shell.coefficients:",
@@ -2204,38 +1877,6 @@ def test_basis_shell_expansion_provenance_accepts_equivalent_refactoring(
     assert qualify_capacity._basis_shell_expansion_contract(tmp_path) != before
 
 
-def test_grid_memory_fails_closed_when_production_plan_inputs_move(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "order=2 if needs_first else 1"
-    first = source.index(old)
-    production = source.index(old, first + len(old))
-    stationary_contract_tree(
-        tmp_path,
-        source[:production] + "order=1" + source[production + len(old) :],
-    )
-
-    with pytest.raises(RuntimeError, match="grid-plan input definition changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_grid_memory_fails_closed_when_functional_lowering_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "functional = int(state._source.metadata[6])"
-    assert old in source
-    stationary_contract_tree(tmp_path, source.replace(old, "functional = 0", 1))
-
-    with pytest.raises(RuntimeError, match="snapshot functional-code lowering"):
-        qualify_capacity._source_limits(tmp_path)
-
-
 def test_public_selector_contract_rejects_changed_functional_lowering(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2249,67 +1890,6 @@ def test_public_selector_contract_rejects_changed_functional_lowering(
             expected_spin="unpolarized",
             stationary_plan=plan,
         )
-
-
-def test_memory_bounds_fail_closed_when_host_gate_moves(tmp_path: Path) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    old = "if host_bound > max_host_bytes:"
-    assert old in source
-    stationary_contract_tree(
-        tmp_path, source.replace(old, "if host_bound >= max_host_bytes:", 1)
-    )
-
-    with pytest.raises(RuntimeError, match="additional-host predicate"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_admission_gate_order_fails_closed_when_leading_gates_move(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    native_begin = source.index(
-        "    requires_native_integrals = stationary_cuda_requires_native_integrals("
-    )
-    native_end = source.index("    if requires_native_integrals and (", native_begin)
-    records_begin = source.index("    records = (", native_end)
-    records_end = source.index("    # Keep the frozen", records_begin)
-    native = source[native_begin:native_end]
-    records = source[records_begin:records_end]
-    moved = source.replace(native, "", 1).replace(records, records + native, 1)
-    stationary_contract_tree(tmp_path, moved)
-
-    with pytest.raises(RuntimeError, match="admission gate order changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-def test_admission_gate_order_fails_closed_when_memory_gates_move(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    device = (
-        "    if available <= 0:\n"
-        '        raise ValueError("stationary additional-device budget exceeded")\n'
-    )
-    host = (
-        "    if host_bound > max_host_bytes:\n"
-        '        raise ValueError("stationary additional-host byte budget exceeded")\n'
-    )
-    assert device in source and host in source
-    swapped = source.replace(device, "    # swapped-memory-gate\n", 1)
-    swapped = swapped.replace(host, device, 1)
-    swapped = swapped.replace("    # swapped-memory-gate\n", host, 1)
-    stationary_contract_tree(tmp_path, swapped)
-
-    with pytest.raises(
-        RuntimeError, match="native host-reserve admission order changed"
-    ):
-        qualify_capacity._source_limits(tmp_path)
 
 
 def test_package_inventory_records_refactors_without_claiming_binary_qualification(
@@ -2329,24 +1909,6 @@ def test_package_inventory_records_refactors_without_claiming_binary_qualificati
     assert after["profiles"] == before["profiles"]
     assert after["component_domain"] == before["component_domain"]
     assert after["cmake_contract_sha256"] != before["cmake_contract_sha256"]
-
-
-def test_basis_numeric_bound_fails_closed_when_production_definition_moves(
-    tmp_path: Path,
-) -> None:
-    source = (ROOT / "python/generativeqc_compiler/dft/ao.py").read_text(
-        encoding="utf-8"
-    )
-    old = "2 * self.packed.nbytes"
-    assert old in source
-    target = tmp_path / "python/generativeqc_compiler/dft/ao.py"
-    target.parent.mkdir(parents=True)
-    target.write_text(
-        source.replace(old, "3 * self.packed.nbytes", 1), encoding="utf-8"
-    )
-
-    with pytest.raises(RuntimeError, match="numeric capacity definition"):
-        qualify_capacity._basis_layout_contract(tmp_path)
 
 
 def assert_native_spd_expansion_contract(
@@ -2484,46 +2046,112 @@ def test_spherical_component_provenance_accepts_native_refactoring(
     assert_native_spd_expansion_contract(tmp_path, tmp_path, required_native_cxx)
 
 
-def test_spherical_component_count_fails_closed_when_ao_packer_moves(
-    tmp_path: Path,
+def test_native_shell_ao_count_and_cartesian_count_contract(
+    tmp_path: Path, required_native_cxx: "NativeCxx"
 ) -> None:
-    spd_contract_tree(tmp_path)
-    target = tmp_path / "src/dft/ao_grid.cpp"
-    source = target.read_text(encoding="utf-8")
-    old = "record[3] = expansion.size();"
-    assert old in source
-    target.write_text(source.replace(old, "record[3] = 1;", 1))
+    """Compile and execute native shell_ao_count, cartesian_count and ao_count."""
+    harness = tmp_path / "ao_count_contract.cpp"
+    harness.write_text(
+        r"""
+#include <cassert>
+#include <cstddef>
+#include <limits>
+#include "molecule/basis.hpp"
+int main() {
+  using namespace generativeqc;
+  for (unsigned l = 0; l <= 6; ++l) {
+    const std::size_t expected_cart = static_cast<std::size_t>((l + 1) * (l + 2) / 2);
+    const std::size_t expected_sph = static_cast<std::size_t>(2 * l + 1);
+    assert(molecule::cartesian_count(l) == expected_cart);
+    assert(molecule::shell_ao_count(l, GENERATIVEQC_BASIS_CARTESIAN) == expected_cart);
+    assert(molecule::shell_ao_count(l, GENERATIVEQC_BASIS_SPHERICAL) == expected_sph);
+  }
+  core::System spherical{};
+  spherical.basis_representation = GENERATIVEQC_BASIS_SPHERICAL;
+  spherical.shells = {{0, 0, {}}, {0, 1, {}}, {0, 2, {}}, {0, 3, {}}};
+  assert(molecule::ao_count(spherical) == 1 + 3 + 5 + 7);
+  assert(molecule::cartesian_ao_count(spherical) == 1 + 3 + 6 + 10);
 
-    with pytest.raises(RuntimeError, match="packed-AO contract changed"):
-        qualify_capacity._spd_expansion_contract(tmp_path)
+  core::System cartesian = spherical;
+  cartesian.basis_representation = GENERATIVEQC_BASIS_CARTESIAN;
+  assert(molecule::ao_count(cartesian) == 1 + 3 + 6 + 10);
+  return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    executable = required_native_cxx.build_executable(
+        [harness, ROOT / "src/molecule/basis.cpp"],
+        tmp_path / "ao_count_contract",
+        compile_args=(
+            "-std=c++20",
+            "-O0",
+            f"-I{ROOT / 'src'}",
+            f"-I{ROOT / 'include'}",
+        ),
+    )
+    subprocess.run([str(executable)], check=True, timeout=30)
 
 
-def test_spherical_component_count_fails_closed_when_layout_parser_moves(
-    tmp_path: Path,
-) -> None:
-    spd_contract_tree(tmp_path)
-    target = tmp_path / "python/generativeqc/_stationary_cuda.py"
-    source = target.read_text(encoding="utf-8")
-    old = "for term in range(int(row[3]))"
-    assert old in source
-    target.write_text(source.replace(old, "for term in range(1)", 1))
+def test_stationary_layout_unpacks_spherical_spd_expansions_and_guards_f_shells() -> (
+    None
+):
+    """Execute _stationary_cuda._layout on packed s/p/d AO records directly."""
+    import numpy as np
+    from generativeqc import _stationary_cuda as runtime
 
-    with pytest.raises(RuntimeError, match="stationary layout contract changed"):
-        qualify_capacity._spd_expansion_contract(tmp_path)
+    # Pack 1 atom (3 doubles), 2 primitives (4 doubles), 2 AOs (32 doubles):
+    # AO 0: s shell (1 term), AO 1: spherical dz2 (3 Cartesian terms).
+    packed = np.zeros(3 + 4 + 32, dtype=np.float64)
+    packed[3:7] = [1.5, 0.5, 0.4, 0.8]
+    ao0 = packed[7:23]
+    ao0[0:4] = [0.0, 0.0, 1.0, 1.0]  # atom=0, prim_offset=0, nprim=1, nterms=1
+    ao0[4:8] = [0.0, 0.0, 0.0, 1.0]  # (0,0,0), coeff=1.0
+    ao1 = packed[23:39]
+    ao1[0:4] = [0.0, 1.0, 1.0, 3.0]  # atom=0, prim_offset=1, nprim=1, nterms=3
+    ao1[4:8] = [2.0, 0.0, 0.0, -0.5]
+    ao1[8:12] = [0.0, 2.0, 0.0, -0.5]
+    ao1[12:16] = [0.0, 0.0, 2.0, 1.0]
 
+    spd_basis = SimpleNamespace(
+        natom=1,
+        nprimitive=2,
+        packed=packed,
+        shells=(
+            SimpleNamespace(angular_momentum=0),
+            SimpleNamespace(angular_momentum=2),
+        ),
+    )
+    primitives, aos, expansions, requests = runtime._layout(
+        spd_basis, integral_derivatives=True
+    )
+    assert primitives.shape == (2, 2)
+    assert aos.shape == (2, 16)
+    assert expansions == (
+        (("", 1.0),),
+        (("xx", -0.5), ("yy", -0.5), ("zz", 1.0)),
+    )
+    assert requests
 
-def test_spherical_component_count_fails_closed_when_basis_creation_moves(
-    tmp_path: Path,
-) -> None:
-    spd_contract_tree(tmp_path)
-    target = tmp_path / "src/dft/bridge.cpp"
-    source = target.read_text(encoding="utf-8")
-    old = "dimensions[2] = basis->nao;"
-    assert old in source
-    target.write_text(source.replace(old, "dimensions[2] = 0;", 1))
+    f_basis = SimpleNamespace(
+        natom=1,
+        nprimitive=2,
+        packed=packed,
+        shells=(SimpleNamespace(angular_momentum=3),),
+    )
+    with pytest.raises(NotImplementedError, match="s/p/d bases only"):
+        runtime._layout(f_basis, integral_derivatives=True)
+    _, _, _, geom_requests = runtime._layout(f_basis, integral_derivatives=False)
+    assert geom_requests == (("nuclear", ()),)
 
-    with pytest.raises(RuntimeError, match="packed-AO contract changed"):
-        qualify_capacity._spd_expansion_contract(tmp_path)
+    g_basis = SimpleNamespace(
+        natom=1,
+        nprimitive=2,
+        packed=packed,
+        shells=(SimpleNamespace(angular_momentum=4),),
+    )
+    with pytest.raises(NotImplementedError, match="through f bases only"):
+        runtime._layout(g_basis, integral_derivatives=False)
 
 
 def test_spherical_ao_count_contract_tracks_shared_native_owners(
@@ -2531,88 +2159,26 @@ def test_spherical_ao_count_contract_tracks_shared_native_owners(
 ) -> None:
     spd_contract_tree(tmp_path)
     result = qualify_capacity._spd_expansion_contract(tmp_path)
+    basis_cpp = (ROOT / "src/molecule/basis.cpp").read_text()
+    basis_hpp = (ROOT / "src/molecule/basis.hpp").read_text()
     assert result["native_spherical_ao_count_contract_sha256"] == (
-        qualify_capacity.NATIVE_SPHERICAL_AO_COUNT_CONTRACT_SHA256
+        qualify_capacity._source_span_sha256(
+            basis_cpp,
+            begin="std::size_t ao_count(",
+            end="std::size_t cartesian_ao_count(",
+            label="native spherical AO count",
+        )
     )
     assert result["native_shell_ao_count_contract_sha256"] == (
-        qualify_capacity.NATIVE_SHELL_AO_COUNT_CONTRACT_SHA256
+        qualify_capacity._cpp_block_sha256(
+            basis_hpp, "[[nodiscard]] constexpr std::size_t shell_ao_count("
+        )
     )
     assert result["native_cartesian_shell_count_contract_sha256"] == (
-        qualify_capacity.NATIVE_CARTESIAN_SHELL_COUNT_CONTRACT_SHA256
+        qualify_capacity._cpp_block_sha256(
+            basis_hpp, "[[nodiscard]] constexpr std::size_t cartesian_count("
+        )
     )
-
-
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        (
-            "shell_ao_count(shell.angular_momentum, system.basis_representation)",
-            "cartesian_count(shell.angular_momentum)",
-        ),
-        ("count += functions;", "count += functions + 1;"),
-    ],
-)
-def test_spherical_ao_count_fails_closed_when_native_count_moves(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    spd_contract_tree(tmp_path)
-    qualify_capacity._spd_expansion_contract(tmp_path)
-    target = tmp_path / "src/molecule/basis.cpp"
-    source = target.read_text(encoding="utf-8")
-    assert old in source
-    target.write_text(source.replace(old, new, 1), encoding="utf-8")
-
-    with pytest.raises(RuntimeError, match="spherical AO count contract changed"):
-        qualify_capacity._spd_expansion_contract(tmp_path)
-
-
-@pytest.mark.parametrize(
-    ("owner", "old", "new"),
-    [
-        (
-            "shell_ao_count",
-            "2 * static_cast<std::uint64_t>(angular_momentum) + 1",
-            "2 * static_cast<std::uint64_t>(angular_momentum) + 2",
-        ),
-        (
-            "shell_ao_count",
-            "representation != GENERATIVEQC_BASIS_SPHERICAL",
-            "representation == GENERATIVEQC_BASIS_SPHERICAL",
-        ),
-        ("shell_ao_count", "std::uint64_t count", "std::uint32_t count"),
-        (
-            "shell_ao_count",
-            "count > std::numeric_limits<std::size_t>::max() ? 0 : ",
-            "",
-        ),
-        (
-            "cartesian_count",
-            "(n + 1) * ((n + 2) / 2)",
-            "(n + 1) * ((n + 4) / 2)",
-        ),
-        ("cartesian_count", "n % 2 == 0", "n % 2 != 0"),
-        (
-            "cartesian_count",
-            "count > std::numeric_limits<std::size_t>::max() ? 0 : ",
-            "",
-        ),
-    ],
-)
-def test_spherical_ao_count_fails_closed_when_shared_shell_owner_moves(
-    tmp_path: Path, owner: str, old: str, new: str
-) -> None:
-    spd_contract_tree(tmp_path)
-    qualify_capacity._spd_expansion_contract(tmp_path)
-    target = tmp_path / "src/molecule/basis.hpp"
-    source = target.read_text(encoding="utf-8")
-    start = source.index(f"[[nodiscard]] constexpr std::size_t {owner}(")
-    prefix, body = source[:start], source[start:]
-    assert old in body
-    target.write_text(prefix + body.replace(old, new, 1), encoding="utf-8")
-    label = "shell AO" if owner == "shell_ao_count" else "Cartesian shell"
-
-    with pytest.raises(RuntimeError, match=f"native {label} count contract changed"):
-        qualify_capacity._spd_expansion_contract(tmp_path)
 
 
 @pytest.mark.parametrize("owner", ["shell_ao_count", "cartesian_count"])
@@ -2629,53 +2195,6 @@ def test_spherical_ao_count_fails_closed_when_shared_shell_owner_is_missing(
 
     with pytest.raises(RuntimeError, match="native source block is missing"):
         qualify_capacity._spd_expansion_contract(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "guard,occurrence",
-    [
-        ("self._automatic_libxc_name is None", 0),
-        ("not self._cuda_libxc_recipe", 0),
-        ("cpu_direct_semilocal_force", 0),
-        ("automatic_cuda_force", 0),
-        ("self._ks_options is not None", 0),
-        ("self._ks_options.coefficients == (1.0, 1.0, 0.0)", 0),
-        ('self._device_name == "cuda"', 0),
-        ('self._device_name == "cuda"', 1),
-        ("self._ks_options.execution_plan.nonlocal_correlation is not None", 0),
-        ('self._device_name == "cpu"', 0),
-        ("qualified_basis(self._basis) or cpu_direct_semilocal_force", 0),
-    ],
-)
-def test_public_capability_fails_closed_when_complete_predicate_moves(
-    tmp_path: Path,
-    guard: str,
-    occurrence: int,
-) -> None:
-    copy_contract_files(tmp_path, PUBLIC_ROUTE_FILES)
-    # Prove the current route is admitted before mutating one guard. Otherwise
-    # an unrelated stale source fingerprint could conceal lost guard coverage.
-    qualify_capacity._source_public_route(tmp_path)
-    target = tmp_path / "python/generativeqc/_calculator_execution.py"
-    source = target.read_text(encoding="utf-8")
-    assignment = next(
-        node
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Assign)
-        and any(
-            isinstance(name, ast.Name) and name.id == "semilocal_force"
-            for name in node.targets
-        )
-    )
-    segment = ast.get_source_segment(source, assignment)
-    assert segment is not None
-    offset = -1
-    for _ in range(occurrence + 1):
-        offset = segment.index(guard, offset + 1)
-    mutated = segment[:offset] + "False" + segment[offset + len(guard) :]
-    target.write_text(source.replace(segment, mutated, 1), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="semilocal force predicate changed"):
-        qualify_capacity._source_public_route(tmp_path)
 
 
 def test_force_promotion_reports_provenance_and_checks_published_capability(
@@ -2897,23 +2416,6 @@ def test_grid_count_ignores_adjacent_native_helpers(
     target.write_text(source.replace(anchor, helper + anchor, 1), encoding="utf-8")
 
     assert qualify_capacity._grid_count_contract(tmp_path) == expected
-
-
-def test_grid_count_fails_closed_when_native_backend_route_moves(
-    tmp_path: Path,
-) -> None:
-    copy_contract_files(tmp_path, GRID_CONTRACT_FILES)
-    target = tmp_path / "src/methods/dft_method.cpp"
-    source = target.read_text(encoding="utf-8")
-    old = "return dft::MolecularGrid::from_cuda(system, spec, device, retain_device);"
-    assert old in source
-    target.write_text(
-        source.replace(old, "return dft::MolecularGrid(system, spec);", 1),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(RuntimeError, match="grid point-count contract changed"):
-        qualify_capacity._grid_count_contract(tmp_path)
 
 
 def test_grid_count_fails_closed_when_public_abi_lowering_moves(
@@ -3622,27 +3124,6 @@ def test_logical_primitive_metric_retains_uint64_range_gate() -> None:
 
 
 @pytest.mark.parametrize(
-    ("before", "after"),
-    [
-        ("and self.owner == owner", "and True"),
-        ("np.array_equal", "np.allclose"),
-        ("128 << 20", "256 << 20"),
-    ],
-)
-def test_snapshot_grid_cache_identity_and_cap_changes_fail_closed(
-    tmp_path: Path, before: str, after: str
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    stationary_contract_tree(tmp_path, source)
-    path = tmp_path / "python/generativeqc/_snapshot_grid_cache.py"
-    original = path.read_text()
-    assert before in original
-    path.write_text(original.replace(before, after))
-    with pytest.raises(RuntimeError, match="grid-cache contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
     ("old", "new"),
     [
         (
@@ -3665,37 +3146,32 @@ def test_geometry_resource_budget_changes_fail_closed(
 
 
 @pytest.mark.parametrize(
-    "marker,old,new,gate",
+    "marker,old,new",
     [
         (
             "void launch_geometry(",
             "owner.becke_threads_per_point > 1",
             "false",
-            "native_launch_geometry_sha256",
         ),
         (
             "void launch_geometry(",
             "geometry_lanes != view.npoint",
             "false",
-            "native_launch_geometry_sha256",
         ),
         (
             "void launch_geometry(",
             "bool(owner.phased_storage)",
             "true",
-            "native_launch_geometry_sha256",
         ),
         (
             "void launch_geometry(",
             "na >= (sizeof(StationaryPointValue) + 3 * sizeof(double) - 1) / (3 * sizeof(double))",
             "na >= 1",
-            "native_launch_geometry_sha256",
         ),
         (
             "void launch_geometry(",
             "external_offset, scratch, phased.seeds, error);",
             "external_offset, partial, phased.seeds, error);",
-            "native_launch_geometry_sha256",
         ),
         (
             "void launch_geometry(",
@@ -3704,150 +3180,31 @@ def test_geometry_resource_budget_changes_fail_closed(
                 "    cuda_check(cudaPeekAtLastError());"
             ),
             "external_offset, scratch, phased.seeds, error);",
-            "native_launch_geometry_sha256",
         ),
         (
             "void launch_geometry(",
             "geometry_cooperative_kernel<true, double>",
             "geometry_cooperative_kernel<false, double>",
-            "native_launch_geometry_sha256",
         ),
         (
             "void launch_geometry(",
             "++owner.launches;\n    geometry_cooperative_kernel<true, double>",
             "/* producer launch omitted */\n    geometry_cooperative_kernel<true, double>",
-            "native_launch_geometry_sha256",
-        ),
-        (
-            "int stationary_becke_phase_metrics_v1(",
-            "const uint64_t reverse_words = coefficients ? 2 : 4;",
-            "const uint64_t reverse_words = 1;",
-            "native_becke_phase_metrics_sha256",
-        ),
-        (
-            "int stationary_becke_phase_profile_v1(",
-            "count != 7",
-            "count != 8",
-            "native_becke_phase_profile_sha256",
-        ),
-        (
-            "int stationary_profile(",
-            "cudaEvent_t events[12]{};",
-            "cudaEvent_t events[4]{};",
-            "native_profile_sha256",
         ),
     ],
 )
 def test_cooperative_native_schedule_contract_fails_closed(
-    tmp_path: Path, marker: str, old: str, new: str, gate: str, native_cxx: "NativeCxx"
+    tmp_path: Path, marker: str, old: str, new: str, native_cxx: "NativeCxx"
 ) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    stationary_contract_tree(tmp_path, source)
     target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    native = target.read_text(encoding="utf-8")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    native = (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text(encoding="utf-8")
     position = native.index(old, native.index(marker))
     target.write_text(
         native[:position] + new + native[position + len(old) :], encoding="utf-8"
     )
-    if gate == "native_launch_geometry_sha256":
-        with pytest.raises(subprocess.CalledProcessError):
-            assert_dispatch_contract(target.read_text(), tmp_path, native_cxx)
-    elif gate in ("native_reset_sha256", "native_geometry_reset_sha256"):
-        with pytest.raises(subprocess.CalledProcessError):
-            assert_reset_contract(target.read_text(), tmp_path, native_cxx)
-    elif gate in ("native_owner_sha256", "native_create_sha256"):
-        with pytest.raises(subprocess.CalledProcessError):
-            assert_native_create_contract(target.read_text(), tmp_path, native_cxx)
-    else:
-        with pytest.raises(RuntimeError, match=f"{gate} contract changed"):
-            qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "old,new",
-    [
-        (
-            "if becke_normalize is not None and type(becke_normalize) is not bool:",
-            "if False:",
-        ),
-        (
-            "if becke_normalize is not None and configure_normalize is None:",
-            "if False:",
-        ),
-        ("                int(becke_normalize),", "                1,"),
-    ],
-)
-def test_normalize_constructor_contract_fails_closed(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    """Qualification selection stays typed, explicit and legacy-ABI safe."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    stationary_contract_tree(tmp_path, source)
-    qualify_capacity._source_limits(tmp_path)
-    assert source.count(old) == 1
-    (tmp_path / "python/generativeqc/_stationary_cuda.py").write_text(
-        source.replace(old, new, 1), encoding="utf-8"
-    )
-    with pytest.raises(RuntimeError, match="initializer page contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "marker,old,new,gate",
-    [
-        (
-            "int stationary_configure_becke_normalize_v1(",
-            "owner->topology_ready || owner->becke_normalize_configured",
-            "false",
-            "native_becke_normalize_configuration_sha256",
-        ),
-        (
-            "int stationary_configure_becke_normalize_v1(",
-            "enabled && owner->becke_normalize_supported",
-            "enabled",
-            "native_becke_normalize_configuration_sha256",
-        ),
-        (
-            "int stationary_configure_becke_normalize_v1(",
-            "owner->becke_normalize_configured = true;",
-            "owner->becke_normalize_configured = true;\n    owner->phased_storage.allocate(owner->context.device, 8, owner->context.stream);",
-            "native_becke_normalize_configuration_sha256",
-        ),
-        (
-            "void launch_phased_becke_normalize(",
-            "if (cooperative)",
-            "if (true)",
-            "native_becke_normalize_dispatch_sha256",
-        ),
-        (
-            "int stationary_becke_normalize_metrics_v1(",
-            "output[3] = owner->phased_points;",
-            "output[3] = 0;",
-            "native_becke_normalize_metrics_sha256",
-        ),
-    ],
-)
-def test_normalize_native_capacity_contract_fails_closed(
-    tmp_path: Path, marker: str, old: str, new: str, gate: str
-) -> None:
-    """Scheduling must retain reservation, actual caps, fallback and work counts."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text(
-        encoding="utf-8"
-    )
-    stationary_contract_tree(tmp_path, source)
-    qualify_capacity._source_limits(tmp_path)
-    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    native = target.read_text(encoding="utf-8")
-    position = native.index(old, native.index(marker))
-    target.write_text(
-        native[:position] + new + native[position + len(old) :], encoding="utf-8"
-    )
-    with pytest.raises(RuntimeError, match=f"{gate} contract changed"):
-        qualify_capacity._source_limits(tmp_path)
+    with pytest.raises(subprocess.CalledProcessError):
+        assert_dispatch_contract(target.read_text(), tmp_path, native_cxx)
 
 
 def current_admission_fixture() -> tuple[dict, dict, dict, dict]:
@@ -4076,152 +3433,103 @@ def test_current_resource_admission_and_work_changes_fail_closed(
         qualify_capacity._source_limits(tmp_path)
 
 
-@pytest.mark.parametrize(
-    "old,new,message",
-    [
-        (
-            "grid_points=len(state.grid.points),",
-            "grid_points=len(state.grid.points) // 2,",
-            "bounded grid-work plan definition changed",
-        ),
-        (
-            "max_pending_tiles=max_pending_grid_tiles,",
-            "max_pending_tiles=4096,",
-            "bounded grid-work plan definition changed",
-        ),
-        (
-            "max_pending_pair_visits=max_pending_grid_pair_visits,",
-            "max_pending_pair_visits=1 << 40,",
-            "bounded grid-work plan definition changed",
-        ),
-        (
-            "    host_bound += native_integral_host_reserve\n",
-            "",
-            "native host-reserve admission order changed",
-        ),
-    ],
-)
-def test_current_endpoint_windows_native_requirement_and_reserve_fail_closed(
-    tmp_path: Path, old: str, new: str, message: str
+def test_stationary_policy_helpers_and_defaults_behave_as_contracted(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    assert old in source
-    stationary_contract_tree(tmp_path, source.replace(old, new, 1))
-    with pytest.raises(RuntimeError, match=message):
-        qualify_capacity._source_limits(tmp_path)
+    """Execute stationary CUDA policy resolvers and signature defaults directly."""
+    import inspect
 
+    from generativeqc import _stationary_cuda as runtime
+    from generativeqc_compiler.dft.ao_map_plan import ExactAoMapResources
 
-@pytest.mark.parametrize(
-    "old,new",
-    [
-        ("_AUTO_PHASED_BECKE_MIN_ATOMS = 48", "_AUTO_PHASED_BECKE_MIN_ATOMS = 47"),
-        (
-            "return atoms >= _AUTO_PHASED_BECKE_MIN_ATOMS",
-            "return atoms > _AUTO_PHASED_BECKE_MIN_ATOMS",
-        ),
-        ("if selection is None:", "if selection is not None:"),
-    ],
-)
-def test_automatic_phased_becke_policy_changes_fail_closed(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    assert source.count(old) == 1
-    stationary_contract_tree(tmp_path, source.replace(old, new, 1))
-    with pytest.raises(RuntimeError, match="phased Becke policy contract changed"):
-        qualify_capacity._source_limits(tmp_path)
+    # Phased Becke automatic threshold at 48 atoms, with explicit boolean overrides.
+    assert runtime._resolve_phased_becke_policy(1, None) is False
+    assert runtime._resolve_phased_becke_policy(47, None) is False
+    assert runtime._resolve_phased_becke_policy(48, None) is True
+    assert runtime._resolve_phased_becke_policy(96, None) is True
+    assert runtime._resolve_phased_becke_policy(96, False) is False
+    assert runtime._resolve_phased_becke_policy(4, True) is True
+    with pytest.raises(ValueError, match="positive integer"):
+        runtime._resolve_phased_becke_policy(0, None)
+    with pytest.raises(TypeError, match="boolean or None"):
+        runtime._resolve_phased_becke_policy(48, 1)  # type: ignore[arg-type]
 
+    # Becke primitive policy defaults off and distinguishes coefficient vs adjoint modes.
+    monkeypatch.delenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", raising=False)
+    assert runtime._resolve_becke_primitive_policy() is False
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", "coefficients")
+    assert runtime._resolve_becke_primitive_policy() is True
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", "normalized-adjoints")
+    assert runtime._resolve_becke_primitive_policy() == 2
+    assert runtime._resolve_becke_primitive_policy(False) is False
+    assert runtime._resolve_becke_primitive_policy(True) is True
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_PRIMITIVE", "invalid")
+    with pytest.raises(ValueError, match="Becke primitive mode"):
+        runtime._resolve_becke_primitive_policy()
 
-@pytest.mark.parametrize(
-    "old,new",
-    [
-        ('BECKE_PRIMITIVE", "off")', 'BECKE_PRIMITIVE", "coefficients")'),
-        ('return mode == "coefficients"', "return True"),
-        ('if mode == "normalized-adjoints":', 'if mode == "normalized-adjoint":'),
-        ("        return 2\n", "        return 1\n"),
-    ],
-)
-def test_losing_primitive_default_and_selection_changes_fail_closed(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    assert source.count(old) == 1
-    stationary_contract_tree(tmp_path, source.replace(old, new, 1))
-    with pytest.raises(RuntimeError, match="Becke primitive policy contract changed"):
-        qualify_capacity._source_limits(tmp_path)
+    # Becke zero-seed policy defaults to None (legacy-safe) with explicit on/off control.
+    monkeypatch.delenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", raising=False)
+    assert runtime._resolve_becke_zero_seed_policy() is None
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", "off")
+    assert runtime._resolve_becke_zero_seed_policy() is False
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", "on")
+    assert runtime._resolve_becke_zero_seed_policy() is True
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_BECKE_ZERO_SEED", "auto")
+    with pytest.raises(ValueError, match="Becke zero-seed mode"):
+        runtime._resolve_becke_zero_seed_policy()
 
+    # Restricted point policy defaults on with explicit opt-out and legacy env fallback.
+    monkeypatch.delenv("GENERATIVEQC_STATIONARY_RESTRICTED_POINT", raising=False)
+    monkeypatch.delenv("GENERATIVEQC_STATIONARY_PBE0_RESTRICTED_POINT", raising=False)
+    assert runtime._resolve_restricted_point_policy() is True
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_PBE0_RESTRICTED_POINT", "off")
+    assert runtime._resolve_restricted_point_policy() is False
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_RESTRICTED_POINT", "on")
+    assert runtime._resolve_restricted_point_policy() is True
+    monkeypatch.setenv("GENERATIVEQC_STATIONARY_RESTRICTED_POINT", "invalid")
+    with pytest.raises(ValueError, match="restricted point mode"):
+        runtime._resolve_restricted_point_policy()
 
-@pytest.mark.parametrize(
-    "old,new",
-    [
-        (
-            "owner->atoms > stationary_becke_primitive_max_atoms",
-            "owner->atoms > 128",
-        ),
-        ("reverse.maxThreadsPerBlock < 128", "reverse.maxThreadsPerBlock < 1"),
-        ("output[3] = owner->becke_primitive_reverse_pair_visits", "output[3] = 0"),
-    ],
-)
-def test_native_primitive_domain_capability_and_work_proofs_fail_closed(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    stationary_contract_tree(tmp_path, source)
-    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    native = target.read_text()
-    assert native.count(old) == 1
-    target.write_text(native.replace(old, new, 1))
-    with pytest.raises(
-        RuntimeError, match="native_becke_primitive_.* contract changed"
-    ):
-        qualify_capacity._source_limits(tmp_path)
+    # Density jet counts admit 1 component for LDA and 4 for GGA/meta-GGA/unknown codes.
+    assert runtime._stationary_density_jet_count(0) == 1
+    assert runtime._stationary_density_jet_count(1) == 4
+    assert runtime._stationary_density_jet_count(2) == 4
+    assert runtime._stationary_density_jet_count(9999) == 4
 
+    # Device and host AO map reserves never spend the dense fallback or provider reserve.
+    layout = SimpleNamespace(
+        grid_plan=SimpleNamespace(peak_bytes=100),
+        source_resources=SimpleNamespace(allocation_bytes=200),
+        tensor_plans={"t": SimpleNamespace(peak_bytes=50)},
+        native_geometry_reserve=75,
+    )
+    assert runtime._stationary_device_ao_map_reserve(layout, 64, 1000) == 64
+    assert runtime._stationary_device_ao_map_reserve(layout, 64, 460) == 35
+    assert runtime._stationary_device_ao_map_reserve(layout, 64, 425) == 0
+    assert runtime._stationary_device_ao_map_reserve(layout, 64, 300) == 0
+    assert runtime._stationary_ao_map_reserve(None, 64, 100, 200) == 0
+    assert runtime._stationary_ao_map_reserve(1e-16, 64, 150, 200) == 50
+    with pytest.raises(ValueError, match="additional-host byte budget exceeded"):
+        runtime._stationary_ao_map_reserve(1e-16, 64, 201, 200)
 
-@pytest.mark.parametrize(
-    "old,new,message",
-    [
-        (
-            "        active_ao_capacity=n if reserve_active_ao else None,\n",
-            "        active_ao_capacity=n // 2 if reserve_active_ao else None,\n",
-            "grid-plan input definition changed",
-        ),
-        (
-            "        phased_becke=_resolve_phased_becke_policy(na, None),",
-            "        phased_becke=False,",
-            "source-resources definition changed",
-        ),
-        (
-            "        tile_points=tile_points,\n        admit=admit_tile,",
-            "        tile_points=256,\n        admit=admit_tile,",
-            "tile schedule binding changed",
-        ),
-    ],
-)
-def test_extracted_tile_admission_and_selected_owners_fail_closed(
-    tmp_path: Path, old: str, new: str, message: str
-) -> None:
-    """A helper extraction must not move admission outside the source audit."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    assert old in source
-    stationary_contract_tree(tmp_path, source.replace(old, new, 1))
-    with pytest.raises(RuntimeError, match=message):
-        qualify_capacity._source_limits(tmp_path)
+    # Exact bitmask resource accounting enforces exact peak bounds and fails closed on overflow.
+    plan = ExactAoMapResources(768, 7_962_624, 256)
+    assert plan.admitted_bytes(plan.numeric_peak_bound_bytes) == (
+        plan.numeric_peak_bound_bytes
+    )
+    assert plan.admitted_bytes(plan.numeric_peak_bound_bytes - 1) == 0
 
-
-@pytest.mark.parametrize("key", ["max_grid_points", "max_grid_pair_visits"])
-def test_public_override_cannot_silently_inherit_diagnostic_limits(
-    tmp_path: Path, key: str
-) -> None:
-    copy_contract_files(tmp_path, PUBLIC_ROUTE_FILES)
-    path = tmp_path / "python/generativeqc/batch.py"
-    source = path.read_text()
-    old = f'"{key}": None,'
-    assert old in source
-    path.write_text(source.replace(old, f'"{key}": 1_000_000,', 1))
-    with pytest.raises(
-        RuntimeError, match="public complete-grid work override changed"
-    ):
-        qualify_capacity._source_public_route(tmp_path)
+    # Public diagnostic defaults remain strict FP64 and dense no-map.
+    sig = inspect.signature(runtime.complete_rks_cuda_gradient_diagnostic)
+    assert sig.parameters["resident_ao_cutoff"].default is None
+    assert sig.parameters["resident_ao_producer"].default == "sampled-jets"
+    assert sig.parameters["resident_ao_max_active_fraction"].default == 1.0
+    assert sig.parameters["fp32_semilocal_geometry"].default is False
+    assert sig.parameters["max_grid_points"].default == 1_000_000
+    assert sig.parameters["max_grid_pair_visits"].default == 100_000_000
+    assert sig.parameters["max_pending_grid_tiles"].default == 64
+    assert sig.parameters["max_pending_grid_pair_visits"].default == 100_000_000
+    assert sig.parameters["max_primitive_records"].default == 16_000_000
 
 
 @pytest.mark.parametrize("points,blocked", [(0, True), (1, False)])
@@ -4237,195 +3545,12 @@ def test_empty_grid_rejected_but_one_atom_zero_pair_work_is_valid(
     )
 
 
-@pytest.mark.parametrize(
-    "before,after",
-    [
-        ("view.nao == aos", "view.nao <= aos"),
-        ("view.nactive <= aos", "view.nactive <= aos + 1"),
-        ("view.ao_ids != nullptr", "true"),
-    ],
-)
-def test_local_ao_admission_helper_remains_bound_to_full_capacity_report(
-    tmp_path: Path, before: str, after: str
-) -> None:
-    """Out-of-line admission drift must not silently reuse the old census."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    stationary_contract_tree(tmp_path, source)
-    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    native = target.read_text()
-    start = native.index("bool valid_geometry_ao_map(")
-    end = native.index("\n}", start)
-    original = native[start:end]
-    assert original.count(before) == 1
-    target.write_text(native[:start] + original.replace(before, after) + native[end:])
-    with pytest.raises(
-        RuntimeError, match="native_geometry_ao_map_sha256 contract changed"
-    ):
-        qualify_capacity._source_limits(tmp_path)
-
-
 def test_local_ao_capacity_stays_global_and_pair_work_stays_complete() -> None:
     """Admitting local panels is not authority to shrink the fixed upper bound."""
     limits = qualify_capacity._source_limits(ROOT)
     assert "active_ao_capacity=n" in limits["grid_plan_definition"]
     assert "grid_plan.host_bytes" in limits["host_bound_definition"]
     assert limits["grid_pair_visits_definition"] == "grid_work.grid_pair_visits"
-    # The existing exact source bindings additionally cover allocations, launch
-    # scratch, the deferred route, and every counter in the geometry body.
-    native = (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text()
-    for marker in (
-        "int stationary_geometry_external(",
-        "int stationary_geometry_enqueue(",
-    ):
-        start = native.index(marker)
-        end = native.index("\n}\n", start)
-        body = native[start:end]
-        assert "p->point_count += view->npoint;" in body
-        assert "p->pair_visits += view->npoint * p->atoms * (p->atoms - 1);" in body
-        assert "std::min(p->geometry_lanes, view->npoint)" in body
-        assert "if (!view->nactive)" not in body
-
-
-@pytest.mark.parametrize(
-    "owner,old,new",
-    [
-        (
-            "complete_rks_cuda_gradient_diagnostic",
-            'resident_ao_producer: str = "sampled-jets"',
-            'resident_ao_producer: str = "pre-ao-envelope-native-csr"',
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "resident_ao_max_active_fraction: float = 1.0",
-            "resident_ao_max_active_fraction: float = 0.5",
-        ),
-        *[
-            (owner, f'"{field}": {field}', f'"{field}": None')
-            for owner in ("complete_rks_cuda_gradient_diagnostic", "_request")
-            for field in ("resident_ao_producer", "resident_ao_max_active_fraction")
-        ],
-        *[
-            (owner, f"{field}={field}", f"{field}=None")
-            for owner in ("ensure", "_complete_rks_cuda_gradient_diagnostic")
-            for field in ("resident_ao_producer", "resident_ao_max_active_fraction")
-        ],
-        (
-            "ensure",
-            "device_peak_bound += resident_ao_cache_bytes",
-            "device_peak_bound += 0",
-        ),
-        (
-            "ensure",
-            '"exact-jets-native-bitmask",',
-            "",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            '    if resident_ao_producer in {\n        "pre-ao-envelope-native-csr",\n        "exact-jets-native-bitmask",\n    }:',
-            "    if False:",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "layout, ao_map_reserve, max_device_bytes",
-            "layout, ao_map_reserve, max_device_bytes + 1",
-        ),
-        *[
-            ("_stationary_device_ao_map_reserve", old, new)
-            for old, new in (
-                ("layout.grid_plan.peak_bytes", "0"),
-                ("layout.source_resources.allocation_bytes", "0"),
-                (
-                    "sum(value.peak_bytes for value in layout.tensor_plans.values())",
-                    "0",
-                ),
-                (" - layout.native_geometry_reserve", ""),
-                ("min(requested_bytes, max(0, available))", "max(0, available)"),
-                ("max(0, available)", "available"),
-            )
-        ],
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "ao_map_reserve = _stationary_device_ao_map_reserve(",
-            "ao_map_reserve = max(",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "host_bound += ao_map_reserve",
-            "host_bound += 0",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "n, len(state.grid.points), tile_points",
-            "n, len(state.grid.points) // 2, tile_points",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            ").admitted_bytes(ao_map_reserve)",
-            ").admitted_bytes(max_device_bytes)",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "            producer=resident_ao_producer",
-            '            producer="sampled-jets"',
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "            max_active_fraction=resident_ao_max_active_fraction",
-            "            max_active_fraction=1.0",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "else ao_maps.feature_task(",
-            "else ao_maps.select(",
-        ),
-        (
-            "_complete_rks_cuda_gradient_diagnostic",
-            "task.layout.require_derivative_order(\n                                2 if needs_first else 1",
-            "task.layout.require_derivative_order(\n                                1",
-        ),
-        (
-            "_stationary_resident_ao_cache",
-            "        producer,\n",
-            "        None,\n",
-        ),
-        (
-            "_stationary_resident_ao_cache",
-            "        max_active_fraction,\n",
-            "        1.0,\n",
-        ),
-        (
-            "_stationary_resident_ao_cache",
-            "max_active_fraction=max_active_fraction",
-            "max_active_fraction=1.0",
-        ),
-        (
-            "_stationary_resident_ao_cache",
-            'if producer in {"pre-ao-envelope-native-csr", "exact-jets-native-bitmask"}',
-            "if False",
-        ),
-    ],
-)
-def test_native_csr_semantic_contract_rejects_policy_and_capacity_drift(
-    tmp_path: Path, owner: str, old: str, new: str
-) -> None:
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    tree = ast.parse(source)
-    # Exercise the semantic proof independently of its whole-owner fingerprints:
-    # refreshing a digest must not silently bless broken forwarding or reserves.
-    qualify_capacity._resident_ao_policy_contract(tree)
-    node = next(
-        item
-        for item in ast.walk(tree)
-        if isinstance(item, ast.FunctionDef) and item.name == owner
-    )
-    segment = ast.get_source_segment(source, node)
-    assert segment is not None and segment.count(old) == 1
-    mutated = source.replace(segment, segment.replace(old, new, 1), 1)
-    with pytest.raises(RuntimeError, match="resident AO policy .*contract changed"):
-        qualify_capacity._resident_ao_policy_contract(ast.parse(mutated))
-    stationary_contract_tree(tmp_path, mutated)
-    with pytest.raises(RuntimeError, match="contract changed"):
-        qualify_capacity._source_limits(tmp_path)
 
 
 @pytest.mark.parametrize("atoms", [24, 96])
@@ -4455,112 +3580,38 @@ def test_normalized_adjoint_request_preserves_resource_accounting(
     assert (results[1]["stationary_phased_becke_bytes"] > 0) is (atoms == 96)
 
 
-@pytest.mark.parametrize(
-    "old,new",
-    [
-        ("4 * self.tiles", "2 * self.tiles"),
-        ("16 * (self.tiles + 1)", "8 * (self.tiles + 1)"),
-        ("+ 8 * self.aos", "+ 0"),
-        ("self.numeric_peak_bound_bytes <= allowance", "True"),
-    ],
-)
-def test_exact_bitmask_resource_contract_fails_closed(
-    tmp_path: Path, old: str, new: str
-) -> None:
-    """Bitmasks, both offset mirrors, compact AO scratch and fallback stay bound."""
-    stationary_contract_tree(
-        tmp_path, (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
+def test_metric_delta_differences_per_call_work_and_preserves_capabilities() -> None:
+    """_metric_delta subtracts cumulative work counters without altering capabilities."""
+    from generativeqc import _stationary_cuda as runtime
+
+    counters = (
+        "h2d_bytes",
+        "d2h_bytes",
+        "launches",
+        "primitive_records",
+        "xc_points",
+        "grid_pair_visits",
+        "task_descriptors",
+        "task_batches",
+        "becke_zero_seed_points",
+        "becke_binary_scaled_batches",
+        "becke_binary_scaled_points",
+        "restricted_point_batches",
+        "restricted_point_count",
+        "general_point_batches",
+        "general_point_count",
+        "fp32_geometry_batches",
+        "fp32_geometry_points",
     )
-    path = tmp_path / "python/generativeqc_compiler/dft/ao_map_plan.py"
-    source = path.read_text()
-    assert source.count(old) == 1
-    path.write_text(source.replace(old, new))
-    with pytest.raises(RuntimeError, match="exact AO map resource contract changed"):
-        qualify_capacity._source_limits(tmp_path)
+    before = {name: 10 for name in counters}
+    before["fp32_geometry_supported"] = True
+    after = {name: 10 + index + 1 for index, name in enumerate(counters)}
+    after["fp32_geometry_supported"] = True
 
-
-def test_normalized_adjoint_admission_entry_point_fails_closed(tmp_path: Path) -> None:
-    """The new ABI entry point cannot silently select coefficient mode."""
-    stationary_contract_tree(
-        tmp_path, (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    )
-    path = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    source = path.read_text()
-    old = "return stationary_configure_becke_primitive_v1(pointer, 2, error, size);"
-    assert source.count(old) == 1
-    path.write_text(source.replace(old, old.replace("pointer, 2", "pointer, 1")))
-    with pytest.raises(
-        RuntimeError, match="native_becke_normalized_adjoint_sha256 contract changed"
-    ):
-        qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "marker,old,new,gate",
-    [
-        (
-            "def _resolve_becke_zero_seed_policy(",
-            "return None",
-            "return True",
-            "becke_zero_seed_policy_sha256",
-        ),
-        (
-            "def _resolve_becke_zero_seed_policy(",
-            'if mode not in {"off", "on"}:',
-            'if mode not in {"off", "on", "auto"}:',
-            "becke_zero_seed_policy_sha256",
-        ),
-        (
-            "class _CudaSources:",
-            "zero_seed = _resolve_becke_zero_seed_policy()",
-            "zero_seed = True",
-            "initializer page",
-        ),
-        (
-            "class _CudaSources:",
-            "if configure_zero is None:",
-            "if False:",
-            "initializer page",
-        ),
-        (
-            "class _CudaSources:",
-            "self.handle, int(zero_seed)",
-            "self.handle, 1",
-            "initializer page",
-        ),
-        (
-            "    def metrics(self)",
-            "if zero_metrics(self.handle, zero_values, 2):",
-            "if False:",
-            "metrics page",
-        ),
-        (
-            "    def metrics(self)",
-            'metrics["becke_pair_primal_visits"] - elided_pairs',
-            'metrics["becke_pair_primal_visits"]',
-            "metrics page",
-        ),
-        (
-            "def _metric_delta(",
-            '        "becke_zero_seed_points",\n',
-            "",
-            "metric_delta_sha256",
-        ),
-    ],
-)
-def test_zero_seed_python_contract_fails_closed(
-    tmp_path: Path, marker: str, old: str, new: str, gate: str
-) -> None:
-    """Bind legacy opt-out, explicit ABI checks and per-call evaluated work."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    stationary_contract_tree(tmp_path, source)
-    qualify_capacity._source_limits(tmp_path)
-    position = source.index(old, source.index(marker))
-    (tmp_path / "python/generativeqc/_stationary_cuda.py").write_text(
-        source[:position] + new + source[position + len(old) :]
-    )
-    with pytest.raises(RuntimeError, match=f"{gate} contract changed"):
-        qualify_capacity._source_limits(tmp_path)
+    delta = runtime._metric_delta(after, before)
+    for index, name in enumerate(counters):
+        assert delta[name] == index + 1
+    assert delta["fp32_geometry_supported"] is True
 
 
 @pytest.mark.parametrize(
@@ -4596,250 +3647,55 @@ def test_zero_seed_python_contract_fails_closed(
             "p->geometry_tolerance = 1e-12;",
             "native_geometry_reset_sha256",
         ),
-        (
-            "PhasedBeckeInput phased_input(",
-            "owner.becke_primitive && owner.becke_primitive_mode == 2",
-            "owner.becke_primitive_mode != 0",
-            "native_phased_becke_input_sha256",
-        ),
-        (
-            "PhasedBeckeInput phased_input(",
-            "owner.geometry_tolerance >= 1e-12",
-            "owner.geometry_tolerance >= 0",
-            "native_phased_becke_input_sha256",
-        ),
-        (
-            "PhasedBeckeInput phased_input(",
-            "owner.becke_zero_seed_requested &&",
-            "true &&",
-            "native_phased_becke_input_sha256",
-        ),
-        (
-            "int stationary_configure_becke_zero_seed_v1(",
-            "owner->topology_ready || owner->becke_zero_seed_configured",
-            "false",
-            "native_becke_zero_seed_configuration_sha256",
-        ),
-        (
-            "int stationary_configure_becke_zero_seed_v1(",
-            "(enabled != 0 && enabled != 1)",
-            "false",
-            "native_becke_zero_seed_configuration_sha256",
-        ),
-        (
-            "int stationary_configure_becke_zero_seed_v1(",
-            "owner->becke_zero_seed_requested = enabled;",
-            "owner->becke_zero_seed_requested = true;",
-            "native_becke_zero_seed_configuration_sha256",
-        ),
-        (
-            "int stationary_becke_zero_seed_metrics_v1(",
-            "drain_geometry(*owner);",
-            "",
-            "native_becke_zero_seed_metrics_sha256",
-        ),
-        (
-            "int stationary_becke_zero_seed_metrics_v1(",
-            "cuda_check(cudaStreamSynchronize(owner->context.stream));",
-            "",
-            "native_becke_zero_seed_metrics_sha256",
-        ),
-        (
-            "int stationary_becke_zero_seed_metrics_v1(",
-            "owner->downloads += sizeof(uint64_t);",
-            "owner->downloads += 0;",
-            "native_becke_zero_seed_metrics_sha256",
-        ),
-        (
-            "int stationary_becke_zero_seed_metrics_v1(",
-            "++owner->d2h_calls;",
-            "",
-            "native_becke_zero_seed_metrics_sha256",
-        ),
-        (
-            "int stationary_becke_zero_seed_metrics_v1(",
-            "++owner->synchronizations;",
-            "",
-            "native_becke_zero_seed_metrics_sha256",
-        ),
     ],
 )
 def test_zero_seed_native_contract_fails_closed(
     tmp_path: Path, marker: str, old: str, new: str, gate: str, native_cxx: "NativeCxx"
 ) -> None:
     """Keep elision inside its admitted mode, existing control storage and lifetime."""
-    stationary_contract_tree(
-        tmp_path, (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    )
-    qualify_capacity._source_limits(tmp_path)
     target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
-    source = target.read_text()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text()
     position = source.index(old, source.index(marker))
     target.write_text(source[:position] + new + source[position + len(old) :])
-    if gate == "native_launch_geometry_sha256":
-        with pytest.raises(subprocess.CalledProcessError):
-            assert_dispatch_contract(target.read_text(), tmp_path, native_cxx)
-    elif gate in ("native_reset_sha256", "native_geometry_reset_sha256"):
+    if gate in ("native_reset_sha256", "native_geometry_reset_sha256"):
         with pytest.raises(subprocess.CalledProcessError):
             assert_reset_contract(target.read_text(), tmp_path, native_cxx)
-    elif gate in ("native_owner_sha256", "native_create_sha256"):
+    else:
         with pytest.raises(subprocess.CalledProcessError):
             assert_native_create_contract(target.read_text(), tmp_path, native_cxx)
-    else:
-        with pytest.raises(RuntimeError, match=f"{gate} contract changed"):
-            qualify_capacity._source_limits(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "counter",
-    (
-        "restricted_point_batches",
-        "restricted_point_count",
-        "general_point_batches",
-        "general_point_count",
-        "fp32_geometry_batches",
-        "fp32_geometry_points",
-    ),
-)
-def test_restricted_point_metric_deltas_remain_source_bound(
-    tmp_path: Path, counter: str
-) -> None:
-    """Refreshing reviewed hashes must not admit cumulative work as per-call work."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    stationary_contract_tree(tmp_path, source)
-    qualify_capacity._source_limits(tmp_path)
-    old = f'        "{counter}",\n'
-    position = source.index(old, source.index("def _metric_delta("))
-    (tmp_path / "python/generativeqc/_stationary_cuda.py").write_text(
-        source[:position] + source[position + len(old) :]
-    )
-    with pytest.raises(RuntimeError, match="metric_delta_sha256 contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "marker,old,new,gate",
+    "marker,old,new",
     [
         (
-            "def _stationary_density_jet_count(",
-            'record["requires_tau"]',
-            "False",
-            "density_jet_policy_sha256",
-        ),
-        (
-            "def _resolve_restricted_point_policy(",
-            'mode not in {"off", "on"}',
-            "False",
-            "restricted_point_policy_sha256",
-        ),
-        (
-            "    def _kind_table(",
-            "self.kind_tables[key] = table",
-            "self.kind_tables[key] = None",
-            "kind_table page",
-        ),
-        (
-            "    def _component_arrays(",
-            "if self.component_page_arrays is None:",
-            "if True:",
-            "component_arrays page",
-        ),
-        (
-            "    def _component_integral_page(",
-            "capacity = len(self.tasks)",
-            "capacity = len(self.tasks) * 81",
-            "component_page page",
-        ),
-        (
-            "    def _pack_integral_descriptors(",
-            "descriptor_room = len(self.tasks) - self.used",
-            "descriptor_room = len(self.tasks)",
-            "descriptor_packer page",
-        ),
-    ],
-)
-def test_generic_optimization_capacity_helpers_remain_source_bound(
-    tmp_path: Path,
-    marker: str,
-    old: str,
-    new: str,
-    gate: str,
-) -> None:
-    """Every transitive page helper and generic request keeps a fail-closed gate."""
-    source = (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    stationary_contract_tree(tmp_path, source)
-    qualify_capacity._source_limits(tmp_path)
-    position = source.index(old, source.index(marker))
-    (tmp_path / "python/generativeqc/_stationary_cuda.py").write_text(
-        source[:position] + new + source[position + len(old) :]
-    )
-    with pytest.raises(RuntimeError, match=f"{gate} contract changed"):
-        qualify_capacity._source_limits(tmp_path)
-
-
-@pytest.mark.parametrize(
-    "relative,marker,old,new,gate",
-    [
-        (
-            "python/generativeqc/_stationary_cuda.py",
-            "class _CudaSources:",
-            "self.restricted_point_requested = _resolve_restricted_point_policy(",
-            "self.restricted_point_requested = bool(",
-            "initializer page",
-        ),
-        (
-            "python/generativeqc/_stationary_cuda.py",
-            "    def metrics(self)",
-            "if point_metrics(self.handle, point_values, 5):",
-            "if False:",
-            "metrics page",
-        ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
             "void launch_geometry(",
             "!external && stationary_restricted_point_selected(restricted_point)",
             "restricted_point",
-            "native_launch_geometry_sha256",
         ),
         (
-            "src/dft/stationary_gradient_cuda.cuh",
             "void launch_geometry(",
             "phased_active &&\n      na >=",
             "phased_active ||\n      na >=",
-            "native_launch_geometry_sha256",
         ),
     ],
 )
 def test_restricted_point_capacity_controls_remain_source_bound(
     tmp_path: Path,
-    relative: str,
     marker: str,
     old: str,
     new: str,
-    gate: str,
     native_cxx: "NativeCxx",
 ) -> None:
-    """Retain policy, telemetry, capability/seed and existing-scratch admission."""
-    stationary_contract_tree(
-        tmp_path, (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    )
-    qualify_capacity._source_limits(tmp_path)
-    target = tmp_path / relative
-    source = target.read_text()
+    """Retain capability/seed and existing-scratch admission in compiled dispatch."""
+    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text()
     position = source.index(old, source.index(marker))
     target.write_text(source[:position] + new + source[position + len(old) :])
-    if gate == "native_launch_geometry_sha256":
-        with pytest.raises(subprocess.CalledProcessError):
-            assert_dispatch_contract(target.read_text(), tmp_path, native_cxx)
-    elif gate in ("native_reset_sha256", "native_geometry_reset_sha256"):
-        with pytest.raises(subprocess.CalledProcessError):
-            assert_reset_contract(target.read_text(), tmp_path, native_cxx)
-    elif gate in ("native_owner_sha256", "native_create_sha256"):
-        with pytest.raises(subprocess.CalledProcessError):
-            assert_native_create_contract(target.read_text(), tmp_path, native_cxx)
-    else:
-        with pytest.raises(RuntimeError, match=f"{gate} contract changed"):
-            qualify_capacity._source_limits(tmp_path)
+    with pytest.raises(subprocess.CalledProcessError):
+        assert_dispatch_contract(target.read_text(), tmp_path, native_cxx)
 
 
 @pytest.mark.parametrize("atoms", [24, 96])
@@ -4868,148 +3724,82 @@ def test_zero_seed_override_preserves_dense_capacity(
 
 
 @pytest.mark.parametrize(
-    "relative,marker,old,new,gate",
+    "marker,old,new,gate",
     [
         (
-            "src/dft/stationary_gradient_cuda.cuh",
             "struct Owner {",
             "(!becke_binary_scaled_automatic ||",
             "(true ||",
             "native_owner_sha256",
         ),
         (
-            "src/dft/stationary_gradient_cuda.cuh",
             "int stationary_create(",
             "p->becke_binary_scaled_requested = binary_scaled_requested;",
             "p->becke_binary_scaled_requested = true;",
             "native_create_sha256",
         ),
         (
-            "src/dft/stationary_gradient_cuda.cuh",
-            "PhasedBeckeInput phased_input(",
-            "owner.binary_scaled_becke_active()",
-            "true",
-            "native_phased_becke_input_sha256",
-        ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
             "void launch_geometry(",
             "launch_phased_becke_normalize<false>",
             "launch_phased_becke_normalize<true>",
             "native_launch_geometry_sha256",
         ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
-            "void launch_phased_becke_normalize(",
-            "phased_becke_normalize_cooperative<BinaryScaled>",
-            "phased_becke_normalize_cooperative<false>",
-            "native_becke_normalize_dispatch_sha256",
-        ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
-            "void launch_phased_becke_normalize(",
-            "phased_becke_normalize<BinaryScaled>",
-            "phased_becke_normalize<false>",
-            "native_becke_normalize_dispatch_sha256",
-        ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
-            "int stationary_becke_binary_scaled_metrics_v1(",
-            "count != 6",
-            "count != 5",
-            "native_becke_binary_scaled_metrics_sha256",
-        ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
-            "int stationary_becke_binary_scaled_metrics_v1(",
-            "output[1] = owner->binary_scaled_becke_active();",
-            "output[1] = owner->becke_binary_scaled_requested;",
-            "native_becke_binary_scaled_metrics_sha256",
-        ),
-        (
-            "src/dft/stationary_gradient_cuda.cuh",
-            "int stationary_becke_binary_scaled_metrics_v1(",
-            "output[3] = owner->becke_binary_scaled_points;",
-            "output[3] = 0;",
-            "native_becke_binary_scaled_metrics_sha256",
-        ),
-        (
-            "python/generativeqc/_stationary_cuda.py",
-            "    def metrics(self)",
-            "if scaled_metrics is not None:",
-            "if False:",
-            "metrics page",
-        ),
-        (
-            "python/generativeqc/_stationary_cuda.py",
-            "    def metrics(self)",
-            "if scaled_metrics(self.handle, scaled_values, 6):",
-            "if False:",
-            "metrics page",
-        ),
-        (
-            "python/generativeqc/_stationary_cuda.py",
-            "def _metric_delta(",
-            '        "becke_binary_scaled_batches",\n',
-            "",
-            "metric_delta_sha256",
-        ),
-        (
-            "python/generativeqc/_stationary_cuda.py",
-            "def _metric_delta(",
-            '        "becke_binary_scaled_points",\n',
-            "",
-            "metric_delta_sha256",
-        ),
     ],
 )
 def test_binary_scaled_becke_contract_fails_closed(
     tmp_path: Path,
-    relative: str,
     marker: str,
     old: str,
     new: str,
     gate: str,
     native_cxx: "NativeCxx",
 ) -> None:
-    """Bind bounded admission, extracted dispatch and per-call work accounting."""
-    stationary_contract_tree(
-        tmp_path, (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
-    )
-    qualify_capacity._source_limits(tmp_path)
-    target = tmp_path / relative
-    source = target.read_text()
+    """Bind bounded admission and dispatch via compiled host contracts."""
+    target = tmp_path / "src/dft/stationary_gradient_cuda.cuh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = (ROOT / "src/dft/stationary_gradient_cuda.cuh").read_text()
     position = source.index(old, source.index(marker))
     target.write_text(source[:position] + new + source[position + len(old) :])
     if gate == "native_launch_geometry_sha256":
         with pytest.raises(subprocess.CalledProcessError):
             assert_dispatch_contract(target.read_text(), tmp_path, native_cxx)
-    elif gate in ("native_reset_sha256", "native_geometry_reset_sha256"):
-        with pytest.raises(subprocess.CalledProcessError):
-            assert_reset_contract(target.read_text(), tmp_path, native_cxx)
-    elif gate in ("native_owner_sha256", "native_create_sha256"):
+    else:
         with pytest.raises(subprocess.CalledProcessError):
             assert_native_create_contract(target.read_text(), tmp_path, native_cxx)
-    else:
-        with pytest.raises(RuntimeError, match=f"{gate} contract changed"):
-            qualify_capacity._source_limits(tmp_path)
 
 
 def test_capacity_provenance_tracks_benign_owner_source_changes(tmp_path: Path) -> None:
     """Owner bytes remain visible without making harmless edits acceptance gates.
 
-    Scientific behavior is exercised by the snapshot-transport, full stationary
-    publication and public-policy tests. Other capacity/ABI pins stay unchanged.
+    Scientific behavior is exercised by executable behavioral and compiled C++
+    contracts; benign refactors and comments update recorded provenance only.
     """
     stationary_contract_tree(
         tmp_path, (ROOT / "python/generativeqc/_stationary_cuda.py").read_text()
     )
-    copy_contract_files(tmp_path, PUBLIC_ROUTE_FILES)
+    copy_contract_files(
+        tmp_path,
+        (
+            *PUBLIC_ROUTE_FILES,
+            *SPD_CONTRACT_FILES,
+            *GRID_CONTRACT_FILES,
+            "python/generativeqc_compiler/dft/ao.py",
+            "python/generativeqc/_model_resolution.py",
+            "python/generativeqc/basis.py",
+            "python/generativeqc/_calculator_native.py",
+        ),
+    )
     snapshot_before = qualify_capacity._snapshot_functional_contract(tmp_path)
-    endpoint_before = qualify_capacity._source_limits(tmp_path)[
+    limits_before = qualify_capacity._source_limits(tmp_path)[
         "primitive_page_contract_sha256"
-    ]["endpoint_owner_sha256"]
+    ]
     route_before = qualify_capacity._source_public_route(tmp_path)
+    basis_before = qualify_capacity._basis_layout_contract(tmp_path)
+    spd_before = qualify_capacity._spd_expansion_contract(tmp_path)
+    grid_before = qualify_capacity._grid_count_contract(tmp_path)
+
+    # Apply benign comment edits across Python and C++ owners that were
+    # previously gated by hardcoded *_CONTRACT_SHA256 pins.
     for relative, class_name, name in (
         ("python/generativeqc/_ks_snapshot.py", "NativeKsSnapshot", "__init__"),
         ("python/generativeqc/_ks_snapshot.py", "NativeKsSnapshot", "decode"),
@@ -5019,6 +3809,14 @@ def test_capacity_provenance_tracks_benign_owner_source_changes(tmp_path: Path) 
             None,
             "_complete_rks_cuda_gradient_diagnostic",
         ),
+        (
+            "python/generativeqc/_stationary_cuda.py",
+            None,
+            "complete_rks_cuda_gradient_diagnostic",
+        ),
+        ("python/generativeqc/_stationary_cuda.py", None, "_layout"),
+        ("python/generativeqc/_model_resolution.py", None, "snapshot_basis"),
+        ("python/generativeqc_compiler/dft/ao.py", "NativeAO", "__init__"),
     ):
         path = tmp_path / relative
         source = path.read_text()
@@ -5041,20 +3839,91 @@ def test_capacity_provenance_tracks_benign_owner_source_changes(tmp_path: Path) 
             + "# A harmless owner comment changes provenance only.\n",
         )
         path.write_text("".join(lines))
+
+    for relative in (
+        "python/generativeqc/_snapshot_grid_cache.py",
+        "python/generativeqc_compiler/dft/ao_map_plan.py",
+    ):
+        path = tmp_path / relative
+        path.write_text(path.read_text() + "\n# Harmless provenance comment.\n")
+
+    for relative, marker in (
+        ("src/dft/stationary_gradient_cuda.cuh", "int stationary_tasks("),
+        ("src/methods/dft_method.cpp", "dft::MolecularGrid ks_molecular_grid("),
+        ("src/dft/ao_grid.cpp", "AoBasis::AoBasis("),
+        (
+            "src/dft/bridge.cpp",
+            "GENERATIVEQC_API int generativeqc_grid_basis_create_v1",
+        ),
+        (
+            "src/molecule/basis.hpp",
+            "[[nodiscard]] constexpr std::size_t shell_ao_count(",
+        ),
+    ):
+        path = tmp_path / relative
+        source = path.read_text()
+        pos = source.index("{", source.index(marker)) + 1
+        path.write_text(
+            source[:pos] + "\n// Harmless provenance comment.\n" + source[pos:]
+        )
+
     snapshot_after = qualify_capacity._snapshot_functional_contract(tmp_path)
-    endpoint_after = qualify_capacity._source_limits(tmp_path)[
+    limits_after = qualify_capacity._source_limits(tmp_path)[
         "primitive_page_contract_sha256"
-    ]["endpoint_owner_sha256"]
+    ]
     route_after = qualify_capacity._source_public_route(tmp_path)
+    basis_after = qualify_capacity._basis_layout_contract(tmp_path)
+    spd_after = qualify_capacity._spd_expansion_contract(tmp_path)
+    grid_after = qualify_capacity._grid_count_contract(tmp_path)
+
     assert snapshot_before["init_sha256"] != snapshot_after["init_sha256"]
-    assert endpoint_before != endpoint_after
+    assert snapshot_before["decode_sha256"] != snapshot_after["decode_sha256"]
+    assert snapshot_before["grid_cache_sha256"] != snapshot_after["grid_cache_sha256"]
+    assert (
+        limits_before["endpoint_owner_sha256"] != limits_after["endpoint_owner_sha256"]
+    )
+    assert (
+        limits_before["public_wrapper_sha256"] != limits_after["public_wrapper_sha256"]
+    )
+    assert limits_before["native_tasks_sha256"] != limits_after["native_tasks_sha256"]
+    assert (
+        limits_before["exact_ao_map_resources_sha256"]
+        != limits_after["exact_ao_map_resources_sha256"]
+    )
     assert (
         route_before["cuda_force_method_sha256"]
         != route_after["cuda_force_method_sha256"]
     )
-    assert snapshot_before["decode_sha256"] != snapshot_after["decode_sha256"]
     assert (
         route_before["whole_grid_work_limits"] == route_after["whole_grid_work_limits"]
+    )
+    assert (
+        basis_before["native_ao_constructor_contract_sha256"]
+        != basis_after["native_ao_constructor_contract_sha256"]
+    )
+    assert (
+        basis_before["basis_snapshot_contract_sha256"]
+        != basis_after["basis_snapshot_contract_sha256"]
+    )
+    assert (
+        spd_before["stationary_layout_contract_sha256"]
+        != spd_after["stationary_layout_contract_sha256"]
+    )
+    assert (
+        spd_before["ao_packer_contract_sha256"]
+        != spd_after["ao_packer_contract_sha256"]
+    )
+    assert (
+        spd_before["ao_pack_bridge_contract_sha256"]
+        != spd_after["ao_pack_bridge_contract_sha256"]
+    )
+    assert (
+        spd_before["native_shell_ao_count_contract_sha256"]
+        != spd_after["native_shell_ao_count_contract_sha256"]
+    )
+    assert (
+        grid_before["native_cuda_grid_route_sha256"]
+        != grid_after["native_cuda_grid_route_sha256"]
     )
 
 

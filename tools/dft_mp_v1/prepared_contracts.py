@@ -200,6 +200,31 @@ def check_fitted_geometry(module: ModuleType) -> None:
     module._native_grid_artifact = lambda *args, **kwargs: object()
     module.CudaGrid = module._CudaSources = lambda *args, **kwargs: Owner()
 
+    def force_limits(
+        atoms_arg: int, fitted_arg: int, all_electron_arg: int, output: Any, count: int
+    ) -> int:
+        if (
+            atoms_arg <= 0
+            or fitted_arg not in (0, 1)
+            or all_electron_arg not in (0, 1)
+            or count != 5
+        ):
+            return 1
+        direct_expanded = bool(all_electron_arg and atoms_arg >= 96)
+        expanded = bool(all_electron_arg and atoms_arg >= (48 if fitted_arg else 96))
+        values = (
+            (1 << 30) if expanded else (512 << 20),
+            (512 << 20) if expanded else (256 << 20),
+            1 << 30,
+            512 << 20,
+            int(direct_expanded),
+        )
+        for index, value in enumerate(values):
+            output[index] = value
+        return 0
+
+    inert_library = ns(generativeqc_resource_ks_cuda_force_limits_v1=force_limits)
+
     for atoms, fitted, known, large_device, large_host, actual in (
         (2, True, True, False, False, 32),
         (2, True, True, False, False, 33),
@@ -223,6 +248,7 @@ def check_fitted_geometry(module: ModuleType) -> None:
             metadata=(3, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0),
             grid_spec=ns(partition_iterations=3, coincident_tolerance=1e-12),
             functional=ns(ingredients=("rho", "sigma")),
+            _library=inert_library,
         )
         if known:
             source.stationary_integral_device_reserve = lambda **kwargs: 32
